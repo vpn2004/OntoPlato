@@ -1,0 +1,23 @@
+{
+  "name": "@ontomato/onn-core-adapter",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --exclude '**/*.live.test.ts'",
+    "test:live": "vitest run test/onn-pg-pool.live.test.ts"
+  },
+  "dependencies": {
+    "@onn-core/client": "file:../../../oon-core/sdk/ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.15",
+    "typescript": "5.9.3",
+    "vitest": "1.6.0"
+  }
+}

@@ -1,4 +1,5 @@
 import pg from "pg";
+import { createOnnPgPool, resolveOnnRelationalConfig } from "@ontomato/onn-core-adapter";
 import { environment } from "../config/environment";
 import { createLogger } from "../logging/logger";
 import { tApp } from "../i18n";
@@ -17,19 +18,29 @@ export function getSchemaName(): string {
 export function getPostgresPool(): pg.Pool {
   if (!pool) {
     schemaName = getSchemaName();
-    pool = new Pool({
-      connectionString: environment.pgConnection(),
-      max: 20,
-      idleTimeoutMillis: 30000,
+    const onnConfig = resolveOnnRelationalConfig({
+      serviceBackendEnvKey: "WORKBENCH_STORAGE_BACKEND",
+      defaultDbName: "workbench",
+      schemaName,
     });
-    const onConnectionError = (err: Error) => {
-      logger.error(tApp("foundation.log.pg.poolError"), err);
-    };
-    pool.on("error", onConnectionError);
-    // pg removes its idle error listener while a client is checked out.
-    pool.on("acquire", (client) => client.on("error", onConnectionError));
-    pool.on("release", (_err, client) => client.removeListener("error", onConnectionError));
-    logger.info(tApp("foundation.log.pg.poolCreated"));
+    if (onnConfig.backend === "onn-core") {
+      pool = createOnnPgPool(onnConfig) as unknown as pg.Pool;
+      logger.info(`Workbench relational pool initialized via ONN-Core SQLite (db=${onnConfig.dbName}, target=${onnConfig.target})`);
+    } else {
+      pool = new Pool({
+        connectionString: environment.pgConnection(),
+        max: 20,
+        idleTimeoutMillis: 30000,
+      });
+      const onConnectionError = (err: Error) => {
+        logger.error(tApp("foundation.log.pg.poolError"), err);
+      };
+      pool.on("error", onConnectionError);
+      // pg removes its idle error listener while a client is checked out.
+      pool.on("acquire", (client) => client.on("error", onConnectionError));
+      pool.on("release", (_err, client) => client.removeListener("error", onConnectionError));
+      logger.info(tApp("foundation.log.pg.poolCreated"));
+    }
   }
   return pool;
 }

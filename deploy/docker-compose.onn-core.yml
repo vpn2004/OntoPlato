@@ -40,5 +40,29 @@ services:
       onn-core:
         condition: service_healthy
 
+  agent-runtime:
+    environment:
+      ONTOMATO_RELATIONAL_BACKEND: ${ONTOMATO_RELATIONAL_BACKEND:-onn-core}
+      AGENT_RUNTIME_STORAGE_BACKEND: ${AGENT_RUNTIME_STORAGE_BACKEND:-onn-core}
+      ONN_CORE_GRPC_TARGET: ${ONN_CORE_GRPC_TARGET:-onn-core:19090}
+      ONN_CORE_GATEWAY_TOKEN: ${ONN_CORE_GATEWAY_TOKEN:-}
+    depends_on:
+      onn-core:
+        condition: service_healthy
+
+  data-agent:
+    environment:
+      ONTOMATO_RELATIONAL_BACKEND: ${ONTOMATO_RELATIONAL_BACKEND:-onn-core}
+      WORKBENCH_STORAGE_BACKEND: ${WORKBENCH_STORAGE_BACKEND:-onn-core}
+      ONN_CORE_GRPC_TARGET: ${ONN_CORE_GRPC_TARGET:-onn-core:19090}
+      ONN_CORE_GATEWAY_TOKEN: ${ONN_CORE_GATEWAY_TOKEN:-}
+    depends_on:
+      agent-runtime:
+        condition: service_healthy
+      datarag:
+        condition: service_healthy
+      onn-core:
+        condition: service_healthy
+
 volumes:
   onn_core_data:

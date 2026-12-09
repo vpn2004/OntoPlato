@@ -1,0 +1,134 @@
+import { describe, expect, it } from "vitest";
+import { resolveOnnRelationalConfig } from "../src/config.js";
+import {
+  encodeParamForOnn,
+  normalizeSqlError,
+  translatePgSqlToSqlite,
+} from "../src/sql-dialect.js";
+
+describe("resolveOnnRelationalConfig", () => {
+  it("defaults to onn-core and validates target fail-closed", () => {
+    const cfg = resolveOnnRelationalConfig({ env: {}, defaultDbName: "agent_runtime" });
+    expect(cfg.backend).toBe("onn-core");
+    expect(cfg.target).toBe("127.0.0.1:19090");
+    expect(cfg.dbName).toBe("agent_runtime");
+
+    expect(() =>
+      resolveOnnRelationalConfig({
+        env: { ONTOMATO_RELATIONAL_BACKEND: "mysql" },
+        defaultDbName: "agent_runtime",
+      }),
+    ).toThrow(/Unsupported relational backend/);
+
+    expect(() =>
+      resolveOnnRelationalConfig({
+        env: { ONN_CORE_GRPC_TARGET: "user:pass@127.0.0.1:19090" },
+        defaultDbName: "agent_runtime",
+      }),
+    ).toThrow(/Invalid ONN_CORE_GRPC_TARGET/);
+  });
+
+  it("supports per-service backend override over global env", () => {
+    const cfg = resolveOnnRelationalConfig({
+      env: {
+        ONTOMATO_RELATIONAL_BACKEND: "onn-core",
+        WORKBENCH_STORAGE_BACKEND: "postgres",
+      },
+      serviceBackendEnvKey: "WORKBENCH_STORAGE_BACKEND",
+      defaultDbName: "workbench",
+    });
+    expect(cfg.backend).toBe("postgres");
+  });
+});
+
+describe("translatePgSqlToSqlite", () => {
+  it("intercepts transaction control and CREATE SCHEMA", () => {
+    expect(translatePgSqlToSqlite("BEGIN")).toEqual({ kind: "tx", op: "BEGIN" });
+    expect(translatePgSqlToSqlite("COMMIT;")).toEqual({ kind: "tx", op: "COMMIT" });
+    expect(translatePgSqlToSqlite("ROLLBACK")).toEqual({ kind: "tx", op: "ROLLBACK" });
+    expect(translatePgSqlToSqlite('CREATE SCHEMA IF NOT EXISTS "agent_runtime"')).toEqual({
+      kind: "noop",
+    });
+  });
+
+  it("intercepts PG advisory lock queries for ONN-Core LockService routing", () => {
+    expect(
+      translatePgSqlToSqlite("SELECT pg_advisory_xact_lock(hashtext($1))", [
+        "agent_runtime:migrations",
+      ]),
+    ).toEqual({
+      kind: "lock",
+      op: "xact_lock",
+      key: "agent_runtime:migrations",
+      resultColumn: "pg_advisory_xact_lock",
+    });
+
+    expect(
+      translatePgSqlToSqlite("SELECT pg_try_advisory_lock(hashtext($1)) AS acquired", [
+        "agent_runtime:runtime-owner",
+      ]),
+    ).toEqual({
+      kind: "lock",
+      op: "try_lock",
+      key: "agent_runtime:runtime-owner",
+      resultColumn: "acquired",
+    });
+
+    expect(
+      translatePgSqlToSqlite("SELECT pg_advisory_xact_lock(hashtext('workbench-builtin-products'))"),
+    ).toEqual({
+      kind: "lock",
+      op: "xact_lock",
+      key: "workbench-builtin-products",
+      resultColumn: "pg_advisory_xact_lock",
+    });
+  });
+
+  it("rewrites schema prefix, casts, positional params, ANY(array), FOR UPDATE, and to_regclass", () => {
+    const anyTranslated = translatePgSqlToSqlite(
+      'SELECT id FROM "agent_runtime"."sessions" WHERE host_id = $1 AND id = ANY($2::uuid[]) FOR UPDATE',
+      ["workbench", ["u1", "u2"]],
+      { schemaName: "agent_runtime" },
+    );
+    expect(anyTranslated.kind).toBe("sql");
+    if (anyTranslated.kind === "sql") {
+      expect(anyTranslated.sql).not.toContain('"agent_runtime".');
+      expect(anyTranslated.sql).not.toContain("FOR UPDATE");
+      expect(anyTranslated.sql).toContain("host_id = ?1");
+      expect(anyTranslated.sql).toContain("id IN (?3, ?4)");
+      expect(anyTranslated.params[0]).toBe("workbench");
+      expect(anyTranslated.params[2]).toBe("u1");
+      expect(anyTranslated.params[3]).toBe("u2");
+      expect(anyTranslated.returnsRows).toBe(true);
+    }
+
+    const emptyAny = translatePgSqlToSqlite(
+      "SELECT id FROM sessions WHERE id = ANY($1::uuid[])",
+      [[]],
+    );
+    expect(emptyAny.kind).toBe("sql");
+    if (emptyAny.kind === "sql") {
+      expect(emptyAny.sql).toContain("1 = 0");
+    }
+
+    const regclass = translatePgSqlToSqlite("SELECT to_regclass($1) IS NOT NULL AS present", [
+      '"public"."scheduled_tasks"',
+    ]);
+    expect(regclass.kind).toBe("sql");
+    if (regclass.kind === "sql") {
+      expect(regclass.sql).toContain("sqlite_master");
+      expect(regclass.params).toEqual(["scheduled_tasks"]);
+    }
+  });
+
+  it("encodes objects/Dates and maps SQLite UNIQUE constraint error to PG code 23505", () => {
+    expect(encodeParamForOnn({ a: 1 })).toBe('{"a":1}');
+    expect(encodeParamForOnn(new Date("2026-01-01T00:00:00.000Z"))).toBe("2026-01-01T00:00:00.000Z");
+    expect(encodeParamForOnn(true)).toBe(1);
+
+    const err = normalizeSqlError(new Error("UNIQUE constraint failed: mcp_services.name")) as Error & {
+      code?: string;
+    };
+    expect(err.code).toBe("23505");
+  });
+});

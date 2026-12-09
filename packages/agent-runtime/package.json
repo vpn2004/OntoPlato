@@ -17,6 +17,7 @@
     "@modelcontextprotocol/sdk": "1.29.0",
     "@ontomato/contracts": "workspace:*",
     "@ontomato/model-directory": "workspace:*",
+    "@ontomato/onn-core-adapter": "workspace:*",
     "express": "4.22.1",
     "pg": "8.20.0",
     "typebox": "1.3.27",

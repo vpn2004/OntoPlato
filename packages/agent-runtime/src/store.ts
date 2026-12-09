@@ -8,6 +8,11 @@ import { getServiceLogContext, updateServiceLogContext } from "@ontomato/service
 import { runtimeLogger } from "./logging";
 import { createHash, randomUUID } from "node:crypto";
 import pg, { type PoolClient } from "pg";
+import {
+  createOnnPgPool,
+  OnnPgPool,
+  resolveOnnRelationalConfig,
+} from "@ontomato/onn-core-adapter";
 import type {
   RuntimeRun,
   RuntimeSession,
@@ -60,10 +65,22 @@ export class RuntimeStore {
   ) {
     if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(schema))
       throw new Error("Invalid runtime schema");
-    this.pool = new pg.Pool({ connectionString });
+    const onnConfig = resolveOnnRelationalConfig({
+      serviceBackendEnvKey: "AGENT_RUNTIME_STORAGE_BACKEND",
+      defaultDbName: schema,
+      schemaName: schema,
+    });
+    if (onnConfig.backend === "onn-core") {
+      this.pool = createOnnPgPool(onnConfig) as unknown as pg.Pool;
+    } else {
+      this.pool = new pg.Pool({ connectionString });
+    }
     this.pool.on("error", () =>
       runtimeLogger.error("Runtime database connection failed"),
     );
+  }
+  get isOnnCore(): boolean {
+    return this.pool instanceof OnnPgPool;
   }
   table(name: string) {
     return `"${this.schema}"."${name}"`;
@@ -83,6 +100,124 @@ export class RuntimeStore {
     }
   }
   async initialize() {
+    if (this.isOnnCore) {
+      await this.initializeOnnCoreSchema();
+    } else {
+      await this.initializePostgresSchema();
+    }
+    this.lease = await this.pool.connect();
+    const claimed = await this.lease.query(
+      "SELECT pg_try_advisory_lock(hashtext($1)) AS owned",
+      [`${this.schema}:runtime-owner`],
+    );
+    if (!claimed.rows[0].owned) {
+      this.lease.release();
+      this.lease = undefined;
+      throw new Error("Another runtime owns this schema");
+    }
+    // Losing the ownership connection must stop this process before a second owner recovers its runs.
+    this.lease.on("error", () => {
+      runtimeLogger.error("Runtime ownership connection lost");
+      process.exit(1);
+    });
+  }
+
+  /** Initializes all runtime tables at the current schema version directly in ONN-Core embedded SQLite. */
+  private async initializeOnnCoreSchema() {
+    await this.transaction(async (c) => {
+      await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+        `${this.schema}:migrations`,
+      ]);
+      await c.query(`
+        CREATE TABLE IF NOT EXISTS "schema_migrations" (version INTEGER PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS "model_settings" (domain_id TEXT PRIMARY KEY, settings TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS "model_migration" (id TEXT PRIMARY KEY, state TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS "mcp_services" (
+          host_id TEXT NOT NULL, domain_id TEXT NOT NULL, id TEXT NOT NULL,
+          name TEXT NOT NULL, url TEXT NOT NULL, headers TEXT NOT NULL DEFAULT '{}',
+          PRIMARY KEY(host_id,domain_id,id), UNIQUE(host_id,domain_id,name));
+        CREATE TABLE IF NOT EXISTS "workspaces" (
+          host_id TEXT NOT NULL, domain_id TEXT NOT NULL, id TEXT NOT NULL, owner_id TEXT NOT NULL,
+          name TEXT NOT NULL, worker_uid INTEGER NOT NULL, active_run_id TEXT,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          PRIMARY KEY(host_id,domain_id,id));
+        CREATE INDEX IF NOT EXISTS workspaces_owner_idx ON "workspaces"(host_id,domain_id,owner_id,updated_at,id);
+        CREATE TABLE IF NOT EXISTS "sessions" (
+          host_id TEXT NOT NULL, domain_id TEXT NOT NULL, id TEXT NOT NULL,
+          worker_uid INTEGER, active_run_id TEXT, latest_run_id TEXT,
+          message_seq INTEGER NOT NULL DEFAULT 0, context_seq INTEGER NOT NULL DEFAULT 0,
+          engine TEXT, engine_ref TEXT, workspace_id TEXT, channel TEXT, preparing_run_id TEXT,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          PRIMARY KEY(host_id,domain_id,id));
+        CREATE INDEX IF NOT EXISTS sessions_workspace_idx ON "sessions"(host_id,domain_id,workspace_id);
+        CREATE TABLE IF NOT EXISTS "admissions" (
+          host_id TEXT NOT NULL, domain_id TEXT NOT NULL, key TEXT NOT NULL, operation TEXT NOT NULL,
+          fingerprint TEXT NOT NULL, session_id TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
+          intent TEXT,
+          PRIMARY KEY(host_id,domain_id,key));
+        CREATE INDEX IF NOT EXISTS admissions_channel_task_idx ON "admissions"(domain_id,key) WHERE intent IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS admissions_channel_session_idx ON "admissions"(host_id,domain_id,session_id) WHERE intent IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS "runs" (
+          host_id TEXT NOT NULL, domain_id TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL,
+          run TEXT NOT NULL, log_context TEXT NOT NULL DEFAULT '{}', seq INTEGER NOT NULL DEFAULT 0, stream_id TEXT NOT NULL,
+          PRIMARY KEY(host_id,domain_id,id),
+          FOREIGN KEY(host_id,domain_id,session_id) REFERENCES "sessions"(host_id,domain_id,id) ON DELETE CASCADE);
+        CREATE UNIQUE INDEX IF NOT EXISTS runs_active_session_uidx ON "runs"(host_id,domain_id,session_id)
+          WHERE json_extract(run,'$.status') = 'running';
+        CREATE TABLE IF NOT EXISTS "messages" (
+          host_id TEXT NOT NULL, domain_id TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL,
+          run_id TEXT, seq INTEGER NOT NULL, context_seq INTEGER, intent_id TEXT,
+          input_mode TEXT NOT NULL DEFAULT 'followup', message TEXT NOT NULL,
+          PRIMARY KEY(host_id,domain_id,id), UNIQUE(host_id,domain_id,session_id,seq),
+          FOREIGN KEY(host_id,domain_id,run_id) REFERENCES "runs"(host_id,domain_id,id) ON DELETE CASCADE);
+        CREATE INDEX IF NOT EXISTS messages_run_idx ON "messages"(host_id,domain_id,run_id,seq);
+        CREATE TABLE IF NOT EXISTS "events" (
+          host_id TEXT NOT NULL, domain_id TEXT NOT NULL, run_id TEXT NOT NULL, seq INTEGER NOT NULL, envelope TEXT NOT NULL,
+          PRIMARY KEY(host_id,domain_id,run_id,seq),
+          FOREIGN KEY(host_id,domain_id,run_id) REFERENCES "runs"(host_id,domain_id,id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS "artifacts" (
+          host_id TEXT NOT NULL, domain_id TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL, run_id TEXT NOT NULL,
+          tool_call_id TEXT, path TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, media_type TEXT NOT NULL,
+          created_at TEXT NOT NULL, seq INTEGER NOT NULL,
+          PRIMARY KEY(host_id,domain_id,id),
+          FOREIGN KEY(host_id,domain_id,run_id) REFERENCES "runs"(host_id,domain_id,id) ON DELETE CASCADE);
+        CREATE INDEX IF NOT EXISTS artifacts_run_idx ON "artifacts"(host_id,domain_id,run_id,seq);
+        CREATE INDEX IF NOT EXISTS artifacts_session_idx ON "artifacts"(host_id,domain_id,session_id);
+        CREATE INDEX IF NOT EXISTS artifacts_sha256_idx ON "artifacts"(sha256);
+        CREATE TABLE IF NOT EXISTS "compactions" (
+          host_id TEXT NOT NULL, domain_id TEXT NOT NULL, session_id TEXT NOT NULL, covered_seq INTEGER NOT NULL,
+          summary TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          PRIMARY KEY(host_id,domain_id,session_id,covered_seq),
+          FOREIGN KEY(host_id,domain_id,session_id) REFERENCES "sessions"(host_id,domain_id,id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS "skills" (
+          identity TEXT NOT NULL, digest TEXT NOT NULL, metadata TEXT NOT NULL, PRIMARY KEY(identity,digest));
+        CREATE TABLE IF NOT EXISTS "model_calls" (
+          id TEXT PRIMARY KEY, host_id TEXT NOT NULL, domain_id TEXT NOT NULL, run_id TEXT NOT NULL,
+          record TEXT NOT NULL,
+          FOREIGN KEY(host_id,domain_id,run_id) REFERENCES "runs"(host_id,domain_id,id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS "code_executions" (
+          host_id TEXT NOT NULL, domain_id TEXT NOT NULL, id TEXT NOT NULL,
+          fingerprint TEXT NOT NULL, execution TEXT NOT NULL, outputs TEXT NOT NULL DEFAULT '{}',
+          log_context TEXT NOT NULL DEFAULT '{}',
+          PRIMARY KEY(host_id,domain_id,id));
+        CREATE TABLE IF NOT EXISTS "artifact_references" (
+          host_id TEXT NOT NULL, domain_id TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL,
+          task_id TEXT NOT NULL, source_run_id TEXT NOT NULL, source_artifact_id TEXT NOT NULL,
+          path TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, media_type TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          PRIMARY KEY(host_id,domain_id,id),
+          UNIQUE(host_id,domain_id,session_id,path),
+          FOREIGN KEY(host_id,domain_id,session_id) REFERENCES "sessions"(host_id,domain_id,id) ON DELETE CASCADE);
+        CREATE INDEX IF NOT EXISTS artifact_references_session_idx ON "artifact_references"(host_id,domain_id,session_id);
+        CREATE INDEX IF NOT EXISTS artifact_references_sha256_idx ON "artifact_references"(sha256);
+        INSERT OR IGNORE INTO "schema_migrations" (version) VALUES (2), (3), (4), (5), (6);
+      `);
+    });
+  }
+
+  private async initializePostgresSchema() {
     await this.transaction(async (c) => {
       await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
         `${this.schema}:migrations`,
@@ -228,21 +363,6 @@ export class RuntimeStore {
         CREATE INDEX IF NOT EXISTS artifact_references_sha256_idx ON ${this.table("artifact_references")}(sha256);
       `);
       if (!versions.some(row => row.version === 4)) await this.backfillAnswers(c);
-    });
-    this.lease = await this.pool.connect();
-    const claimed = await this.lease.query(
-      "SELECT pg_try_advisory_lock(hashtext($1)) AS owned",
-      [`${this.schema}:runtime-owner`],
-    );
-    if (!claimed.rows[0].owned) {
-      this.lease.release();
-      this.lease = undefined;
-      throw new Error("Another runtime owns this schema");
-    }
-    // Losing the ownership connection must stop this process before a second owner recovers its runs.
-    this.lease.on("error", () => {
-      runtimeLogger.error("Runtime ownership connection lost");
-      process.exit(1);
     });
   }
   /** Runs stored before answer identities get theirs from the same rule, in the run and in its agent_end event. */
