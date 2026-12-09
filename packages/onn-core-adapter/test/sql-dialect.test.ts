@@ -131,4 +131,43 @@ describe("translatePgSqlToSqlite", () => {
     };
     expect(err.code).toBe("23505");
   });
+
+  it("translates unnest, jsonb ?|, information_schema.columns, xmin, and DELETE USING", () => {
+    const unnest = translatePgSqlToSqlite(
+      'INSERT INTO "builtin_product_panels" AS current (id,definition) SELECT id,definition::jsonb FROM unnest($1::text[],$2::text[]) AS release(id,definition) ON CONFLICT (id) DO NOTHING',
+      [["p1", "p2"], ['{"a":1}', '{"b":2}']],
+    );
+    expect(unnest.kind).toBe("sql");
+    if (unnest.kind === "sql") {
+      expect(unnest.sql).toContain("VALUES (?3, ?4), (?5, ?6)");
+      expect(unnest.params[2]).toBe("p1");
+      expect(unnest.params[5]).toBe('{"b":2}');
+    }
+
+    const existsAny = translatePgSqlToSqlite(
+      "SELECT id FROM chat_render_snapshots s WHERE s.snapshot ?| $1",
+      [["k1", "k2"]],
+    );
+    expect(existsAny.kind).toBe("sql");
+    if (existsAny.kind === "sql") {
+      expect(existsAny.sql).toContain("json_type(s.snapshot, '$.k1') IS NOT NULL OR json_type(s.snapshot, '$.k2') IS NOT NULL");
+    }
+
+    const cols = translatePgSqlToSqlite(
+      "SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2",
+      ["public", "analysis_tasks"],
+    );
+    expect(cols).toEqual({
+      kind: "sql",
+      sql: "SELECT name AS column_name FROM pragma_table_info(?1)",
+      params: ["analysis_tasks"],
+      returnsRows: true,
+    });
+
+    const xmin = translatePgSqlToSqlite('SELECT id, xmin AS "storageVersion" FROM builtin_product_panels');
+    expect(xmin.kind).toBe("sql");
+    if (xmin.kind === "sql") {
+      expect(xmin.sql).toContain('1 AS "storageVersion"');
+    }
+  });
 });

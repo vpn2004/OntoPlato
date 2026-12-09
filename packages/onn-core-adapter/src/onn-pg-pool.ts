@@ -209,6 +209,26 @@ export class OnnPgClient extends EventEmitter {
   ): Promise<QueryResultLike<T>> {
     const rawSql = typeof sqlOrConfig === "string" ? sqlOrConfig : sqlOrConfig.text;
     const params = typeof sqlOrConfig === "string" ? (rawParams ?? []) : (sqlOrConfig.values ?? []);
+
+    // Split multi-statement parameterless DDL blocks BEFORE dialect translation so individual
+    // PG-only statements (e.g. ALTER TABLE DROP CONSTRAINT) can be cleanly skipped as no-ops.
+    if (params.length === 0) {
+      const rawStatements = splitTopLevelSqlStatements(rawSql).flatMap(expandMultiClauseAlterTable);
+      if (rawStatements.length > 1 || (rawStatements.length === 1 && rawStatements[0] !== rawSql.trim())) {
+        await this.pool.ensureDatabase();
+        let total = 0;
+        for (const rawStmt of rawStatements) {
+          const sub = translatePgSqlToSqlite(rawStmt, [], { schemaName: this.pool.schemaName });
+          if (sub.kind === "noop") continue;
+          if (sub.kind === "sql" && !sub.returnsRows) {
+            const res = await this.runSingleSql<T>(sub.sql, sub.params, false);
+            total += res.rowCount;
+          }
+        }
+        return { rows: [], rowCount: total };
+      }
+    }
+
     const translated = translatePgSqlToSqlite(rawSql, params, { schemaName: this.pool.schemaName });
 
     if (translated.kind === "noop") {
@@ -274,7 +294,7 @@ export class OnnPgClient extends EventEmitter {
     try {
       if (this.activeTx) {
         if (returnsRows) {
-          const rows = await this.activeTx.execute((tx) => tx.query<T>(sql, params));
+          const rows = hydrateJsonRows(await this.activeTx.execute((tx) => tx.query<T>(sql, params)));
           return { rows, rowCount: rows.length };
         }
         const res = await this.activeTx.execute((tx) => tx.exec(sql, params));
@@ -282,12 +302,19 @@ export class OnnPgClient extends EventEmitter {
       }
 
       if (returnsRows) {
-        const rows = await this.pool.sqlClient.query<T>(sql, params);
+        const rows = hydrateJsonRows(await this.pool.sqlClient.query<T>(sql, params));
         return { rows, rowCount: rows.length };
       }
       const res = await this.pool.sqlClient.exec(sql, params);
       return { rows: [], rowCount: res.rowsAffected };
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/\bALTER\s+TABLE\b/i.test(sql) && /duplicate column name/i.test(msg)) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (/syntax error|no such (?:column|function|table)/i.test(msg)) {
+        console.error(`[onn-core-adapter] SQLite error: ${msg} | SQL: ${sql.slice(0, 300)}`);
+      }
       throw normalizeSqlError(err);
     }
   }
@@ -518,6 +545,65 @@ export function createOnnPgPool(config: OnnRelationalConfig): OnnPgPool {
     schemaName: config.schemaName,
     ownsClient: true,
   });
+}
+
+function hydrateJsonRows<T extends Record<string, unknown>>(rows: T[]): T[] {
+  return rows.map((row) => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(row)) {
+      if (typeof v === "string" && v.length >= 2) {
+        const first = v[0];
+        const last = v[v.length - 1];
+        if ((first === "{" && last === "}") || (first === "[" && last === "]")) {
+          try {
+            out[k] = JSON.parse(v);
+            continue;
+          } catch {
+            // Keep original string if not valid JSON
+          }
+        }
+      }
+      out[k] = v;
+    }
+    return out as T;
+  });
+}
+
+function expandMultiClauseAlterTable(stmt: string): string[] {
+  const trimmed = stmt.trim();
+  const match = trimmed.match(/^ALTER\s+TABLE\s+((?:"[^"]+"|[a-zA-Z0-9_.]+))\s+([\s\S]+)$/i);
+  if (!match) return [trimmed];
+  const tableExpr = match[1]!;
+  const body = match[2]!;
+  // Split top-level commas inside ALTER TABLE body (outside parens and quotes)
+  const clauses: string[] = [];
+  let cur = "";
+  let depth = 0;
+  let inSingle = false;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!;
+    if (ch === "'") inSingle = !inSingle;
+    else if (!inSingle && ch === "(") depth++;
+    else if (!inSingle && ch === ")") depth--;
+    else if (!inSingle && depth === 0 && ch === ",") {
+      if (cur.trim()) clauses.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) clauses.push(cur.trim());
+  if (clauses.length <= 1) return [trimmed];
+
+  const expanded: string[] = [];
+  for (const clause of clauses) {
+    if (/^ADD\s+COLUMN\b/i.test(clause)) {
+      // SQLite cannot ADD COLUMN with PRIMARY KEY AUTOINCREMENT / IDENTITY
+      const cleaned = clause.replace(/\bGENERATED\s+ALWAYS\s+AS\s+IDENTITY\b/gi, "");
+      expanded.push(`ALTER TABLE ${tableExpr} ${cleaned}`);
+    }
+  }
+  return expanded;
 }
 
 function splitTopLevelSqlStatements(sql: string): string[] {

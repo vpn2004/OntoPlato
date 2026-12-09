@@ -43,4 +43,29 @@ class OnnSqlDialectTest {
                 List.of(4, "k1"));
         assertTrue(tr.returnsRows());
     }
+
+    @Test
+    void translatesStartupDdlAndPgCatalogProbes() {
+        assertTrue(OnnSqlDialect.translate(
+                "ALTER TABLE query_runtime_grants DROP COLUMN IF EXISTS package_input", List.of()).noop());
+        assertEquals(2, OnnSqlDialect.splitTopLevelStatements(
+                "DROP TABLE IF EXISTS a, b").size());
+        assertEquals(2, OnnSqlDialect.splitTopLevelStatements(
+                "ALTER TABLE t ADD COLUMN IF NOT EXISTS a text, ADD COLUMN IF NOT EXISTS b text").size());
+
+        String bigserial = OnnSqlDialect.translate(
+                "CREATE TABLE t (id BIGSERIAL PRIMARY KEY, p JSONB CHECK(jsonb_typeof(p)='object'))", List.of()).sql();
+        assertTrue(bigserial.contains("INTEGER PRIMARY KEY AUTOINCREMENT"));
+        assertFalse(bigserial.contains("PRIMARY KEY AUTOINCREMENT PRIMARY KEY"));
+        assertTrue(bigserial.contains("json_type(p)='object'"));
+
+        String interval = OnnSqlDialect.translate(
+                "UPDATE jobs SET s = 'x' WHERE updated_at < now() - interval '30 minutes'", List.of()).sql();
+        assertTrue(interval.contains("strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 minutes')"));
+
+        OnnSqlDialect.TranslatedSql regclass = OnnSqlDialect.translate(
+                "SELECT to_regclass(?) IS NOT NULL", List.of("public.action"));
+        assertTrue(regclass.sql().contains("sqlite_master"));
+        assertEquals("action", regclass.params()[0]);
+    }
 }

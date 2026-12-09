@@ -25,18 +25,191 @@ public final class OnnSqlDialect {
             "([a-zA-Z0-9_.\"]+)\\s*=\\s*ANY\\s*\\(\\s*\\?\\s*\\)",
             Pattern.CASE_INSENSITIVE);
 
+    private static final Pattern PG_ONLY_ALTER = Pattern.compile(
+            "^ALTER\\s+TABLE\\s+.+\\b(?:DROP\\s+COLUMN|DROP\\s+CONSTRAINT|ADD\\s+CONSTRAINT|ALTER\\s+COLUMN)\\b",
+            Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    private static final Pattern INDEX_USING = Pattern.compile(
+            "\\bUSING\\s+(?:gin|btree|gist|hash|brin|spgist)\\b",
+            Pattern.CASE_INSENSITIVE);
+
     private OnnSqlDialect() {
     }
 
     public record TranslatedSql(boolean noop, String sql, Object[] params, boolean returnsRows) {
     }
 
+    /**
+     * Splits a multi-statement SQL script (typically startup DDL with no bind parameters)
+     * into individual top-level statements separated by semicolons outside string literals
+     * and PostgreSQL dollar-quoted blocks.
+     */
+    public static List<String> splitTopLevelStatements(String rawSql) {
+        List<String> out = new ArrayList<>();
+        if (rawSql == null || rawSql.isBlank()) {
+            return out;
+        }
+        StringBuilder cur = new StringBuilder();
+        boolean inSingle = false;
+        boolean inDollar = false;
+        int len = rawSql.length();
+        for (int i = 0; i < len; i++) {
+            char c = rawSql.charAt(i);
+            if (!inSingle && c == '$' && i + 1 < len && rawSql.charAt(i + 1) == '$') {
+                inDollar = !inDollar;
+                cur.append("$$");
+                i++;
+                continue;
+            }
+            if (!inDollar && c == '\'') {
+                inSingle = !inSingle;
+                cur.append(c);
+                continue;
+            }
+            if (!inSingle && !inDollar && c == ';') {
+                String stmt = cur.toString().trim();
+                if (!stmt.isEmpty()) {
+                    expandMultiClauseDdl(stmt, out);
+                }
+                cur.setLength(0);
+                continue;
+            }
+            cur.append(c);
+        }
+        String tail = cur.toString().trim();
+        if (!tail.isEmpty()) {
+            expandMultiClauseDdl(tail, out);
+        }
+        return out;
+    }
+
+    private static void expandMultiClauseDdl(String stmt, List<String> out) {
+        // Expand `DROP TABLE IF EXISTS a, b` into separate SQLite DROP TABLE statements
+        Matcher dropMatch = Pattern.compile("^DROP\\s+TABLE\\s+(IF\\s+EXISTS\\s+)?(.+)$", Pattern.CASE_INSENSITIVE).matcher(stmt);
+        if (dropMatch.matches() && dropMatch.group(2).contains(",")) {
+            String ifExists = dropMatch.group(1) != null ? dropMatch.group(1) : "";
+            for (String tbl : dropMatch.group(2).split(",")) {
+                String t = tbl.trim();
+                if (!t.isEmpty()) {
+                    out.add("DROP TABLE " + ifExists + t);
+                }
+            }
+            return;
+        }
+        // Expand multi-clause `ALTER TABLE tbl ADD COLUMN ..., ADD COLUMN ...`
+        Matcher alterMatch = Pattern.compile("^ALTER\\s+TABLE\\s+([a-zA-Z0-9_.\"]+)\\s+(.+)$", Pattern.CASE_INSENSITIVE | Pattern.DOTALL).matcher(stmt);
+        if (alterMatch.matches() && alterMatch.group(2).contains(",")) {
+            String tbl = alterMatch.group(1);
+            String body = alterMatch.group(2);
+            List<String> clauses = splitTopLevelCommas(body);
+            if (clauses.size() > 1) {
+                for (String clause : clauses) {
+                    out.add("ALTER TABLE " + tbl + " " + clause);
+                }
+                return;
+            }
+        }
+        out.add(stmt);
+    }
+
+    private static List<String> splitTopLevelCommas(String body) {
+        List<String> parts = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        int depth = 0;
+        boolean inSingle = false;
+        for (int i = 0; i < body.length(); i++) {
+            char c = body.charAt(i);
+            if (c == '\'') inSingle = !inSingle;
+            else if (!inSingle && c == '(') depth++;
+            else if (!inSingle && c == ')') depth--;
+            else if (!inSingle && depth == 0 && c == ',') {
+                String s = cur.toString().trim();
+                if (!s.isEmpty()) parts.add(s);
+                cur.setLength(0);
+                continue;
+            }
+            cur.append(c);
+        }
+        String tail = cur.toString().trim();
+        if (!tail.isEmpty()) parts.add(tail);
+        return parts;
+    }
+
     public static TranslatedSql translate(String rawSql, List<Object> rawParams) {
         String trimmed = rawSql == null ? "" : rawSql.trim();
         if (trimmed.isEmpty()
                 || trimmed.regionMatches(true, 0, "CREATE EXTENSION", 0, "CREATE EXTENSION".length())
-                || trimmed.regionMatches(true, 0, "SET LOCAL ", 0, "SET LOCAL ".length())) {
+                || trimmed.regionMatches(true, 0, "SET LOCAL ", 0, "SET LOCAL ".length())
+                || trimmed.regionMatches(true, 0, "DO $$", 0, "DO $$".length())
+                || trimmed.regionMatches(true, 0, "CREATE OR REPLACE FUNCTION", 0, "CREATE OR REPLACE FUNCTION".length())
+                || trimmed.regionMatches(true, 0, "CREATE OR REPLACE TRIGGER", 0, "CREATE OR REPLACE TRIGGER".length())
+                || trimmed.regionMatches(true, 0, "CREATE SEQUENCE", 0, "CREATE SEQUENCE".length())
+                || PG_ONLY_ALTER.matcher(trimmed).find()) {
             return new TranslatedSql(true, "", new Object[0], false);
+        }
+
+        String lower = trimmed.toLowerCase();
+        if (lower.startsWith("select pg_advisory_")) {
+            return new TranslatedSql(false, "SELECT 1", new Object[0], true);
+        }
+        if (lower.startsWith("update ")
+                && (lower.contains("jsonb_array_elements")
+                        || lower.contains("jsonb_agg(")
+                        || lower.contains("jsonb_build_object(")
+                        || lower.contains(" @? "))) {
+            return new TranslatedSql(true, "", new Object[0], false);
+        }
+        if (lower.contains("information_schema.columns") || lower.contains("pg_attribute")) {
+            return new TranslatedSql(false, "SELECT 0", new Object[0], true);
+        }
+        if (lower.contains("information_schema.tables")) {
+            if (lower.contains("count(")) {
+                Object[] p = rawParams.isEmpty() ? new Object[0] : new Object[] { encodeParam(rawParams.get(0)) };
+                String q = p.length == 1
+                        ? "SELECT count(*) FROM sqlite_master WHERE type='table' AND name = ?"
+                        : "SELECT count(*) FROM sqlite_master WHERE type='table'";
+                return new TranslatedSql(false, q, p, true);
+            }
+            if (lower.contains("like 'vector-%'")) {
+                return new TranslatedSql(
+                        false,
+                        "SELECT name AS table_name FROM sqlite_master WHERE type='table' AND name LIKE 'vector-%'",
+                        new Object[0],
+                        true);
+            }
+            if (lower.contains("like ?") && !rawParams.isEmpty()) {
+                return new TranslatedSql(
+                        false,
+                        "SELECT name AS table_name FROM sqlite_master WHERE type='table' AND name LIKE ?",
+                        new Object[] { encodeParam(rawParams.get(0)) },
+                        true);
+            }
+            return new TranslatedSql(
+                    false,
+                    "SELECT name AS table_name FROM sqlite_master WHERE type='table'",
+                    new Object[0],
+                    true);
+        }
+        if (lower.contains("pg_indexes")) {
+            if (lower.contains("count(")) {
+                return new TranslatedSql(false, "SELECT 0", new Object[0], true);
+            }
+            return new TranslatedSql(
+                    false,
+                    "SELECT name AS indexname FROM sqlite_master WHERE type='index' AND 1=0",
+                    new Object[0],
+                    true);
+        }
+        if (lower.contains("to_regclass(")) {
+            if (rawParams.size() == 1 && rawParams.get(0) != null) {
+                String tbl = String.valueOf(rawParams.get(0)).replace("\"", "");
+                if (tbl.contains(".")) tbl = tbl.substring(tbl.lastIndexOf('.') + 1);
+                return new TranslatedSql(
+                        false,
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name = ?)",
+                        new Object[] { tbl },
+                        true);
+            }
+            return new TranslatedSql(false, "SELECT 0", new Object[0], true);
         }
 
         // Expand `col = ANY(?)` when the corresponding JDBC parameter is a java.sql.Array or Object[]
@@ -76,14 +249,28 @@ public final class OnnSqlDialect {
         }
 
         String sql = expandedSql.toString();
+        // Rewrite PostgreSQL JSONB object merge (`col || '{...}'::jsonb` or `col || ?::jsonb`) into SQLite json_patch()
+        sql = sql.replaceAll(
+                "([a-zA-Z0-9_.\"]+)\\s*\\|\\|\\s*('\\{[^']*\\}'::jsonb|\\?::jsonb)",
+                "json_patch($1, $2)");
         sql = PG_CAST.matcher(sql).replaceAll("");
         sql = FOR_UPDATE.matcher(sql).replaceAll("");
         sql = sql.replaceAll("(?i)\\bILIKE\\b", "LIKE");
+        sql = sql.replaceAll("(?i)\\bchar_length\\s*\\(", "length(");
+        sql = sql.replaceAll("(?i)\\bjsonb_typeof\\s*\\(", "json_type(");
+        sql = sql.replaceAll("(?i)\\bjsonb_array_length\\s*\\(", "json_array_length(");
+        sql = sql.replaceAll("(?i)\\bSELECT\\s+jsonb_array_elements_text\\s*\\(([^)]+)\\)", "SELECT value FROM json_each($1)");
+        sql = sql.replaceAll("(?i)\\bFROM\\s+jsonb_array_elements\\s*\\(([^)]+)\\)(?:\\s+AS\\s+[a-zA-Z0-9_]+\\s*\\([a-zA-Z0-9_]+\\))?", "FROM json_each($1)");
         sql = sql.replaceAll("(?i)\\bIS\\s+DISTINCT\\s+FROM\\b", "IS NOT");
         sql = sql.replaceAll("(?i)\\bDEFAULT\\s+now\\(\\)", "DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))");
+        sql = sql.replaceAll("(?i)\\bnow\\(\\)\\s*([+-])\\s*interval\\s*'([^']+)'", "strftime('%Y-%m-%dT%H:%M:%fZ','now','$1$2')");
         sql = sql.replaceAll("(?i)\\bnow\\(\\)", "strftime('%Y-%m-%dT%H:%M:%fZ','now')");
-        sql = sql.replaceAll("(?i)\\bBIGSERIAL\\b", "INTEGER PRIMARY KEY AUTOINCREMENT");
-        sql = sql.replaceAll("(?i)\\bGENERATED\\s+ALWAYS\\s+AS\\s+IDENTITY\\b", "AUTOINCREMENT");
+        sql = sql.replaceAll("(?i)\\b(?:BIG)?SERIAL\\s+PRIMARY\\s+KEY\\b", "INTEGER PRIMARY KEY AUTOINCREMENT");
+        sql = sql.replaceAll("(?i)\\bBIGSERIAL\\b", "INTEGER");
+        sql = sql.replaceAll(
+                "(?i)\\b(?:BIGINT|INTEGER|INT)\\s+GENERATED\\s+(?:ALWAYS|BY\\s+DEFAULT)\\s+AS\\s+IDENTITY(?:\\s+PRIMARY\\s+KEY)?\\b",
+                "INTEGER PRIMARY KEY AUTOINCREMENT");
+        sql = sql.replaceAll("(?i)\\bGENERATED\\s+(?:ALWAYS|BY\\s+DEFAULT)\\s+AS\\s+IDENTITY\\b", "");
         sql = sql.replaceAll("(?i)\\bTIMESTAMPTZ\\b", "TEXT");
         sql = sql.replaceAll("(?i)\\bJSONB\\b", "TEXT");
         sql = sql.replaceAll("(?i)\\bUUID\\b", "TEXT");
@@ -92,6 +279,10 @@ public final class OnnSqlDialect {
         // SQLite does not support `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` in older syntax;
         // SQLite 3.49 handles standard ADD COLUMN (duplicate column errors are swallowed on startup DDL).
         sql = sql.replaceAll("(?i)\\bADD\\s+COLUMN\\s+IF\\s+NOT\\s+EXISTS\\b", "ADD COLUMN");
+        sql = INDEX_USING.matcher(sql).replaceAll("");
+        sql = sql.replaceAll("(?i)\\bCHECK\\s*\\(\\s*[a-zA-Z0-9_]+\\s*~\\s*'[^']+'\\s*\\)", "");
+        // SQLite UPDATE ... FROM requires AS before the target table alias (bare `UPDATE tbl alias SET` fails).
+        sql = sql.replaceAll("(?i)^UPDATE\\s+([a-zA-Z0-9_\"]+)\\s+(?!SET\\b|AS\\b)([a-zA-Z_][a-zA-Z0-9_]*)\\s+SET\\b", "UPDATE $1 AS $2 SET");
 
         String upper = sql.trim().toUpperCase();
         boolean returnsRows = upper.startsWith("SELECT")

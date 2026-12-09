@@ -86,8 +86,14 @@ export function translatePgSqlToSqlite(
     return { kind: "tx", op: "ROLLBACK" };
   }
 
-  // 2. Schema creation is a no-op because ONN-Core isolates each schema as a dedicated SQLite DB
-  if (/^CREATE\s+SCHEMA\s+/i.test(trimmed)) {
+  // 2. Schema creation and PG-only ALTER / DO / EXTENSION DDL are no-ops on ONN-Core SQLite
+  if (
+    /^CREATE\s+SCHEMA\s+/i.test(trimmed) ||
+    /^CREATE\s+EXTENSION\s+/i.test(trimmed) ||
+    /^DO\s+\$\$/i.test(trimmed) ||
+    /^ALTER\s+TABLE\s+[\s\S]+\b(?:DROP\s+COLUMN|DROP\s+CONSTRAINT|ADD\s+CONSTRAINT|ALTER\s+COLUMN)\b/i.test(trimmed) ||
+    (rawParams.length === 0 && /\b(?:jsonb_strip_nulls|jsonb_build_object|jsonb_array_elements)\s*\(/i.test(trimmed))
+  ) {
     return { kind: "noop" };
   }
 
@@ -97,7 +103,34 @@ export function translatePgSqlToSqlite(
     return lockIntercept;
   }
 
-  // 4. Intercept PG to_regclass($1) table existence checks
+  // 4. Intercept PG pg_attribute legacy column probes (always false on fresh SQLite DBs)
+  if (/\bpg_attribute\b/i.test(trimmed)) {
+    const aliasMatch = trimmed.match(/\bAS\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*;?$/i);
+    const alias = aliasMatch?.[1] ?? "present";
+    return {
+      kind: "sql",
+      sql: `SELECT 0 AS ${alias}`,
+      params: [],
+      returnsRows: true,
+    };
+  }
+
+  // 4a. Intercept PG information_schema.columns introspection -> SQLite pragma_table_info
+  const infoColsMatch = trimmed.match(
+    /^SELECT\s+column_name\s+FROM\s+information_schema\.columns\s+WHERE\s+table_schema\s*=\s*\$\d+\s+AND\s+table_name\s*=\s*\$(\d+)\s*;?$/i,
+  );
+  if (infoColsMatch) {
+    const tableIdx = Number(infoColsMatch[1]) - 1;
+    const bareTable = stripTableQuotesAndSchema(String(rawParams[tableIdx] ?? ""));
+    return {
+      kind: "sql",
+      sql: "SELECT name AS column_name FROM pragma_table_info(?1)",
+      params: [bareTable],
+      returnsRows: true,
+    };
+  }
+
+  // 4b. Intercept PG to_regclass($1) table existence checks
   const regclassMatch = trimmed.match(
     /^SELECT\s+to_regclass\(\s*\$(\d+)\s*\)\s+IS\s+NOT\s+NULL(?:\s+AS\s+([a-zA-Z_][a-zA-Z0-9_]*))?\s*;?$/i,
   );
@@ -143,6 +176,43 @@ export function translatePgSqlToSqlite(
     },
   );
 
+  // 6b. Expand PG JSONB `col ?| $n` (any key in text[] exists) into SQLite `json_type` OR clauses
+  sql = sql.replace(
+    /([a-zA-Z0-9_."]+)\s*\?\|\s*\$(\d+)(?:::[a-zA-Z0-9_\[\]]+)?/gi,
+    (_full, lhs: string, idxStr: string) => {
+      const idx = Number(idxStr) - 1;
+      const rawVal = rawParams[idx];
+      if (!Array.isArray(rawVal) || rawVal.length === 0) {
+        return "1 = 0";
+      }
+      const checks = rawVal.map((key) => `json_type(${lhs}, '$.${String(key).replace(/'/g, "''")}') IS NOT NULL`);
+      return `(${checks.join(" OR ")})`;
+    },
+  );
+
+  // 6c. Expand PG `SELECT <cols> FROM unnest($1, $2, ...) AS alias(<cols>)` into SQLite `VALUES (...), (...)`
+  const unnestMatch = sql.match(
+    /\bSELECT\s+[^;]+?\s+FROM\s+unnest\s*\(([^)]+)\)\s+AS\s+[a-zA-Z_][a-zA-Z0-9_]*\s*\([^)]+\)/i,
+  );
+  if (unnestMatch) {
+    const argRefs = [...unnestMatch[1]!.matchAll(/\$(\d+)/g)].map((m) => Number(m[1]) - 1);
+    const arrays = argRefs.map((idx) => (Array.isArray(rawParams[idx]) ? (rawParams[idx] as unknown[]) : []));
+    const rowCount = arrays[0]?.length ?? 0;
+    if (rowCount === 0) {
+      return { kind: "noop" };
+    }
+    const tupleExprs: string[] = [];
+    for (let r = 0; r < rowCount; r++) {
+      const colPlaceholders: string[] = [];
+      for (let c = 0; c < arrays.length; c++) {
+        params.push(encodeParamForOnn(arrays[c]![r]));
+        colPlaceholders.push(`?${params.length}`);
+      }
+      tupleExprs.push(`(${colPlaceholders.join(", ")})`);
+    }
+    sql = sql.replace(unnestMatch[0], `VALUES ${tupleExprs.join(", ")}`);
+  }
+
   // 7. Strip PostgreSQL type casts (::jsonb, ::uuid, ::text, ::timestamptz, ::boolean, ::varchar, ::bigint, ::int, ::bytea)
   sql = sql.replace(
     /::(?:jsonb|json|uuid|text|varchar|boolean|bool|timestamptz|timestamp|bigint|integer|int|numeric|double\s+precision|bytea)(?:\[\])?/gi,
@@ -157,15 +227,46 @@ export function translatePgSqlToSqlite(
 
   // 10. Translate common PG expressions & DDL types to SQLite 3.49+ equivalents
   sql = sql.replace(/\bILIKE\b/gi, "LIKE");
+  sql = sql.replace(/\bxmin\b/gi, "1");
+  sql = sql.replace(
+    /\bARRAY\s*\(\s*SELECT\s+(DISTINCT\s+)?([a-zA-Z0-9_."]+)\s+FROM\b/gi,
+    "(SELECT COALESCE(json_group_array($1$2), '[]') FROM",
+  );
+  sql = sql.replace(/\bchar_length\s*\(/gi, "length(");
+  sql = sql.replace(/\bjsonb_typeof\s*\(/gi, "json_type(");
+  sql = sql.replace(/\bjsonb_array_length\s*\(/gi, "json_array_length(");
+  sql = sql.replace(
+    /\bstarts_with\s*\(\s*([^,()]+)\s*,\s*([^()]+)\s*\)/gi,
+    "(substr($1, 1, length($2)) = $2)",
+  );
   sql = sql.replace(/\bIS\s+DISTINCT\s+FROM\b/gi, "IS NOT");
   sql = sql.replace(/\bIS\s+NOT\s+DISTINCT\s+FROM\b/gi, "IS");
   sql = sql.replace(/\bGREATEST\s*\(/gi, "MAX(");
   sql = sql.replace(/\bstrpos\s*\(/gi, "instr(");
   sql = sql.replace(/\bDEFAULT\s+now\(\)/gi, "DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))");
+  sql = sql.replace(/\bEXTRACT\s*\(\s*EPOCH\s+FROM\s+NOW\s*\(\s*\)\s*\)/gi, "unixepoch('now')");
   sql = sql.replace(/\bnow\(\)/gi, "strftime('%Y-%m-%dT%H:%M:%fZ','now')");
+  sql = sql.replace(/([a-zA-Z0-9_.]+)\s+\?\s+'([^']+)'/g, "json_type($1, '$.$2') IS NOT NULL");
+  sql = sql.replace(/~\s*'\^\[0-9\]\+\$'/g, "GLOB '[0-9]*'");
+  sql = sql.replace(/\s+~\s+'[^']+'/g, " IS NOT NULL");
+  sql = sql.replace(/\bFROM\s+([a-zA-Z0-9_"]+)\s+ON\s+CONFLICT\b/gi, "FROM $1 WHERE 1=1 ON CONFLICT");
   sql = sql.replace(/\bE'\\n'/g, "char(10)");
+  sql = sql.replace(/\b(?:BIG)?SERIAL\s+PRIMARY\s+KEY\b/gi, "INTEGER PRIMARY KEY AUTOINCREMENT");
+  sql = sql.replace(/\bBIGSERIAL\b/gi, "INTEGER");
   sql = sql.replace(/\bGENERATED\s+ALWAYS\s+AS\s+IDENTITY\b/gi, "AUTOINCREMENT");
   sql = sql.replace(/\bBIGINT\s+AUTOINCREMENT\b/gi, "INTEGER PRIMARY KEY AUTOINCREMENT");
+  sql = sql.replace(/\bADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\b/gi, "ADD COLUMN");
+  sql = sql.replace(/\bUSING\s+(?:gin|btree|gist|hash|brin|spgist)\b/gi, "");
+  sql = sql.replace(/\bjsonb_path_ops\b/gi, "");
+  sql = sql.replace(
+    /^UPDATE\s+([a-zA-Z0-9_"]+)\s+(?!SET\b|AS\b)([a-zA-Z_][a-zA-Z0-9_]*)\s+SET\b/i,
+    "UPDATE $1 AS $2 SET",
+  );
+  // Rewrite PG `DELETE FROM tbl a USING src b WHERE a.id = b.id AND ...` into SQLite `DELETE FROM tbl WHERE id IN (SELECT id FROM src AS b WHERE ...)`
+  sql = sql.replace(
+    /\bDELETE\s+FROM\s+([a-zA-Z0-9_"]+)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+USING\s+([a-zA-Z0-9_"]+)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+WHERE\s+\2\.([a-zA-Z0-9_]+)\s*=\s*\4\.([a-zA-Z0-9_]+)\s+AND\s+([\s\S]+?)(?=;?$)/i,
+    "DELETE FROM $1 WHERE $5 IN (SELECT $6 FROM $3 AS $4 WHERE $7)",
+  );
   sql = sql.replace(/\btimestamptz\b/gi, "TEXT");
   sql = sql.replace(/\bjsonb\b/gi, "TEXT");
   sql = sql.replace(/\buuid\b/gi, "TEXT");

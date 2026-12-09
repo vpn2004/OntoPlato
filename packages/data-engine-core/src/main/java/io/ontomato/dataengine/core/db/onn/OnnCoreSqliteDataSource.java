@@ -8,6 +8,8 @@ import java.io.PrintWriter;
 import java.lang.reflect.Proxy;
 import java.sql.Array;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.ParameterMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
@@ -15,6 +17,7 @@ import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -123,6 +126,7 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                         case "prepareStatement" -> createPreparedStatementProxy((Connection) proxy, (String) args[0]);
                         case "createStatement" -> createStatementProxy((Connection) proxy);
                         case "createArrayOf" -> createArrayProxy((Object[]) args[1]);
+                        case "getMetaData" -> createDatabaseMetaDataProxy((Connection) proxy);
                         case "getAutoCommit" -> autoCommit[0];
                         case "setAutoCommit" -> {
                             autoCommit[0] = (Boolean) args[0];
@@ -149,6 +153,28 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                 });
     }
 
+    private DatabaseMetaData createDatabaseMetaDataProxy(Connection ownerConn) {
+        return (DatabaseMetaData) Proxy.newProxyInstance(
+                DatabaseMetaData.class.getClassLoader(),
+                new Class<?>[] { DatabaseMetaData.class },
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getDriverName" -> "ONN-Core SQLite JDBC Bridge";
+                    case "getDriverVersion" -> "16.0.1";
+                    case "getDatabaseProductName" -> "SQLite";
+                    case "getDatabaseProductVersion" -> "3.49.0";
+                    case "getDatabaseMajorVersion" -> 3;
+                    case "getDatabaseMinorVersion" -> 49;
+                    case "getJDBCMajorVersion" -> 4;
+                    case "getJDBCMinorVersion" -> 3;
+                    case "getURL" -> "jdbc:onn-core://" + dbName;
+                    case "getUserName" -> "onn-core";
+                    case "getConnection" -> ownerConn;
+                    case "supportsBatchUpdates" -> true;
+                    case "supportsTransactions" -> true;
+                    default -> defaultReturn(method.getReturnType());
+                });
+    }
+
     private Statement createStatementProxy(Connection ownerConn) {
         final int[] lastUpdateCount = { 0 };
         final ResultSet[] lastRs = { null };
@@ -160,6 +186,19 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                     return switch (name) {
                         case "getConnection" -> ownerConn;
                         case "execute" -> {
+                            List<String> stmts = OnnSqlDialect.splitTopLevelStatements((String) args[0]);
+                            if (stmts.size() > 1) {
+                                int totalUpdated = 0;
+                                for (String s : stmts) {
+                                    OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(s, List.of());
+                                    if (!tr.noop() && !tr.returnsRows()) {
+                                        totalUpdated += execIgnoringDuplicateColumn(tr.sql(), tr.params());
+                                    }
+                                }
+                                lastUpdateCount[0] = totalUpdated;
+                                lastRs[0] = null;
+                                yield false;
+                            }
                             OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate((String) args[0], List.of());
                             if (tr.noop()) {
                                 lastUpdateCount[0] = 0;
@@ -180,6 +219,17 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                             yield createResultSetProxy(tr.noop() ? List.of() : sqlClient.queryForList(tr.sql(), tr.params()));
                         }
                         case "executeUpdate" -> {
+                            List<String> stmts = OnnSqlDialect.splitTopLevelStatements((String) args[0]);
+                            if (stmts.size() > 1) {
+                                int totalUpdated = 0;
+                                for (String s : stmts) {
+                                    OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(s, List.of());
+                                    if (!tr.noop() && !tr.returnsRows()) {
+                                        totalUpdated += execIgnoringDuplicateColumn(tr.sql(), tr.params());
+                                    }
+                                }
+                                yield totalUpdated;
+                            }
                             OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate((String) args[0], List.of());
                             yield tr.noop() ? 0 : execIgnoringDuplicateColumn(tr.sql(), tr.params());
                         }
@@ -206,6 +256,9 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                     if ("getConnection".equals(name)) {
                         return ownerConn;
                     }
+                    if ("getParameterMetaData".equals(name)) {
+                        return createParameterMetaDataProxy();
+                    }
                     if (name.startsWith("set") && args != null && args.length >= 2 && args[0] instanceof Integer idx) {
                         if ("setNull".equals(name)) {
                             setParam(params, idx, null);
@@ -220,6 +273,19 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                             yield createResultSetProxy(tr.noop() ? List.of() : sqlClient.queryForList(tr.sql(), tr.params()));
                         }
                         case "executeUpdate" -> {
+                            if (params.isEmpty()) {
+                                List<String> stmts = OnnSqlDialect.splitTopLevelStatements(rawSql);
+                                if (stmts.size() > 1) {
+                                    int totalUpdated = 0;
+                                    for (String s : stmts) {
+                                        OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(s, List.of());
+                                        if (!tr.noop() && !tr.returnsRows()) {
+                                            totalUpdated += execIgnoringDuplicateColumn(tr.sql(), tr.params());
+                                        }
+                                    }
+                                    yield totalUpdated;
+                                }
+                            }
                             OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(rawSql, params);
                             yield tr.noop() ? 0 : execIgnoringDuplicateColumn(tr.sql(), tr.params());
                         }
@@ -251,6 +317,19 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                         case "isClosed" -> false;
                         default -> defaultReturn(method.getReturnType());
                     };
+                });
+    }
+
+    private static ParameterMetaData createParameterMetaDataProxy() {
+        return (ParameterMetaData) Proxy.newProxyInstance(
+                ParameterMetaData.class.getClassLoader(),
+                new Class<?>[] { ParameterMetaData.class },
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getParameterType" -> Types.VARCHAR;
+                    case "getParameterTypeName" -> "TEXT";
+                    case "getParameterClassName" -> String.class.getName();
+                    case "isNullable" -> ParameterMetaData.parameterNullable;
+                    default -> defaultReturn(method.getReturnType());
                 });
     }
 
@@ -319,6 +398,9 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                             raw = getCaseInsensitive(row, (String) args[0]);
                         }
                         lastWasNull[0] = (raw == null);
+                        if ("getObject".equals(name) && args.length >= 2 && args[1] instanceof Class<?> targetType) {
+                            return coerceTypedObject(raw, targetType);
+                        }
                         return coerceValue(name, raw);
                     }
                     return defaultReturn(method.getReturnType());
@@ -331,6 +413,43 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
             if (entry.getKey().equalsIgnoreCase(key)) return entry.getValue();
         }
         return null;
+    }
+
+    private static Object coerceTypedObject(Object raw, Class<?> targetType) {
+        if (raw == null) return null;
+        if (targetType.isInstance(raw)) return raw;
+        String str = String.valueOf(raw);
+        if (targetType == java.time.OffsetDateTime.class) {
+            return java.time.OffsetDateTime.parse(str);
+        }
+        if (targetType == Instant.class) {
+            return Instant.parse(str);
+        }
+        if (targetType == java.time.LocalDateTime.class) {
+            return java.time.LocalDateTime.parse(str);
+        }
+        if (targetType == Timestamp.class) {
+            return Timestamp.from(Instant.parse(str));
+        }
+        if (targetType == java.util.UUID.class) {
+            return java.util.UUID.fromString(str);
+        }
+        if (targetType == Boolean.class) {
+            return raw instanceof Number n ? n.intValue() != 0 : Boolean.parseBoolean(str);
+        }
+        if (targetType == Integer.class) {
+            return raw instanceof Number n ? n.intValue() : Integer.parseInt(str);
+        }
+        if (targetType == Long.class) {
+            return raw instanceof Number n ? n.longValue() : Long.parseLong(str);
+        }
+        if (targetType == Double.class) {
+            return raw instanceof Number n ? n.doubleValue() : Double.parseDouble(str);
+        }
+        if (targetType == String.class) {
+            return str;
+        }
+        return raw;
     }
 
     private static Object coerceValue(String getter, Object raw) {
