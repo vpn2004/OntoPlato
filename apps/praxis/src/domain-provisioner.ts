@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { OnnPgPool } from "@ontomato/onn-core-adapter";
 import type { DomainConfig } from "./config.js";
 import type { Db } from "./db.js";
 import type { PraxisDomainStore, StoredPraxisDomain } from "./domain-store.js";
@@ -81,6 +82,9 @@ export class DomainProvisioner {
     };
 
     await this.store.saveProvisioning(config);
+    if (this.db instanceof OnnPgPool) {
+      return this.provisionOnnCore(this.db, domainId, schemaName, config, input, reuseReaderPassword);
+    }
     const client = await this.db.connect();
     const lockKey = `ontopraxis:provision:${domainId}`;
     let locked = false;
@@ -114,6 +118,108 @@ export class DomainProvisioner {
       }
       client.release();
     }
+  }
+
+  /**
+   * Provisions an isolated per-domain SQLite ledger database in ONN-Core and issues
+   * a kernel-enforced SQLite Authorizer read-only token scoped to {@link READER_VIEWS}.
+   */
+  private async provisionOnnCore(
+    onnPool: OnnPgPool,
+    domainId: string,
+    schemaName: string,
+    config: DomainConfig,
+    input: ProvisionDomainInput,
+    reuseReaderPassword: string | null,
+  ): Promise<ProvisionDomainResult> {
+    const client = await onnPool.connect();
+    const lockKey = `ontopraxis:provision:${domainId}`;
+    let locked = false;
+    try {
+      await client.query("SELECT pg_advisory_lock(hashtext($1))", [lockKey]);
+      locked = true;
+
+      const tenantDbName = `praxis_${schemaName}`;
+      const ledgerPool = onnPool.forDatabase(tenantDbName, schemaName);
+      await ledgerPool.ensureDatabase();
+      await this.initializeOnnCoreLedger(ledgerPool);
+
+      const grant = await onnPool.createTenantReadOnlyToken(tenantDbName, {
+        allowedViews: [...READER_VIEWS, "_case"],
+        allowedTablePrefixes: [],
+        description: `Praxis read-only ledger views for domain ${domainId}`,
+      });
+      config.readerPassword = grant.token;
+      await this.store.saveProvisioning(config);
+
+      await client.query(
+        `INSERT INTO control.ledger_domain (domain_id, schema_name)
+         VALUES ($1,$2)
+         ON CONFLICT (domain_id) DO UPDATE SET schema_name = EXCLUDED.schema_name`,
+        [domainId, tenantDbName],
+      );
+      const domain = await this.store.markActive(domainId);
+      return {
+        domain,
+        readerPasswordGenerated:
+          input.readerPassword === undefined && reuseReaderPassword === null,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await this.store.markFailed(domainId, message).catch(() => undefined);
+      throw error;
+    } finally {
+      if (locked) {
+        await client.query("SELECT pg_advisory_unlock(hashtext($1))", [lockKey]).catch(
+          () => undefined,
+        );
+      }
+      client.release();
+    }
+  }
+
+  private async initializeOnnCoreLedger(ledgerPool: OnnPgPool): Promise<void> {
+    await ledgerPool.query(`
+      CREATE TABLE IF NOT EXISTS _workflow_run (
+        id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, workflow_version TEXT NOT NULL,
+        status TEXT NOT NULL, trigger_key TEXT, input TEXT NOT NULL DEFAULT '{}',
+        output TEXT, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS workflow_run_trigger_key ON _workflow_run(trigger_key) WHERE trigger_key IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS _step_run (
+        id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES _workflow_run(id) ON DELETE CASCADE,
+        step_id TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+      CREATE TABLE IF NOT EXISTS _case (
+        id TEXT PRIMARY KEY, run_id TEXT REFERENCES _workflow_run(id) ON DELETE CASCADE,
+        status TEXT NOT NULL, summary TEXT, data TEXT NOT NULL DEFAULT '{}'
+      );
+      CREATE TABLE IF NOT EXISTS _assignment_request (
+        id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES _workflow_run(id) ON DELETE CASCADE,
+        step_run_id TEXT, assignee TEXT, status TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS _approval_decision (
+        id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES _workflow_run(id) ON DELETE CASCADE,
+        decision TEXT NOT NULL, actor TEXT, reason TEXT
+      );
+      CREATE TABLE IF NOT EXISTS _model_decision (
+        id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES _workflow_run(id) ON DELETE CASCADE,
+        model TEXT, output TEXT NOT NULL DEFAULT '{}'
+      );
+      CREATE TABLE IF NOT EXISTS _context_assembly (
+        id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES _workflow_run(id) ON DELETE CASCADE,
+        context TEXT NOT NULL DEFAULT '{}'
+      );
+      CREATE VIEW IF NOT EXISTS workflow_run AS SELECT id, workflow_id, workflow_version, status, input, output, created_at, updated_at FROM _workflow_run;
+      CREATE VIEW IF NOT EXISTS workflow_case AS SELECT id, run_id, status, summary, data FROM _case;
+      CREATE VIEW IF NOT EXISTS assignment_request AS SELECT id, run_id, step_run_id, assignee, status FROM _assignment_request;
+      CREATE VIEW IF NOT EXISTS step_run AS SELECT id, run_id, step_id, status, payload, created_at FROM _step_run;
+      CREATE VIEW IF NOT EXISTS approval_decision AS SELECT id, run_id, decision, actor, reason FROM _approval_decision;
+      CREATE VIEW IF NOT EXISTS model_decision AS SELECT id, run_id, model, output FROM _model_decision;
+      CREATE VIEW IF NOT EXISTS context_assembly AS SELECT id, run_id, context FROM _context_assembly;
+    `);
   }
 
   private async applyLedgerMigrations(

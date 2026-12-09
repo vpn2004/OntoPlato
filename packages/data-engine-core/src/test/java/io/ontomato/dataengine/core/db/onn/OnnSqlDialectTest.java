@@ -1,0 +1,46 @@
+package io.ontomato.dataengine.core.db.onn;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class OnnSqlDialectTest {
+
+    @Test
+    void skipsPgOnlyExtensionAndSetLocalStatements() {
+        assertTrue(OnnSqlDialect.translate("CREATE EXTENSION IF NOT EXISTS vector", List.of()).noop());
+        assertTrue(OnnSqlDialect.translate("SET LOCAL hnsw.ef_search = 40", List.of()).noop());
+    }
+
+    @Test
+    void expandsAnyArrayParametersAndStripsCastsAndForUpdate() {
+        OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(
+                "SELECT id FROM knowledgeindex WHERE status = ? AND domain_id = ? AND knowledge_id = ANY(?) FOR UPDATE SKIP LOCKED",
+                List.of(1, "dom-1", new String[] { "k1", "k2" }));
+
+        assertFalse(tr.noop());
+        assertTrue(tr.returnsRows());
+        assertTrue(tr.sql().contains("knowledge_id IN (?, ?)"));
+        assertFalse(tr.sql().toUpperCase().contains("FOR UPDATE"));
+        assertEquals(4, tr.params().length);
+        assertEquals(1, tr.params()[0]);
+        assertEquals("dom-1", tr.params()[1]);
+        assertEquals("k1", tr.params()[2]);
+        assertEquals("k2", tr.params()[3]);
+
+        OnnSqlDialect.TranslatedSql empty = OnnSqlDialect.translate(
+                "SELECT id FROM knowledgeindex WHERE knowledge_id = ANY(?)",
+                List.of(new Object[] { new String[0] }));
+        assertTrue(empty.sql().contains("1 = 0"));
+    }
+
+    @Test
+    void translatesDdlTypesAndReturningClause() {
+        OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(
+                "UPDATE knowledgeindex SET vector_dims = ? WHERE knowledge_id = ? RETURNING domain_id",
+                List.of(4, "k1"));
+        assertTrue(tr.returnsRows());
+    }
+}

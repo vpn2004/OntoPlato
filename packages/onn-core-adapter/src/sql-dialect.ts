@@ -188,7 +188,7 @@ function detectAdvisoryLock(
     return {
       kind: "lock",
       op: "xact_lock",
-      key: extractLockKey(xactMatch[1], rawParams),
+      key: extractLockKey(xactMatch[1] ?? "", rawParams),
       resultColumn: "pg_advisory_xact_lock",
     };
   }
@@ -200,7 +200,7 @@ function detectAdvisoryLock(
     return {
       kind: "lock",
       op: "try_lock",
-      key: extractLockKey(tryMatch[1], rawParams),
+      key: extractLockKey(tryMatch[1] ?? "", rawParams),
       resultColumn: tryMatch[2] ?? "pg_try_advisory_lock",
     };
   }
@@ -212,7 +212,7 @@ function detectAdvisoryLock(
     return {
       kind: "lock",
       op: "lock",
-      key: extractLockKey(acquireMatch[1], rawParams),
+      key: extractLockKey(acquireMatch[1] ?? "", rawParams),
       resultColumn: "pg_advisory_lock",
     };
   }
@@ -224,7 +224,7 @@ function detectAdvisoryLock(
     return {
       kind: "lock",
       op: "unlock",
-      key: extractLockKey(unlockMatch[1], rawParams),
+      key: extractLockKey(unlockMatch[1] ?? "", rawParams),
       resultColumn: unlockMatch[2] ?? "pg_advisory_unlock",
     };
   }
@@ -240,7 +240,7 @@ function extractLockKey(innerExpr: string, rawParams: readonly unknown[]): strin
     return typeof val === "string" ? val : JSON.stringify(val);
   }
   const literal = innerExpr.match(/'([^']+)'/);
-  if (literal) {
+  if (literal && literal[1] !== undefined) {
     return literal[1];
   }
   return innerExpr.trim();

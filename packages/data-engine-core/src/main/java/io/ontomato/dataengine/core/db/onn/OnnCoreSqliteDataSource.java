@@ -1,0 +1,371 @@
+package io.ontomato.dataengine.core.db.onn;
+
+import io.onncore.client.OnnClient;
+import io.onncore.client.OnnSqlClient;
+
+import javax.sql.DataSource;
+import java.io.PrintWriter;
+import java.lang.reflect.Proxy;
+import java.sql.Array;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Logger;
+
+/**
+ * Lightweight JDBC {@link DataSource} bridge backed by ONN-Core v16.0+ embedded SQLite gRPC service.
+ * Enables Spring {@code JdbcTemplate} to operate in zero-PostgreSQL deployments.
+ */
+public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable {
+
+    private final OnnClient client;
+    private final OnnSqlClient sqlClient;
+    private final String dbName;
+    private final boolean ownsClient;
+    private final AtomicBoolean dbEnsured = new AtomicBoolean(false);
+    private PrintWriter logWriter;
+    private int loginTimeout = 30;
+
+    public OnnCoreSqliteDataSource(OnnClient client, String dbName, boolean ownsClient) {
+        if (client == null) throw new IllegalArgumentException("OnnClient must not be null");
+        if (dbName == null || dbName.isBlank()) throw new IllegalArgumentException("dbName must not be blank");
+        this.client = client;
+        this.dbName = dbName.trim();
+        this.sqlClient = client.sql(this.dbName);
+        this.ownsClient = ownsClient;
+    }
+
+    public void ensureDatabase() {
+        if (dbEnsured.compareAndSet(false, true)) {
+            try {
+                sqlClient.createDatabaseIfNotExists("OntoPlato data-engine relational DB " + dbName);
+            } catch (RuntimeException e) {
+                dbEnsured.set(false);
+                throw e;
+            }
+        }
+    }
+
+    @Override
+    public Connection getConnection() {
+        ensureDatabase();
+        return createConnectionProxy();
+    }
+
+    @Override
+    public Connection getConnection(String username, String password) {
+        return getConnection();
+    }
+
+    @Override
+    public void close() {
+        if (ownsClient) {
+            client.close();
+        }
+    }
+
+    @Override
+    public PrintWriter getLogWriter() {
+        return logWriter;
+    }
+
+    @Override
+    public void setLogWriter(PrintWriter out) {
+        this.logWriter = out;
+    }
+
+    @Override
+    public void setLoginTimeout(int seconds) {
+        this.loginTimeout = seconds;
+    }
+
+    @Override
+    public int getLoginTimeout() {
+        return loginTimeout;
+    }
+
+    @Override
+    public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+        throw new SQLFeatureNotSupportedException("Not supported");
+    }
+
+    @Override
+    public <T> T unwrap(Class<T> iface) throws SQLException {
+        if (iface.isInstance(this)) return iface.cast(this);
+        throw new SQLException("Cannot unwrap to " + iface.getName());
+    }
+
+    @Override
+    public boolean isWrapperFor(Class<?> iface) {
+        return iface.isInstance(this);
+    }
+
+    private Connection createConnectionProxy() {
+        final boolean[] autoCommit = { true };
+        final boolean[] closed = { false };
+        return (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(),
+                new Class<?>[] { Connection.class },
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    return switch (name) {
+                        case "prepareStatement" -> createPreparedStatementProxy((Connection) proxy, (String) args[0]);
+                        case "createStatement" -> createStatementProxy((Connection) proxy);
+                        case "createArrayOf" -> createArrayProxy((Object[]) args[1]);
+                        case "getAutoCommit" -> autoCommit[0];
+                        case "setAutoCommit" -> {
+                            autoCommit[0] = (Boolean) args[0];
+                            yield null;
+                        }
+                        case "commit", "rollback" -> null;
+                        case "close" -> {
+                            closed[0] = true;
+                            yield null;
+                        }
+                        case "isClosed" -> closed[0];
+                        case "isValid" -> !closed[0];
+                        case "getWarnings" -> null;
+                        case "clearWarnings" -> null;
+                        case "isReadOnly" -> false;
+                        case "setReadOnly" -> null;
+                        case "getTransactionIsolation" -> Connection.TRANSACTION_SERIALIZABLE;
+                        case "setTransactionIsolation" -> null;
+                        case "toString" -> "OnnCoreConnection(" + dbName + ")";
+                        case "equals" -> proxy == args[0];
+                        case "hashCode" -> System.identityHashCode(proxy);
+                        default -> defaultReturn(method.getReturnType());
+                    };
+                });
+    }
+
+    private Statement createStatementProxy(Connection ownerConn) {
+        final int[] lastUpdateCount = { 0 };
+        final ResultSet[] lastRs = { null };
+        return (Statement) Proxy.newProxyInstance(
+                Statement.class.getClassLoader(),
+                new Class<?>[] { Statement.class },
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    return switch (name) {
+                        case "getConnection" -> ownerConn;
+                        case "execute" -> {
+                            OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate((String) args[0], List.of());
+                            if (tr.noop()) {
+                                lastUpdateCount[0] = 0;
+                                lastRs[0] = null;
+                                yield false;
+                            }
+                            if (tr.returnsRows()) {
+                                lastRs[0] = createResultSetProxy(sqlClient.queryForList(tr.sql(), tr.params()));
+                                lastUpdateCount[0] = -1;
+                                yield true;
+                            }
+                            lastUpdateCount[0] = execIgnoringDuplicateColumn(tr.sql(), tr.params());
+                            lastRs[0] = null;
+                            yield false;
+                        }
+                        case "executeQuery" -> {
+                            OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate((String) args[0], List.of());
+                            yield createResultSetProxy(tr.noop() ? List.of() : sqlClient.queryForList(tr.sql(), tr.params()));
+                        }
+                        case "executeUpdate" -> {
+                            OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate((String) args[0], List.of());
+                            yield tr.noop() ? 0 : execIgnoringDuplicateColumn(tr.sql(), tr.params());
+                        }
+                        case "getResultSet" -> lastRs[0];
+                        case "getUpdateCount" -> lastUpdateCount[0];
+                        case "getMoreResults" -> false;
+                        case "close", "setFetchSize", "setMaxRows", "setQueryTimeout", "clearWarnings" -> null;
+                        case "getWarnings" -> null;
+                        case "isClosed" -> false;
+                        default -> defaultReturn(method.getReturnType());
+                    };
+                });
+    }
+
+    private PreparedStatement createPreparedStatementProxy(Connection ownerConn, String rawSql) {
+        final List<Object> params = new ArrayList<>();
+        final int[] lastUpdateCount = { 0 };
+        final ResultSet[] lastRs = { null };
+        return (PreparedStatement) Proxy.newProxyInstance(
+                PreparedStatement.class.getClassLoader(),
+                new Class<?>[] { PreparedStatement.class },
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("getConnection".equals(name)) {
+                        return ownerConn;
+                    }
+                    if (name.startsWith("set") && args != null && args.length >= 2 && args[0] instanceof Integer idx) {
+                        if ("setNull".equals(name)) {
+                            setParam(params, idx, null);
+                        } else {
+                            setParam(params, idx, args[1]);
+                        }
+                        return null;
+                    }
+                    return switch (name) {
+                        case "executeQuery" -> {
+                            OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(rawSql, params);
+                            yield createResultSetProxy(tr.noop() ? List.of() : sqlClient.queryForList(tr.sql(), tr.params()));
+                        }
+                        case "executeUpdate" -> {
+                            OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(rawSql, params);
+                            yield tr.noop() ? 0 : execIgnoringDuplicateColumn(tr.sql(), tr.params());
+                        }
+                        case "execute" -> {
+                            OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(rawSql, params);
+                            if (tr.noop()) {
+                                lastUpdateCount[0] = 0;
+                                lastRs[0] = null;
+                                yield false;
+                            }
+                            if (tr.returnsRows()) {
+                                lastRs[0] = createResultSetProxy(sqlClient.queryForList(tr.sql(), tr.params()));
+                                lastUpdateCount[0] = -1;
+                                yield true;
+                            }
+                            lastUpdateCount[0] = execIgnoringDuplicateColumn(tr.sql(), tr.params());
+                            lastRs[0] = null;
+                            yield false;
+                        }
+                        case "getResultSet" -> lastRs[0];
+                        case "getUpdateCount" -> lastUpdateCount[0];
+                        case "getMoreResults" -> false;
+                        case "clearParameters" -> {
+                            params.clear();
+                            yield null;
+                        }
+                        case "close", "setFetchSize", "setMaxRows", "setQueryTimeout", "clearWarnings" -> null;
+                        case "getWarnings" -> null;
+                        case "isClosed" -> false;
+                        default -> defaultReturn(method.getReturnType());
+                    };
+                });
+    }
+
+    private int execIgnoringDuplicateColumn(String sql, Object[] params) {
+        try {
+            return (int) sqlClient.exec(sql, params).rowsAffected();
+        } catch (RuntimeException e) {
+            if (sql.toUpperCase().contains("ALTER TABLE")
+                    && e.getMessage() != null
+                    && e.getMessage().toLowerCase().contains("duplicate column name")) {
+                return 0;
+            }
+            throw e;
+        }
+    }
+
+    private static void setParam(List<Object> params, int oneBasedIdx, Object val) {
+        while (params.size() < oneBasedIdx) {
+            params.add(null);
+        }
+        params.set(oneBasedIdx - 1, val);
+    }
+
+    private static Array createArrayProxy(Object[] elements) {
+        return (Array) Proxy.newProxyInstance(
+                Array.class.getClassLoader(),
+                new Class<?>[] { Array.class },
+                (proxy, method, args) -> "getArray".equals(method.getName()) ? elements : defaultReturn(method.getReturnType()));
+    }
+
+    private static ResultSet createResultSetProxy(List<Map<String, Object>> rows) {
+        final int[] cursor = { -1 };
+        final boolean[] lastWasNull = { false };
+        final List<String> columns = rows.isEmpty() ? List.of() : new ArrayList<>(rows.get(0).keySet());
+
+        ResultSetMetaData metaData = (ResultSetMetaData) Proxy.newProxyInstance(
+                ResultSetMetaData.class.getClassLoader(),
+                new Class<?>[] { ResultSetMetaData.class },
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getColumnCount" -> columns.size();
+                    case "getColumnName", "getColumnLabel" -> columns.get(((Integer) args[0]) - 1);
+                    default -> defaultReturn(method.getReturnType());
+                });
+
+        return (ResultSet) Proxy.newProxyInstance(
+                ResultSet.class.getClassLoader(),
+                new Class<?>[] { ResultSet.class },
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("next".equals(name)) {
+                        cursor[0]++;
+                        return cursor[0] < rows.size();
+                    }
+                    if ("wasNull".equals(name)) return lastWasNull[0];
+                    if ("getMetaData".equals(name)) return metaData;
+                    if ("close".equals(name)) return null;
+                    if ("isClosed".equals(name)) return false;
+
+                    if (name.startsWith("get") && args != null && args.length >= 1) {
+                        Map<String, Object> row = rows.get(cursor[0]);
+                        Object raw;
+                        if (args[0] instanceof Integer idx) {
+                            String col = columns.get(idx - 1);
+                            raw = row.get(col);
+                        } else {
+                            raw = getCaseInsensitive(row, (String) args[0]);
+                        }
+                        lastWasNull[0] = (raw == null);
+                        return coerceValue(name, raw);
+                    }
+                    return defaultReturn(method.getReturnType());
+                });
+    }
+
+    private static Object getCaseInsensitive(Map<String, Object> row, String key) {
+        if (row.containsKey(key)) return row.get(key);
+        for (Map.Entry<String, Object> entry : row.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(key)) return entry.getValue();
+        }
+        return null;
+    }
+
+    private static Object coerceValue(String getter, Object raw) {
+        if (raw == null) {
+            return switch (getter) {
+                case "getInt" -> 0;
+                case "getLong" -> 0L;
+                case "getDouble" -> 0.0;
+                case "getFloat" -> 0.0f;
+                case "getBoolean" -> false;
+                default -> null;
+            };
+        }
+        return switch (getter) {
+            case "getString" -> String.valueOf(raw);
+            case "getInt" -> raw instanceof Number n ? n.intValue() : Integer.parseInt(String.valueOf(raw));
+            case "getLong" -> raw instanceof Number n ? n.longValue() : Long.parseLong(String.valueOf(raw));
+            case "getDouble" -> raw instanceof Number n ? n.doubleValue() : Double.parseDouble(String.valueOf(raw));
+            case "getFloat" -> raw instanceof Number n ? n.floatValue() : Float.parseFloat(String.valueOf(raw));
+            case "getBoolean" -> raw instanceof Boolean b ? b
+                    : raw instanceof Number n ? n.intValue() != 0
+                    : Boolean.parseBoolean(String.valueOf(raw));
+            case "getTimestamp" -> raw instanceof Timestamp ts ? ts : Timestamp.from(Instant.parse(String.valueOf(raw)));
+            case "getBytes" -> raw instanceof byte[] b ? b : String.valueOf(raw).getBytes();
+            default -> raw;
+        };
+    }
+
+    private static Object defaultReturn(Class<?> type) {
+        if (!type.isPrimitive()) return null;
+        if (type == boolean.class) return false;
+        if (type == int.class) return 0;
+        if (type == long.class) return 0L;
+        if (type == double.class) return 0.0;
+        if (type == float.class) return 0.0f;
+        return null;
+    }
+}

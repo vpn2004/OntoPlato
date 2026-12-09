@@ -42,6 +42,13 @@ export interface OnnSqlClientLike {
     options: { mode?: "READ_WRITE" | "READ_ONLY"; idleTimeoutMs?: number; maxLifetimeMs?: number; autoCreate?: boolean },
     fn: (tx: OnnTxClientLike) => Promise<T>,
   ): Promise<T>;
+  createReadOnlyToken?(opts: {
+    allowedViews?: string[];
+    allowedTablePrefixes?: string[];
+    allowSchemaInspect?: boolean;
+    expiresUnixMs?: number;
+    description?: string;
+  }): Promise<{ token: string; grantId: string }>;
 }
 
 export interface OnnLockClientLike {
@@ -418,6 +425,50 @@ export class OnnPgPool extends EventEmitter {
         });
     }
     await this.ensureDbPromise;
+  }
+
+  /**
+   * Provisions a per-tenant isolated SQLite database and issues a kernel-enforced
+   * SQLite Authorizer read-only token restricted to the specified views.
+   */
+  async createTenantReadOnlyToken(
+    tenantDbName: string,
+    opts: { allowedViews: string[]; allowedTablePrefixes?: string[]; description?: string },
+  ): Promise<{ token: string; grantId: string }> {
+    const tenantSql = this.client.sql(tenantDbName, { autoCreate: true });
+    await tenantSql.createDatabaseIfNotExists(opts.description ?? `Tenant DB ${tenantDbName}`);
+    if (!tenantSql.createReadOnlyToken) {
+      throw new Error("Underlying ONN-Core SQL client does not support createReadOnlyToken");
+    }
+    return tenantSql.createReadOnlyToken({
+      allowedViews: opts.allowedViews,
+      allowedTablePrefixes: opts.allowedTablePrefixes ?? [],
+      allowSchemaInspect: false,
+      description: opts.description,
+    });
+  }
+
+  /**
+   * Opens a dedicated {@link OnnPgPool} bound to a specific managed tenant database
+   * sharing the same underlying gRPC channel.
+   */
+  forDatabase(tenantDbName: string, schemaName?: string): OnnPgPool {
+    return new OnnPgPool({
+      client: this.client,
+      dbName: tenantDbName,
+      lockNamespace: this.lockNamespace,
+      schemaName: schemaName ?? tenantDbName,
+      lockTtlMs: this.lockTtlMs,
+      lockWaitTimeoutMs: this.lockWaitTimeoutMs,
+      ownsClient: false,
+    });
+  }
+
+  /**
+   * Opens a zero-trust read-only SQL client bound to a tenant database using a provisioned token.
+   */
+  openReadOnlySql(tenantDbName: string, readOnlyToken: string): OnnSqlClientLike {
+    return this.client.sql(tenantDbName, { autoCreate: false, readOnlyToken });
   }
 
   async query<T extends Record<string, unknown> = Record<string, unknown>>(

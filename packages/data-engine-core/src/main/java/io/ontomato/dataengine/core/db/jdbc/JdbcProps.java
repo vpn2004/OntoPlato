@@ -20,10 +20,26 @@ public class JdbcProps {
     /** Default org.postgresql.Driver */
     String driverClassName = "org.postgresql.Driver";
 
+    /** Relational storage backend: "postgres" or "onn-core". */
+    String backend = "postgres";
+
+    /** ONN-Core managed SQLite database name when backend is "onn-core". */
+    String onnDbName = "datarag";
+
+    /** ONN-Core gRPC target when backend is "onn-core". */
+    String onnTarget = "127.0.0.1:19090";
+
+    /** Optional ONN-Core gateway token. */
+    String onnGatewayToken = "";
+
     /** Initialization data directory (initdatas/*.json under classpath) */
     String initDataDir = "./initdatas";
 
     /** Check the super admin on every service start and initialize it if absent */
     boolean initAdmin = true;
+
+    public boolean isOnnCore() {
+        return backend != null && "onn-core".equalsIgnoreCase(backend.trim());
+    }
 
 }

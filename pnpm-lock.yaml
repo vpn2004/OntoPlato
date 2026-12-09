@@ -69,6 +69,9 @@ importers:
       '@ontomato/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@ontomato/onn-core-adapter':
+        specifier: workspace:*
+        version: link:../../packages/onn-core-adapter
       dotenv:
         specifier: 16.6.1
         version: 16.6.1

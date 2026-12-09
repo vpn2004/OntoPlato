@@ -22,6 +22,10 @@ ontomato:
     production-env-user: ${PRODUCTION_ENV_USER:}
     production-env-pwd: ${PRODUCTION_ENV_PASSWORD:}
     jdbc:
+      backend: ${DATA_ENGINE_DB_BACKEND:${ONTOMATO_RELATIONAL_BACKEND:postgres}}
+      onn-db-name: ${DATA_ENGINE_ONN_DB_NAME:datarag}
+      onn-target: ${ONN_CORE_GRPC_TARGET:127.0.0.1:19090}
+      onn-gateway-token: ${ONN_CORE_GATEWAY_TOKEN:}
       url: ${DATA_ENGINE_JDBC_URL:jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/datarag}
       username: ${POSTGRES_USER:}
       password: ${POSTGRES_PASSWORD:}

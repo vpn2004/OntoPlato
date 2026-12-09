@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@ontomato/contracts": "workspace:*",
+    "@ontomato/onn-core-adapter": "workspace:*",
     "dotenv": "16.6.1",
     "express": "4.22.1",
     "pg": "8.20.0",
