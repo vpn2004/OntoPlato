@@ -39,7 +39,12 @@ class OnnCoreZeroPgKnowledgeE2ETest {
     @BeforeAll
     static void setUp() {
         String target = System.getenv().getOrDefault("ONN_CORE_GRPC_TARGET", "127.0.0.1:19090");
-        client = OnnClient.builder(target).plaintext(true).defaultTimeoutSeconds(15).build();
+        String token = System.getenv().getOrDefault("ONN_CORE_GATEWAY_TOKEN", "");
+        OnnClient.Builder builder = OnnClient.builder(target).plaintext(true).defaultTimeoutSeconds(15);
+        if (!token.isBlank()) {
+            builder.gatewayToken(token);
+        }
+        client = builder.build();
         assertEquals("ready", client.readyz().getStatus());
         String dbName = "datarag_zeropg_" + UUID.randomUUID().toString().substring(0, 8);
         dataSource = new OnnCoreSqliteDataSource(client, dbName, false);
