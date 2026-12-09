@@ -26,6 +26,14 @@ ontomato:
       username: ${POSTGRES_USER:}
       password: ${POSTGRES_PASSWORD:}
       driver-class-name: ${DATA_ENGINE_JDBC_DRIVER:org.postgresql.Driver}
+    vector:
+      backend: ${ONTOMATO_VECTOR_BACKEND:onn-core}
+      onn-core:
+        target: ${ONN_CORE_GRPC_TARGET:127.0.0.1:19090}
+        gateway-token: ${ONN_CORE_GATEWAY_TOKEN:}
+        plaintext: ${ONN_CORE_PLAINTEXT:true}
+        request-timeout-seconds: ${ONN_CORE_REQUEST_TIMEOUT_SECONDS:30}
+        ef-search-min: ${ONN_CORE_EF_SEARCH_MIN:40}
 
 logging:
   level:

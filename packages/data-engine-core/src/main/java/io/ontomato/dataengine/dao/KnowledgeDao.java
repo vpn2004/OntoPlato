@@ -4,6 +4,9 @@ import com.alibaba.fastjson2.JSON;
 import com.pgvector.PGvector;
 import io.ontomato.dataengine.service.ai.EmbeddingService;
 import io.ontomato.dataengine.service.vector.VectorRetrievalGate;
+import io.ontomato.dataengine.vector.backend.VectorClassPaths;
+import io.ontomato.dataengine.vector.backend.VectorMatch;
+import io.ontomato.dataengine.vector.backend.VectorStoreBackend;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,29 +29,52 @@ public class KnowledgeDao extends BaseDao {
     @Autowired
     private VectorRetrievalGate retrievalGate;
 
+    @Autowired(required = false)
+    private VectorStoreBackend vectorBackend;
+
     private static final String TABLE_NAME = "knowledgeindex";
 
     private static final String COLUMNS = "knowledge_id, knowledge_title, knowledge_text, knowledge_tags, creator_type, status, modify_time, domain_id";
 
+    private boolean isOnnCoreBackend() {
+        return vectorBackend != null && vectorBackend.isOnnCore();
+    }
+
     @PostConstruct
     public void initIndex() {
-        try {
-            jdbcTemplate.execute("CREATE EXTENSION IF NOT EXISTS vector");
-        } catch (Exception e) {
-            log.warn(">>>Cannot create pgvector extension: {}", e.getMessage());
+        if (isOnnCoreBackend()) {
+            jdbcTemplate.execute(
+                    "CREATE TABLE IF NOT EXISTS " + TABLE_NAME + " ("
+                            + "knowledge_id VARCHAR(64) PRIMARY KEY, "
+                            + "knowledge_title VARCHAR(500), "
+                            + "knowledge_text TEXT, "
+                            + "knowledge_tags TEXT, "
+                            + "creator_type INTEGER DEFAULT 0, "
+                            + "status INTEGER DEFAULT 0, "
+                            + "modify_time TIMESTAMP, "
+                            + "domain_id VARCHAR(64), "
+                            + "vector_dims INTEGER"
+                            + ")");
+            jdbcTemplate.execute("ALTER TABLE " + TABLE_NAME + " ADD COLUMN IF NOT EXISTS vector_dims INTEGER");
+        } else {
+            try {
+                jdbcTemplate.execute("CREATE EXTENSION IF NOT EXISTS vector");
+            } catch (Exception e) {
+                log.warn(">>>Cannot create pgvector extension: {}", e.getMessage());
+            }
+            jdbcTemplate.execute(
+                    "CREATE TABLE IF NOT EXISTS " + TABLE_NAME + " ("
+                            + "knowledge_id VARCHAR(64) PRIMARY KEY, "
+                            + "knowledge_title VARCHAR(500), "
+                            + "knowledge_text TEXT, "
+                            + "knowledge_tags TEXT, "
+                            + "creator_type INTEGER DEFAULT 0, "
+                            + "status INTEGER DEFAULT 0, "
+                            + "modify_time TIMESTAMP, "
+                            + "domain_id VARCHAR(64), "
+                            + "knowledge_vector vector"
+                            + ")");
         }
-        jdbcTemplate.execute(
-                "CREATE TABLE IF NOT EXISTS " + TABLE_NAME + " ("
-                        + "knowledge_id VARCHAR(64) PRIMARY KEY, "
-                        + "knowledge_title VARCHAR(500), "
-                        + "knowledge_text TEXT, "
-                        + "knowledge_tags TEXT, "
-                        + "creator_type INTEGER DEFAULT 0, "
-                        + "status INTEGER DEFAULT 0, "
-                        + "modify_time TIMESTAMP, "
-                        + "domain_id VARCHAR(64), "
-                        + "knowledge_vector vector"
-                        + ")");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_" + TABLE_NAME + "_domain_id ON " + TABLE_NAME + "(domain_id)");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_" + TABLE_NAME + "_status ON " + TABLE_NAME + "(status)");
     }
@@ -81,11 +107,15 @@ public class KnowledgeDao extends BaseDao {
             float[] embeddingResponse = embeddingService.embedding(question, domainId);
             findVector = embeddingResponse;
 
-            queryString = searchSql();
-            PGvector pgVector = new PGvector(findVector);
+            if (isOnnCoreBackend()) {
+                knowledgeEntities = searchKnowledgeViaOnnCore(findVector, maxResult, domainId);
+            } else {
+                queryString = searchSql();
+                PGvector pgVector = new PGvector(findVector);
 
-            knowledgeEntities = jdbcTemplate.query(queryString,
-                    (rs, rowNum) -> mapRow(rs), domainId, findVector.length, pgVector, maxResult);
+                knowledgeEntities = jdbcTemplate.query(queryString,
+                        (rs, rowNum) -> mapRow(rs), domainId, findVector.length, pgVector, maxResult);
+            }
 
             for (KnowledgeEntity e : knowledgeEntities) {
                 log.info(">>>Get business knowledge from the vector store:{} ", e.getKnowledgeTitle());
@@ -98,6 +128,53 @@ public class KnowledgeDao extends BaseDao {
             }
         }
         return knowledgeEntities;
+    }
+
+    private List<KnowledgeEntity> searchKnowledgeViaOnnCore(float[] queryVector, int maxResult, String domainId) {
+        if (maxResult <= 0) {
+            return List.of();
+        }
+        int fetchK = Math.max(maxResult * 4, 64);
+        List<KnowledgeEntity> filtered = fetchAndFilterKnowledge(queryVector, fetchK, maxResult, domainId);
+        if (filtered.size() < maxResult) {
+            int expandedK = Math.min(Math.max(maxResult * 16, 256), 2048);
+            if (expandedK > fetchK) {
+                filtered = fetchAndFilterKnowledge(queryVector, expandedK, maxResult, domainId);
+            }
+        }
+        return filtered;
+    }
+
+    private List<KnowledgeEntity> fetchAndFilterKnowledge(float[] queryVector, int fetchK, int maxResult, String domainId) {
+        List<VectorMatch> matches = vectorBackend.search(
+                domainId, VectorClassPaths.KNOWLEDGE, VectorClassPaths.KNOWLEDGE_ATTR, queryVector, fetchK, null);
+        if (matches.isEmpty()) {
+            return List.of();
+        }
+        List<String> candidateIds = matches.stream().map(VectorMatch::id).toList();
+        List<KnowledgeEntity> rows = jdbcTemplate.query(
+                "SELECT " + COLUMNS + " FROM " + TABLE_NAME
+                        + " WHERE status = 1 AND domain_id = ? AND knowledge_id = ANY(?)",
+                statement -> {
+                    statement.setString(1, domainId);
+                    statement.setArray(2, statement.getConnection().createArrayOf("varchar", candidateIds.toArray()));
+                },
+                (rs, rowNum) -> mapRow(rs));
+        Map<String, KnowledgeEntity> byId = new HashMap<>();
+        for (KnowledgeEntity entity : rows) {
+            byId.put(entity.getKnowledgeID(), entity);
+        }
+        List<KnowledgeEntity> ordered = new ArrayList<>(Math.min(maxResult, rows.size()));
+        for (VectorMatch match : matches) {
+            KnowledgeEntity entity = byId.get(match.id());
+            if (entity != null) {
+                ordered.add(entity);
+                if (ordered.size() >= maxResult) {
+                    break;
+                }
+            }
+        }
+        return ordered;
     }
 
     public List<KnowledgeEntity> getAllKnowledge(String domainId) {
@@ -142,6 +219,15 @@ public class KnowledgeDao extends BaseDao {
 
         int saved = retrievalGate.write(domainId, () -> {
             float[] embededVector = embeddingService.embedding(knowledgeText, domainId);
+            if (isOnnCoreBackend()) {
+                int updated = writeKnowledgeMeta(knowledgeid, domainId, knowledgeTitle, knowledgeText,
+                        knowledgeTags, creatorType, status, modifyTimestamp, embededVector.length);
+                if (updated > 0) {
+                    vectorBackend.upsertVector(domainId, VectorClassPaths.KNOWLEDGE,
+                            VectorClassPaths.KNOWLEDGE_ATTR, knowledgeid, embededVector);
+                }
+                return updated;
+            }
             return writeKnowledge(knowledgeid, domainId, knowledgeTitle, knowledgeText,
                     knowledgeTags, creatorType, status, modifyTimestamp, new PGvector(embededVector));
         });
@@ -158,11 +244,39 @@ public class KnowledgeDao extends BaseDao {
                                    String knowledgeTitle, String knowledgeText,
                                    List<String> knowledgeTags, int creatorType, int status,
                                    Timestamp modifyTime, String vector) {
-        int saved = writeKnowledge(knowledgeId, domainId, knowledgeTitle, knowledgeText,
-                knowledgeTags, creatorType, status, modifyTime, vector);
+        int saved;
+        if (isOnnCoreBackend()) {
+            float[] parsed = VectorClassPaths.parseVectorText(vector);
+            saved = writeKnowledgeMeta(knowledgeId, domainId, knowledgeTitle, knowledgeText,
+                    knowledgeTags, creatorType, status, modifyTime, parsed != null ? parsed.length : null);
+            if (saved > 0 && parsed != null) {
+                vectorBackend.upsertVector(domainId, VectorClassPaths.KNOWLEDGE,
+                        VectorClassPaths.KNOWLEDGE_ATTR, knowledgeId, parsed);
+            }
+        } else {
+            saved = writeKnowledge(knowledgeId, domainId, knowledgeTitle, knowledgeText,
+                    knowledgeTags, creatorType, status, modifyTime, vector);
+        }
         if (saved == 0) {
             throw new IllegalArgumentException("knowledge_id '" + knowledgeId + "' belongs to another domain");
         }
+    }
+
+    private int writeKnowledgeMeta(String knowledgeId, String domainId,
+                                   String knowledgeTitle, String knowledgeText,
+                                   List<String> knowledgeTags, int creatorType, int status,
+                                   Timestamp modifyTimestamp, Integer vectorDims) {
+        String tagsJson = (knowledgeTags != null && !knowledgeTags.isEmpty())
+                ? JSON.toJSONString(knowledgeTags) : "[]";
+        return jdbcTemplate.update(
+                "INSERT INTO " + TABLE_NAME + " (" + COLUMNS + ", vector_dims) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "ON CONFLICT (knowledge_id) DO UPDATE SET knowledge_title = EXCLUDED.knowledge_title, "
+                        + "knowledge_text = EXCLUDED.knowledge_text, knowledge_tags = EXCLUDED.knowledge_tags, "
+                        + "creator_type = EXCLUDED.creator_type, status = EXCLUDED.status, "
+                        + "modify_time = EXCLUDED.modify_time, "
+                        + "vector_dims = EXCLUDED.vector_dims WHERE " + TABLE_NAME + ".domain_id = EXCLUDED.domain_id",
+                knowledgeId, knowledgeTitle, knowledgeText, tagsJson, creatorType, status,
+                modifyTimestamp, domainId, vectorDims);
     }
 
     private int writeKnowledge(String knowledgeId, String domainId,
@@ -197,6 +311,9 @@ public class KnowledgeDao extends BaseDao {
         if (deleted == 0) {
             throw new IllegalArgumentException("Business knowledge not found in the current domain");
         }
+        if (isOnnCoreBackend()) {
+            vectorBackend.deleteVector(domainId, VectorClassPaths.KNOWLEDGE, knowledgeid);
+        }
     }
 
     public int countDomainRows(String domainId) {
@@ -205,24 +322,41 @@ public class KnowledgeDao extends BaseDao {
     }
 
     public int countDomainPending(String domainId) {
+        String pendingCol = isOnnCoreBackend() ? "vector_dims" : "knowledge_vector";
         return jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM " + TABLE_NAME + " WHERE domain_id = ? AND knowledge_vector IS NULL",
+                "SELECT COUNT(*) FROM " + TABLE_NAME + " WHERE domain_id = ? AND " + pendingCol + " IS NULL",
                 Integer.class, domainId);
     }
 
     public List<VectorRebuildItem> listDomainPending(String domainId) {
+        String pendingCol = isOnnCoreBackend() ? "vector_dims" : "knowledge_vector";
         return jdbcTemplate.query(
-                "SELECT knowledge_id, knowledge_text FROM " + TABLE_NAME + " WHERE domain_id = ? AND knowledge_vector IS NULL",
+                "SELECT knowledge_id, knowledge_text FROM " + TABLE_NAME + " WHERE domain_id = ? AND " + pendingCol + " IS NULL",
                 (rs, rowNum) -> new VectorRebuildItem(rs.getString("knowledge_id"), rs.getString("knowledge_text")),
                 domainId);
     }
 
     public void clearDomainVectors(String domainId) {
+        if (isOnnCoreBackend()) {
+            vectorBackend.clearVectors(domainId, VectorClassPaths.KNOWLEDGE, VectorClassPaths.KNOWLEDGE_ATTR);
+            jdbcTemplate.update("UPDATE " + TABLE_NAME + " SET vector_dims = NULL WHERE domain_id = ?", domainId);
+            return;
+        }
         jdbcTemplate.update("UPDATE " + TABLE_NAME + " SET knowledge_vector = NULL WHERE domain_id = ?", domainId);
     }
 
     /** Fill a pending row only: a row written meanwhile keeps the vector of its newer content. */
     public void fillDomainVector(String knowledgeId, float[] vector) {
+        if (isOnnCoreBackend()) {
+            List<String> domains = jdbcTemplate.queryForList(
+                    "UPDATE " + TABLE_NAME + " SET vector_dims = ? WHERE knowledge_id = ? AND vector_dims IS NULL RETURNING domain_id",
+                    String.class, vector.length, knowledgeId);
+            if (!domains.isEmpty()) {
+                vectorBackend.upsertVector(domains.get(0), VectorClassPaths.KNOWLEDGE,
+                        VectorClassPaths.KNOWLEDGE_ATTR, knowledgeId, vector);
+            }
+            return;
+        }
         jdbcTemplate.update("UPDATE " + TABLE_NAME + " SET knowledge_vector = ?::vector WHERE knowledge_id = ? AND knowledge_vector IS NULL",
                 new PGvector(vector), knowledgeId);
     }

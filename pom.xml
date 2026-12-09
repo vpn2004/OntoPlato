@@ -74,6 +74,11 @@
                 <version>0.1.6</version>
             </dependency>
             <dependency>
+                <groupId>io.onncore</groupId>
+                <artifactId>onn-core-java-client</artifactId>
+                <version>16.0.1</version>
+            </dependency>
+            <dependency>
                 <groupId>com.microsoft.sqlserver</groupId>
                 <artifactId>mssql-jdbc</artifactId>
                 <version>12.8.1.jre11</version>

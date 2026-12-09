@@ -8,8 +8,10 @@ import io.ontomato.dataengine.service.OwnerFieldRefusal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -29,6 +31,9 @@ import io.ontomato.dataengine.bean.function.Parameter;
 import io.ontomato.dataengine.service.ai.EmbeddingService;
 import io.ontomato.dataengine.service.vector.VectorRetrievalGate;
 import io.ontomato.dataengine.util.AutoKMeansClusteringUtil;
+import io.ontomato.dataengine.vector.backend.VectorClassPaths;
+import io.ontomato.dataengine.vector.backend.VectorMatch;
+import io.ontomato.dataengine.vector.backend.VectorStoreBackend;
 
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
@@ -52,39 +57,71 @@ public class ActionDao extends BaseDao {
 	@Autowired
 	private VectorRetrievalGate retrievalGate;
 
+	@Autowired(required = false)
+	private VectorStoreBackend vectorBackend;
+
 	private static final String TABLE_NAME = "action";
 
 	private static final String COLUMNS = "id, name, description, origin, function_id, status, class_names, domain_id, submission_criteria, target, create_timestamp, modify_timestamp, created_by, reviewed_by, approval_mode, adopted, coauthor_ids";
 	private static final String DIRECTORY_COLUMNS = "id, name, status, created_by, coauthor_ids";
 
+	private boolean isOnnCoreBackend() {
+		return vectorBackend != null && vectorBackend.isOnnCore();
+	}
+
 	@PostConstruct
 	public void initIndex() {
-		try {
-			jdbcTemplate.execute("CREATE EXTENSION IF NOT EXISTS vector");
-		} catch (Exception e) {
-			log.warn(">>>Cannot create pgvector extension: {}", e.getMessage());
+		if (isOnnCoreBackend()) {
+			jdbcTemplate.execute(
+					"CREATE TABLE IF NOT EXISTS " + TABLE_NAME + " ("
+							+ "id VARCHAR(64) PRIMARY KEY, "
+							+ "name VARCHAR(255), "
+							+ "description TEXT, "
+							+ "origin VARCHAR(32), "
+							+ "function_id VARCHAR(64), "
+							+ "status VARCHAR(64), "
+							+ "class_names TEXT, "
+							+ "submission_criteria TEXT, "
+							+ "target TEXT, "
+							+ "domain_id VARCHAR(64), "
+							+ "create_timestamp BIGINT, "
+							+ "modify_timestamp BIGINT, "
+							+ "created_by VARCHAR(64), "
+							+ "reviewed_by VARCHAR(64), "
+							+ "approval_mode VARCHAR(16), "
+							+ "adopted BOOLEAN NOT NULL DEFAULT FALSE, "
+							+ "brief TEXT, "
+							+ "vector_dims INTEGER"
+							+ ")");
+			jdbcTemplate.execute("ALTER TABLE " + TABLE_NAME + " ADD COLUMN IF NOT EXISTS vector_dims INTEGER");
+		} else {
+			try {
+				jdbcTemplate.execute("CREATE EXTENSION IF NOT EXISTS vector");
+			} catch (Exception e) {
+				log.warn(">>>Cannot create pgvector extension: {}", e.getMessage());
+			}
+			jdbcTemplate.execute(
+					"CREATE TABLE IF NOT EXISTS " + TABLE_NAME + " ("
+							+ "id VARCHAR(64) PRIMARY KEY, "
+							+ "name VARCHAR(255), "
+							+ "description TEXT, "
+							+ "origin VARCHAR(32), "
+							+ "function_id VARCHAR(64), "
+							+ "status VARCHAR(64), "
+							+ "class_names TEXT, "
+							+ "submission_criteria TEXT, "
+							+ "target TEXT, "
+							+ "domain_id VARCHAR(64), "
+							+ "create_timestamp BIGINT, "
+							+ "modify_timestamp BIGINT, "
+							+ "created_by VARCHAR(64), "
+							+ "reviewed_by VARCHAR(64), "
+							+ "approval_mode VARCHAR(16), "
+							+ "adopted BOOLEAN NOT NULL DEFAULT FALSE, "
+							+ "brief TEXT, "
+							+ "brief_vector vector"
+							+ ")");
 		}
-		jdbcTemplate.execute(
-				"CREATE TABLE IF NOT EXISTS " + TABLE_NAME + " ("
-						+ "id VARCHAR(64) PRIMARY KEY, "
-						+ "name VARCHAR(255), "
-						+ "description TEXT, "
-						+ "origin VARCHAR(32), "
-						+ "function_id VARCHAR(64), "
-						+ "status VARCHAR(64), "
-						+ "class_names TEXT, "
-						+ "submission_criteria TEXT, "
-						+ "target TEXT, "
-						+ "domain_id VARCHAR(64), "
-						+ "create_timestamp BIGINT, "
-						+ "modify_timestamp BIGINT, "
-						+ "created_by VARCHAR(64), "
-						+ "reviewed_by VARCHAR(64), "
-						+ "approval_mode VARCHAR(16), "
-						+ "adopted BOOLEAN NOT NULL DEFAULT FALSE, "
-						+ "brief TEXT, "
-						+ "brief_vector vector"
-						+ ")");
 		jdbcTemplate.execute("ALTER TABLE " + TABLE_NAME + " ADD COLUMN IF NOT EXISTS submission_criteria TEXT");
 		jdbcTemplate.execute("ALTER TABLE " + TABLE_NAME + " ADD COLUMN IF NOT EXISTS created_by VARCHAR(64)");
 		jdbcTemplate.execute("ALTER TABLE " + TABLE_NAME + " ADD COLUMN IF NOT EXISTS reviewed_by VARCHAR(64)");
@@ -124,7 +161,13 @@ public class ActionDao extends BaseDao {
 			validateDefinition(action);
 			action.setFunction(functions.save(action.getFunction(), lang));
 			String brief = buildBrief(action.getName(), action.getDescription());
-			return persist(action, brief, new PGvector(embeddingService.embedding(brief, domain)), false);
+			float[] vec = embeddingService.embedding(brief, domain);
+			if (isOnnCoreBackend()) {
+				Action saved = persistMeta(action, brief, vec.length, false);
+				vectorBackend.upsertVector(domain, VectorClassPaths.ACTION, VectorClassPaths.ACTION_ATTR, saved.getId(), vec);
+				return saved;
+			}
+			return persist(action, brief, new PGvector(vec), false);
 		});
 	}
 
@@ -132,14 +175,65 @@ public class ActionDao extends BaseDao {
 	public Action saveDraft(Action action, String lang) {
 		validateDefinition(action);
 		action.setFunction(functions.save(action.getFunction(), lang));
-		return persist(action, buildBrief(action.getName(), action.getDescription()), null, true);
+		String brief = buildBrief(action.getName(), action.getDescription());
+		if (isOnnCoreBackend()) {
+			return persistMeta(action, brief, null, true);
+		}
+		return persist(action, brief, null, true);
 	}
 
 	public Action insertDomainConfig(Action action, String brief, String vector) {
-		if (insert(action, brief, vector, "ON CONFLICT (id) DO NOTHING") == 0)
+		int rows;
+		if (isOnnCoreBackend()) {
+			float[] parsed = VectorClassPaths.parseVectorText(vector);
+			rows = insertMeta(action, brief, parsed != null ? parsed.length : null, "ON CONFLICT (id) DO NOTHING");
+			if (rows > 0 && parsed != null) {
+				vectorBackend.upsertVector(action.getDomainId(), VectorClassPaths.ACTION,
+						VectorClassPaths.ACTION_ATTR, action.getId(), parsed);
+			}
+		} else {
+			rows = insert(action, brief, vector, "ON CONFLICT (id) DO NOTHING");
+		}
+		if (rows == 0)
 			throw new OwnerFieldRefusal("ACTION_ID_CONFLICT", "/id", "invalid_option",
 					"Action ID is already in use");
 		return action;
+	}
+
+	private Action persistMeta(Action action, String brief, Integer vectorDims, boolean preserveVector) {
+		if (action.getId() == null) {
+			action.setId(UUID.randomUUID().toString());
+		}
+		Long now = System.currentTimeMillis();
+		if (action.getCreateTimestamp() == null) {
+			action.setCreateTimestamp(now);
+		}
+		action.setModifyTimestamp(now);
+		insertMeta(action, brief, vectorDims,
+				"ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, "
+						+ "origin = EXCLUDED.origin, function_id = EXCLUDED.function_id, "
+						+ "status = EXCLUDED.status, class_names = EXCLUDED.class_names, domain_id = EXCLUDED.domain_id, submission_criteria = EXCLUDED.submission_criteria, target = EXCLUDED.target, "
+						+ "create_timestamp = EXCLUDED.create_timestamp, modify_timestamp = EXCLUDED.modify_timestamp, "
+						+ "reviewed_by = COALESCE(EXCLUDED.reviewed_by, action.reviewed_by), "
+						+ "approval_mode = COALESCE(EXCLUDED.approval_mode, action.approval_mode), "
+						+ "adopted = action.adopted OR EXCLUDED.adopted, coauthor_ids = COALESCE(EXCLUDED.coauthor_ids, action.coauthor_ids), "
+						+ "brief = EXCLUDED.brief, vector_dims = "
+						+ (preserveVector ? "CASE WHEN action.brief = EXCLUDED.brief "
+								+ "THEN action.vector_dims ELSE EXCLUDED.vector_dims END" : "EXCLUDED.vector_dims"));
+		return action;
+	}
+
+	private int insertMeta(Action action, String brief, Integer vectorDims, String onConflict) {
+		Function function = action.getFunction();
+		String classNamesStr = buildClassNamesStr(function);
+		return jdbcTemplate.update(
+				"INSERT INTO " + TABLE_NAME + " (" + COLUMNS + ", brief, vector_dims) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+						+ onConflict,
+				action.getId(), action.getName(), action.getDescription(), action.getOrigin(),
+				function.getId(),
+				action.getStatus(), classNamesStr, action.getDomainId(), JSON.toJSONString(action.getSubmissionCriteria(), Feature.WriteMapNullValue),
+				action.getTarget() == null ? null : JSON.toJSONString(action.getTarget()), action.getCreateTimestamp(), action.getModifyTimestamp(),
+				action.getCreatedBy(), action.getReviewedBy(), action.getApprovalMode(), action.isAdopted(), action.getCoauthorIds() == null ? null : JSON.toJSONString(action.getCoauthorIds()), brief, vectorDims);
 	}
 
 	private Action persist(Action action, String brief, PGvector vector, boolean preserveVector) {
@@ -214,10 +308,27 @@ public class ActionDao extends BaseDao {
 	}
 
 	public void delete(String id) {
+		if (isOnnCoreBackend()) {
+			List<String> domains = jdbcTemplate.queryForList(
+					"DELETE FROM " + TABLE_NAME + " WHERE id = ? RETURNING domain_id", String.class, id);
+			for (String domainId : domains) {
+				vectorBackend.deleteVector(domainId, VectorClassPaths.ACTION, id);
+			}
+			return;
+		}
 		jdbcTemplate.update("DELETE FROM " + TABLE_NAME + " WHERE id = ?", id);
 	}
 
 	public void deleteExpiredCandidate(String id, long cutoff) {
+		if (isOnnCoreBackend()) {
+			List<String> domains = jdbcTemplate.queryForList("DELETE FROM " + TABLE_NAME
+					+ " WHERE id = ? AND status = ? AND NOT adopted AND modify_timestamp < ? RETURNING domain_id",
+					String.class, id, Action.STATUS_PENDING_REVIEW, cutoff);
+			for (String domainId : domains) {
+				vectorBackend.deleteVector(domainId, VectorClassPaths.ACTION, id);
+			}
+			return;
+		}
 		jdbcTemplate.update("DELETE FROM " + TABLE_NAME
 				+ " WHERE id = ? AND status = ? AND NOT adopted AND modify_timestamp < ?",
 				id, Action.STATUS_PENDING_REVIEW, cutoff);
@@ -226,6 +337,18 @@ public class ActionDao extends BaseDao {
 	public void indexDraft(String id, String domainId, String name, String description) {
 		String brief = buildBrief(name, description);
 		retrievalGate.write(domainId, () -> {
+			if (isOnnCoreBackend()) {
+				if (jdbcTemplate.queryForList("SELECT id FROM " + TABLE_NAME
+						+ " WHERE id = ? AND brief = ? AND vector_dims IS NULL", String.class, id, brief).isEmpty()) return 0;
+				float[] vec = embeddingService.embedding(brief, domainId);
+				int updated = jdbcTemplate.update("UPDATE " + TABLE_NAME
+						+ " SET vector_dims = ? WHERE id = ? AND brief = ? AND vector_dims IS NULL",
+						vec.length, id, brief);
+				if (updated > 0) {
+					vectorBackend.upsertVector(domainId, VectorClassPaths.ACTION, VectorClassPaths.ACTION_ATTR, id, vec);
+				}
+				return updated;
+			}
 			if (jdbcTemplate.queryForList("SELECT id FROM " + TABLE_NAME
 					+ " WHERE id = ? AND brief = ? AND brief_vector IS NULL", String.class, id, brief).isEmpty()) return 0;
 			var vector = new PGvector(embeddingService.embedding(brief, domainId));
@@ -272,25 +395,41 @@ public class ActionDao extends BaseDao {
 	}
 
 	public int countDomainPending(String domainId) {
+		String pendingCol = isOnnCoreBackend() ? "vector_dims" : "brief_vector";
 		return jdbcTemplate.queryForObject(
-				"SELECT COUNT(*) FROM " + TABLE_NAME + " WHERE domain_id = ? AND brief_vector IS NULL",
+				"SELECT COUNT(*) FROM " + TABLE_NAME + " WHERE domain_id = ? AND " + pendingCol + " IS NULL",
 				Integer.class, domainId);
 	}
 
 	public List<VectorRebuildItem> listDomainPending(String domainId) {
+		String pendingCol = isOnnCoreBackend() ? "vector_dims" : "brief_vector";
 		return jdbcTemplate.query(
-				"SELECT id, name, description FROM " + TABLE_NAME + " WHERE domain_id = ? AND brief_vector IS NULL",
+				"SELECT id, name, description FROM " + TABLE_NAME + " WHERE domain_id = ? AND " + pendingCol + " IS NULL",
 				(rs, rowNum) -> new VectorRebuildItem(rs.getString("id"),
 						buildBrief(rs.getString("name"), rs.getString("description"))),
 				domainId);
 	}
 
 	public void clearDomainVectors(String domainId) {
+		if (isOnnCoreBackend()) {
+			vectorBackend.clearVectors(domainId, VectorClassPaths.ACTION, VectorClassPaths.ACTION_ATTR);
+			jdbcTemplate.update("UPDATE " + TABLE_NAME + " SET vector_dims = NULL WHERE domain_id = ?", domainId);
+			return;
+		}
 		jdbcTemplate.update("UPDATE " + TABLE_NAME + " SET brief_vector = NULL WHERE domain_id = ?", domainId);
 	}
 
 	/** Fill a pending row only: a row written meanwhile keeps the vector of its newer content. */
 	public void fillDomainVector(String id, String brief, float[] vector) {
+		if (isOnnCoreBackend()) {
+			List<String> domains = jdbcTemplate.queryForList(
+					"UPDATE " + TABLE_NAME + " SET brief = ?, vector_dims = ? WHERE id = ? AND vector_dims IS NULL RETURNING domain_id",
+					String.class, brief, vector.length, id);
+			if (!domains.isEmpty()) {
+				vectorBackend.upsertVector(domains.get(0), VectorClassPaths.ACTION, VectorClassPaths.ACTION_ATTR, id, vector);
+			}
+			return;
+		}
 		jdbcTemplate.update("UPDATE " + TABLE_NAME + " SET brief = ?, brief_vector = ?::vector WHERE id = ? AND brief_vector IS NULL",
 				brief, new PGvector(vector), id);
 	}
@@ -480,24 +619,29 @@ public class ActionDao extends BaseDao {
 		}
 		try {
 			float[] findVector = embeddingService.embedding(question, domainId);
-			PGvector pgVector = new PGvector(findVector);
 			boolean filterClassName = className != null && !"".equals(className.trim());
+			List<Object[]> rows;
 
-			List<Object> queryParams = new ArrayList<>();
-			queryParams.add(Action.STATUS_PUBLISHED);
-			if (filterClassName) {
-				queryParams.add("%," + className.trim() + ",%");
+			if (isOnnCoreBackend()) {
+				rows = searchViaOnnCore(findVector, filterClassName ? className.trim() : null, maxResult, domainId.trim());
+			} else {
+				PGvector pgVector = new PGvector(findVector);
+				List<Object> queryParams = new ArrayList<>();
+				queryParams.add(Action.STATUS_PUBLISHED);
+				if (filterClassName) {
+					queryParams.add("%," + className.trim() + ",%");
+				}
+				queryParams.add(domainId.trim());
+				queryParams.add(findVector.length);
+				queryParams.add(pgVector);
+				queryParams.add(maxResult);
+
+				rows = jdbcTemplate.query(findSql(filterClassName),
+						(rs, rowNum) -> {
+							Object[] row = mapRowWithFunctionId(rs);
+							return new Object[] { row[0], row[1], rs.getDouble("distance") };
+						}, queryParams.toArray());
 			}
-			queryParams.add(domainId.trim());
-			queryParams.add(findVector.length);
-			queryParams.add(pgVector);
-			queryParams.add(maxResult);
-
-			List<Object[]> rows = jdbcTemplate.query(findSql(filterClassName),
-					(rs, rowNum) -> {
-						Object[] row = mapRowWithFunctionId(rs);
-						return new Object[] { row[0], row[1], rs.getDouble("distance") };
-					}, queryParams.toArray());
 
 			if (rows != null && !rows.isEmpty()) {
 				double dMinScore = 0;
@@ -526,6 +670,59 @@ public class ActionDao extends BaseDao {
 			log.error(e.getMessage(), e);
 		}
 		return oList;
+	}
+
+	private List<Object[]> searchViaOnnCore(float[] queryVector, String className, int maxResult, String domainId) {
+		if (maxResult <= 0) {
+			return List.of();
+		}
+		int fetchK = Math.max(maxResult * 4, 64);
+		List<Object[]> rows = fetchAndFilterActions(queryVector, className, fetchK, maxResult, domainId);
+		if (rows.size() < maxResult) {
+			int expandedK = Math.min(Math.max(maxResult * 16, 256), 2048);
+			if (expandedK > fetchK) {
+				rows = fetchAndFilterActions(queryVector, className, expandedK, maxResult, domainId);
+			}
+		}
+		return rows;
+	}
+
+	private List<Object[]> fetchAndFilterActions(float[] queryVector, String className, int fetchK, int maxResult, String domainId) {
+		List<VectorMatch> matches = vectorBackend.search(
+				domainId, VectorClassPaths.ACTION, VectorClassPaths.ACTION_ATTR, queryVector, fetchK, null);
+		if (matches.isEmpty()) {
+			return List.of();
+		}
+		List<String> candidateIds = matches.stream().map(VectorMatch::id).toList();
+		boolean filterClassName = className != null && !className.isEmpty();
+		String sql = "SELECT " + COLUMNS + " FROM " + TABLE_NAME
+				+ " WHERE status = ?"
+				+ (filterClassName ? " AND class_names LIKE ?" : "")
+				+ " AND domain_id = ? AND id = ANY(?)";
+		List<Object[]> pgRows = jdbcTemplate.query(sql, statement -> {
+			int idx = 1;
+			statement.setString(idx++, Action.STATUS_PUBLISHED);
+			if (filterClassName) {
+				statement.setString(idx++, "%," + className + ",%");
+			}
+			statement.setString(idx++, domainId);
+			statement.setArray(idx, statement.getConnection().createArrayOf("varchar", candidateIds.toArray()));
+		}, (rs, rowNum) -> mapRowWithFunctionId(rs));
+		Map<String, Object[]> byId = new HashMap<>();
+		for (Object[] row : pgRows) {
+			byId.put(((Action) row[0]).getId(), row);
+		}
+		List<Object[]> ordered = new ArrayList<>(Math.min(maxResult, pgRows.size()));
+		for (VectorMatch match : matches) {
+			Object[] row = byId.get(match.id());
+			if (row != null) {
+				ordered.add(new Object[] { row[0], row[1], match.distance() });
+				if (ordered.size() >= maxResult) {
+					break;
+				}
+			}
+		}
+		return ordered;
 	}
 
 	private Object[] mapRowWithFunctionId(java.sql.ResultSet rs) throws java.sql.SQLException {

@@ -1,0 +1,44 @@
+# Overlay Compose file enabling ONN-Core v16.0.1 as the vector backend for OntoPlato (Milestone 1).
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.onn-core.yml up -d --wait
+
+services:
+  postgres:
+    # Standard PostgreSQL 18 without pgvector extension when ONTOMATO_VECTOR_BACKEND=onn-core
+    image: ${POSTGRES_IMAGE:-postgres:18}
+
+  onn-core:
+    container_name: ${ONN_CORE_CONTAINER_NAME:-ontoplato-onn-core}
+    image: ${ONN_CORE_IMAGE:-ghcr.io/vpn2004/onn-core:v16.0.1}
+    platform: linux/${ARCH:?ARCH not set}
+    restart: unless-stopped
+    environment:
+      OMS_DATA_DIR: /data/onn
+      OMS_GRPC_LISTEN_ADDR: 0.0.0.0:19090
+      OMS_DURABILITY_MODE: ${ONN_CORE_DURABILITY_MODE:-strict}
+      OMS_GATEWAY_TOKEN: ${ONN_CORE_GATEWAY_TOKEN:-}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - onn_core_data:/data/onn
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/readyz | grep -q '\"status\":\"ready\"'"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - data-agent-network
+
+  datarag:
+    environment:
+      ONTOMATO_VECTOR_BACKEND: ${ONTOMATO_VECTOR_BACKEND:-onn-core}
+      ONN_CORE_GRPC_TARGET: ${ONN_CORE_GRPC_TARGET:-onn-core:19090}
+      ONN_CORE_GATEWAY_TOKEN: ${ONN_CORE_GATEWAY_TOKEN:-}
+      ONN_CORE_PLAINTEXT: ${ONN_CORE_PLAINTEXT:-true}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      onn-core:
+        condition: service_healthy
+
+volumes:
+  onn_core_data:

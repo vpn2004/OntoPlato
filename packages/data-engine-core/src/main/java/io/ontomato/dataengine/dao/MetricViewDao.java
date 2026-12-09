@@ -8,8 +8,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -35,6 +38,9 @@ import io.ontomato.dataengine.service.OwnerFieldRefusal;
 import io.ontomato.dataengine.service.ai.EmbeddingService;
 import io.ontomato.dataengine.service.vector.VectorRetrievalGate;
 import io.ontomato.dataengine.util.AutoKMeansClusteringUtil;
+import io.ontomato.dataengine.vector.backend.VectorClassPaths;
+import io.ontomato.dataengine.vector.backend.VectorMatch;
+import io.ontomato.dataengine.vector.backend.VectorStoreBackend;
 
 import org.springframework.context.annotation.DependsOn;
 import lombok.extern.slf4j.Slf4j;
@@ -56,7 +62,14 @@ public class MetricViewDao extends BaseDao {
 	@Autowired
 	private VectorRetrievalGate retrievalGate;
 
+	@Autowired(required = false)
+	private VectorStoreBackend vectorBackend;
+
 	private static final String COLUMNS = "id, name, origin, type, function_id, description, status, match_questions, class_names, domain_id, create_timestamp, modify_timestamp, origin_check_result, origin_question, created_by, reviewed_by, adopted, workflow_source, previously_published";
+
+	private boolean isOnnCoreBackend() {
+		return vectorBackend != null && vectorBackend.isOnnCore();
+	}
 
 	public MetricView save(MetricView metricView) {
 		if (metricView.getId() == null) {
@@ -70,8 +83,13 @@ public class MetricViewDao extends BaseDao {
 		String domainId = metricView.getFunction().getDomainId();
 		String brief = buildBrief(metricView.getName(), metricView.getDescription(), metricView.getMatchQuestions());
 		retrievalGate.write(domainId, () -> {
-			PGvector vector = new PGvector(embeddingService.embedding(brief, domainId));
-			writeMetric(metricView, brief, vector);
+			float[] vec = embeddingService.embedding(brief, domainId);
+			if (isOnnCoreBackend()) {
+				writeMetricMeta(metricView, brief, vec.length);
+				vectorBackend.upsertVector(domainId, VectorClassPaths.METRIC_VIEW, VectorClassPaths.METRIC_ATTR, metricView.getId(), vec);
+			} else {
+				writeMetric(metricView, brief, new PGvector(vec));
+			}
 			saveBindings(metricView);
 			return null;
 		});
@@ -80,18 +98,59 @@ public class MetricViewDao extends BaseDao {
 
 	public MetricView insertDomainConfig(MetricView metric, String brief, String vector,
 			List<DomainConfigBinding> bindings) {
-		writeMetric(metric, brief, vector);
+		if (isOnnCoreBackend()) {
+			float[] parsedMetric = VectorClassPaths.parseVectorText(vector);
+			writeMetricMeta(metric, brief, parsedMetric != null ? parsedMetric.length : null);
+			if (parsedMetric != null) {
+				vectorBackend.upsertVector(metric.getDomainId(), VectorClassPaths.METRIC_VIEW,
+						VectorClassPaths.METRIC_ATTR, metric.getId(), parsedMetric);
+			}
+		} else {
+			writeMetric(metric, brief, vector);
+		}
 		for (int i = 0; i < bindings.size(); i++) {
 			DomainConfigBinding entry = bindings.get(i);
 			String field = "/bindings/" + i;
 			try {
-				writeBinding(metric.getId(), entry.binding(), entry.brief(), entry.vector(), field + "/id");
+				if (isOnnCoreBackend()) {
+					float[] parsedBinding = VectorClassPaths.parseVectorText(entry.vector());
+					writeBindingMeta(metric.getId(), entry.binding(), entry.brief(),
+							parsedBinding != null ? parsedBinding.length : null, field + "/id");
+					if (parsedBinding != null) {
+						vectorBackend.upsertVector(metric.getDomainId(), VectorClassPaths.METRIC_VIEW_BINDING,
+								VectorClassPaths.METRIC_ATTR, entry.binding().getId(), parsedBinding);
+					}
+				} else {
+					writeBinding(metric.getId(), entry.binding(), entry.brief(), entry.vector(), field + "/id");
+				}
 			} catch (DataIntegrityViolationException refusal) {
 				throw new OwnerFieldRefusal("METRIC_VIEW_BINDING_INVALID", field, "invalid_object",
 						refusal.getMostSpecificCause().getMessage());
 			}
 		}
 		return metric;
+	}
+
+	private void writeMetricMeta(MetricView metricView, String brief, Integer vectorDims) {
+		Function function = metricView.getFunction();
+		String classNamesStr = buildClassNamesStr(function);
+		int changed = jdbcTemplate.update(
+				"INSERT INTO " + TABLE_NAME + " (" + COLUMNS + ", brief, vector_dims) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?) "
+						+ "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, origin = EXCLUDED.origin, type = EXCLUDED.type, "
+						+ "function_id = EXCLUDED.function_id, description = EXCLUDED.description, status = EXCLUDED.status, "
+						+ "match_questions = EXCLUDED.match_questions, class_names = EXCLUDED.class_names, "
+						+ "domain_id = EXCLUDED.domain_id, create_timestamp = EXCLUDED.create_timestamp, "
+						+ "reviewed_by = COALESCE(EXCLUDED.reviewed_by, metric_view.reviewed_by), adopted = EXCLUDED.adopted, previously_published = metric_view.previously_published OR EXCLUDED.previously_published, "
+						+ "modify_timestamp = EXCLUDED.modify_timestamp, origin_check_result = EXCLUDED.origin_check_result, "
+						+ "workflow_source = EXCLUDED.workflow_source, origin_question = EXCLUDED.origin_question, brief = EXCLUDED.brief, vector_dims = EXCLUDED.vector_dims WHERE metric_view.domain_id = EXCLUDED.domain_id",
+				metricView.getId(), metricView.getName(), metricView.getOrigin(), "GENERAL",
+				function.getId(), metricView.getDescription(), metricView.getStatus(),
+				JSON.toJSONString(metricView.getMatchQuestions(), Feature.WriteMapNullValue),
+				classNamesStr, metricView.getDomainId(), metricView.getCreateTimestamp(), metricView.getModifyTimestamp(),
+				metricView.getOriginCheckResult() == null ? null : JSON.toJSONString(metricView.getOriginCheckResult(), Feature.WriteMapNullValue),
+				metricView.getOriginQuestion(), metricView.getCreatedBy(), metricView.getReviewedBy(), metricView.isAdopted(), metricView.getWorkflowSource() == null ? null : JSON.toJSONString(metricView.getWorkflowSource()),
+				metricView.isPreviouslyPublished() || MetricView.STATUS_PUBLISHED.equals(metricView.getStatus()), brief, vectorDims);
+		if (changed != 1) throw new IllegalArgumentException("MetricView not found");
 	}
 
 	private void writeMetric(MetricView metricView, String brief, Object vector) {
@@ -156,7 +215,16 @@ public class MetricViewDao extends BaseDao {
 	}
 
 	public void delete(String id, String domainId) {
-		jdbcTemplate.update("DELETE FROM " + TABLE_NAME + " WHERE id = ? AND domain_id = ? AND type = 'GENERAL'", id, domainId);
+		List<String> bindingIds = isOnnCoreBackend()
+				? jdbcTemplate.queryForList("SELECT id FROM metric_view_binding WHERE metric_view_id = ?", String.class, id)
+				: List.of();
+		int deleted = jdbcTemplate.update("DELETE FROM " + TABLE_NAME + " WHERE id = ? AND domain_id = ? AND type = 'GENERAL'", id, domainId);
+		if (isOnnCoreBackend() && deleted > 0) {
+			if (!bindingIds.isEmpty()) {
+				vectorBackend.deleteVectors(domainId, VectorClassPaths.METRIC_VIEW_BINDING, bindingIds);
+			}
+			vectorBackend.deleteVector(domainId, VectorClassPaths.METRIC_VIEW, id);
+		}
 	}
 
 	public int countDomainRows(String domainId) {
@@ -165,19 +233,28 @@ public class MetricViewDao extends BaseDao {
 	}
 
 	public int countDomainPending(String domainId) {
+		String col = isOnnCoreBackend() ? "vector_dims" : "brief_vector";
 		return jdbcTemplate.queryForObject(
-				"SELECT (SELECT COUNT(*) FROM metric_view WHERE domain_id=? AND brief_vector IS NULL) + (SELECT COUNT(*) FROM metric_view_binding b JOIN metric_view m ON m.id=b.metric_view_id WHERE m.domain_id=? AND b.brief_vector IS NULL)",
+				"SELECT (SELECT COUNT(*) FROM metric_view WHERE domain_id=? AND " + col + " IS NULL) + (SELECT COUNT(*) FROM metric_view_binding b JOIN metric_view m ON m.id=b.metric_view_id WHERE m.domain_id=? AND b." + col + " IS NULL)",
                 Integer.class, domainId, domainId);
 	}
 
     public List<VectorRebuildItem> listDomainPending(String domainId) {
-        return jdbcTemplate.query("SELECT 'metric:' || id AS id,name,description,match_questions FROM metric_view WHERE domain_id=? AND brief_vector IS NULL "
+        String col = isOnnCoreBackend() ? "vector_dims" : "brief_vector";
+        return jdbcTemplate.query("SELECT 'metric:' || id AS id,name,description,match_questions FROM metric_view WHERE domain_id=? AND " + col + " IS NULL "
             + "UNION ALL SELECT 'binding:' || b.id,b.name,b.description,b.match_questions FROM metric_view_binding b JOIN metric_view m ON m.id=b.metric_view_id "
-            + "WHERE m.domain_id=? AND b.brief_vector IS NULL",
+            + "WHERE m.domain_id=? AND b." + col + " IS NULL",
             (rs,n) -> new VectorRebuildItem(rs.getString("id"), buildBrief(rs.getString("name"), rs.getString("description"), parseMatchQuestions(rs.getString("match_questions")))), domainId, domainId);
     }
 
     public void clearDomainVectors(String domainId) {
+        if (isOnnCoreBackend()) {
+            vectorBackend.clearVectors(domainId, VectorClassPaths.METRIC_VIEW, VectorClassPaths.METRIC_ATTR);
+            vectorBackend.clearVectors(domainId, VectorClassPaths.METRIC_VIEW_BINDING, VectorClassPaths.METRIC_ATTR);
+            jdbcTemplate.update("UPDATE metric_view SET vector_dims=NULL WHERE domain_id=?", domainId);
+            jdbcTemplate.update("UPDATE metric_view_binding SET vector_dims=NULL WHERE metric_view_id IN (SELECT id FROM metric_view WHERE domain_id=?)", domainId);
+            return;
+        }
         jdbcTemplate.update("UPDATE metric_view SET brief_vector=NULL WHERE domain_id=?", domainId);
         jdbcTemplate.update("UPDATE metric_view_binding SET brief_vector=NULL WHERE metric_view_id IN (SELECT id FROM metric_view WHERE domain_id=?)", domainId);
     }
@@ -186,6 +263,27 @@ public class MetricViewDao extends BaseDao {
         boolean binding = id.startsWith("binding:");
         String table = binding ? "metric_view_binding" : "metric_view";
         String key = id.substring(binding ? 8 : 7);
+        if (isOnnCoreBackend()) {
+            if (binding) {
+                List<String> domains = jdbcTemplate.queryForList(
+                        "UPDATE metric_view_binding b SET brief=?, vector_dims=? FROM metric_view m "
+                                + "WHERE b.metric_view_id = m.id AND b.id=? AND b.vector_dims IS NULL RETURNING m.domain_id",
+                        String.class, brief, vector.length, key);
+                if (!domains.isEmpty()) {
+                    vectorBackend.upsertVector(domains.get(0), VectorClassPaths.METRIC_VIEW_BINDING,
+                            VectorClassPaths.METRIC_ATTR, key, vector);
+                }
+            } else {
+                List<String> domains = jdbcTemplate.queryForList(
+                        "UPDATE metric_view SET brief=?, vector_dims=? WHERE id=? AND vector_dims IS NULL RETURNING domain_id",
+                        String.class, brief, vector.length, key);
+                if (!domains.isEmpty()) {
+                    vectorBackend.upsertVector(domains.get(0), VectorClassPaths.METRIC_VIEW,
+                            VectorClassPaths.METRIC_ATTR, key, vector);
+                }
+            }
+            return;
+        }
         jdbcTemplate.update("UPDATE " + table + " SET brief=?,brief_vector=?::vector WHERE id=? AND brief_vector IS NULL", brief, new PGvector(vector), key);
     }
 
@@ -407,24 +505,29 @@ public class MetricViewDao extends BaseDao {
 		}
 		try {
 			float[] findVector = embeddingService.embedding(question, domainId);
-			PGvector pgVector = new PGvector(findVector);
 			boolean filterClassName = className != null && !"".equals(className.trim());
+			List<Object[]> rows;
 
-			List<Object> queryParams = new ArrayList<>();
-			queryParams.add(MetricView.STATUS_PUBLISHED);
-			if (filterClassName) {
-				queryParams.add("%," + className.trim() + ",%");
+			if (isOnnCoreBackend()) {
+				rows = searchMetricsViaOnnCore(findVector, filterClassName ? className.trim() : null, maxResult, domainId.trim());
+			} else {
+				PGvector pgVector = new PGvector(findVector);
+				List<Object> queryParams = new ArrayList<>();
+				queryParams.add(MetricView.STATUS_PUBLISHED);
+				if (filterClassName) {
+					queryParams.add("%," + className.trim() + ",%");
+				}
+				queryParams.add(domainId.trim());
+				queryParams.add(findVector.length);
+				queryParams.add(pgVector);
+				queryParams.add(maxResult);
+
+				rows = jdbcTemplate.query(findSql(filterClassName),
+						(rs, rowNum) -> {
+							Object[] row = mapRowWithFunctionId(rs);
+							return new Object[] { row[0], row[1], rs.getDouble("distance") };
+						}, queryParams.toArray());
 			}
-			queryParams.add(domainId.trim());
-			queryParams.add(findVector.length);
-			queryParams.add(pgVector);
-			queryParams.add(maxResult);
-
-			List<Object[]> rows = jdbcTemplate.query(findSql(filterClassName),
-					(rs, rowNum) -> {
-						Object[] row = mapRowWithFunctionId(rs);
-						return new Object[] { row[0], row[1], rs.getDouble("distance") };
-					}, queryParams.toArray());
 
 			if (rows != null && !rows.isEmpty()) {
 				double dMinScore = 0;
@@ -493,11 +596,37 @@ public class MetricViewDao extends BaseDao {
             if (binding.getId() == null) binding.setId(UUID.randomUUID().toString());
             retained.add(binding.getId());
             String brief = buildBrief(binding.getName(), binding.getDescription(), binding.getMatchQuestions());
-            PGvector vector = new PGvector(embeddingService.embedding(brief, metric.getDomainId()));
-            writeBinding(metric.getId(), binding, brief, vector, null);
+            float[] vec = embeddingService.embedding(brief, metric.getDomainId());
+            if (isOnnCoreBackend()) {
+                writeBindingMeta(metric.getId(), binding, brief, vec.length, null);
+                vectorBackend.upsertVector(metric.getDomainId(), VectorClassPaths.METRIC_VIEW_BINDING,
+                        VectorClassPaths.METRIC_ATTR, binding.getId(), vec);
+            } else {
+                writeBinding(metric.getId(), binding, brief, new PGvector(vec), null);
+            }
         }
-        for (String id : jdbcTemplate.queryForList("SELECT id FROM metric_view_binding WHERE metric_view_id=?", String.class, metric.getId()))
-            if (!retained.contains(id)) jdbcTemplate.update("DELETE FROM metric_view_binding WHERE id=? AND metric_view_id=?", id, metric.getId());
+        for (String id : jdbcTemplate.queryForList("SELECT id FROM metric_view_binding WHERE metric_view_id=?", String.class, metric.getId())) {
+            if (!retained.contains(id)) {
+                jdbcTemplate.update("DELETE FROM metric_view_binding WHERE id=? AND metric_view_id=?", id, metric.getId());
+                if (isOnnCoreBackend()) {
+                    vectorBackend.deleteVector(metric.getDomainId(), VectorClassPaths.METRIC_VIEW_BINDING, id);
+                }
+            }
+        }
+    }
+
+    private void writeBindingMeta(String metricId, MetricViewBinding binding, String brief, Integer vectorDims, String collisionField) {
+        int changed = jdbcTemplate.update("INSERT INTO metric_view_binding(id,metric_view_id,name,description,parameters,match_questions,brief,vector_dims) "
+            + "VALUES(?,?,?,?,?::jsonb,?,?,?) ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,description=EXCLUDED.description,"
+            + "parameters=EXCLUDED.parameters,match_questions=EXCLUDED.match_questions,brief=EXCLUDED.brief,vector_dims=EXCLUDED.vector_dims "
+            + "WHERE metric_view_binding.metric_view_id=EXCLUDED.metric_view_id", binding.getId(), metricId, binding.getName(), binding.getDescription(),
+            JSON.toJSONString(binding.getParameters(), Feature.WriteMapNullValue), JSON.toJSONString(binding.getMatchQuestions()), brief, vectorDims);
+        if (changed != 1) {
+            String message = "Binding belongs to another metric";
+            if (collisionField != null)
+                throw new OwnerFieldRefusal("METRIC_VIEW_BINDING_NOT_FOUND", collisionField, "target_unavailable", message);
+            throw new IllegalArgumentException(message);
+        }
     }
 
     private void writeBinding(String metricId, MetricViewBinding binding, String brief, Object vector, String collisionField) {
@@ -550,6 +679,9 @@ public class MetricViewDao extends BaseDao {
                 return List.of();
             }
             float[] embedding = embeddingService.embedding(question, domainId);
+            if (isOnnCoreBackend()) {
+                return recallViaOnnCore(embedding, domainId.trim(), maxDistance, maxRows);
+            }
             PGvector vector = new PGvector(embedding);
             int dimensions = embedding.length;
             return jdbcTemplate.query(
@@ -559,6 +691,142 @@ public class MetricViewDao extends BaseDao {
                 MetricView.STATUS_PUBLISHED, Function.OPERATION_READ, domainId, dimensions,
                 vector, maxDistance, maxRows);
         });
+    }
+
+    private List<Object[]> searchMetricsViaOnnCore(float[] queryVector, String className, int maxResult, String domainId) {
+        if (maxResult <= 0) {
+            return List.of();
+        }
+        int fetchK = Math.max(maxResult * 4, 64);
+        List<Object[]> rows = fetchAndFilterMetrics(queryVector, className, fetchK, maxResult, domainId);
+        if (rows.size() < maxResult) {
+            int expandedK = Math.min(Math.max(maxResult * 16, 256), 2048);
+            if (expandedK > fetchK) {
+                rows = fetchAndFilterMetrics(queryVector, className, expandedK, maxResult, domainId);
+            }
+        }
+        return rows;
+    }
+
+    private List<Object[]> fetchAndFilterMetrics(float[] queryVector, String className, int fetchK, int maxResult, String domainId) {
+        List<VectorMatch> matches = vectorBackend.search(
+                domainId, VectorClassPaths.METRIC_VIEW, VectorClassPaths.METRIC_ATTR, queryVector, fetchK, null);
+        if (matches.isEmpty()) {
+            return List.of();
+        }
+        List<String> candidateIds = matches.stream().map(VectorMatch::id).toList();
+        boolean filterClassName = className != null && !className.isEmpty();
+        String sql = "SELECT " + COLUMNS + " FROM " + TABLE_NAME
+                + " WHERE type = 'GENERAL' AND status = ?"
+                + (filterClassName ? " AND class_names LIKE ?" : "")
+                + " AND domain_id = ? AND id = ANY(?)";
+        List<Object[]> pgRows = jdbcTemplate.query(sql, statement -> {
+            int idx = 1;
+            statement.setString(idx++, MetricView.STATUS_PUBLISHED);
+            if (filterClassName) {
+                statement.setString(idx++, "%," + className + ",%");
+            }
+            statement.setString(idx++, domainId);
+            statement.setArray(idx, statement.getConnection().createArrayOf("varchar", candidateIds.toArray()));
+        }, (rs, rowNum) -> mapRowWithFunctionId(rs));
+        Map<String, Object[]> byId = new HashMap<>();
+        for (Object[] row : pgRows) {
+            byId.put(((MetricView) row[0]).getId(), row);
+        }
+        List<Object[]> ordered = new ArrayList<>(Math.min(maxResult, pgRows.size()));
+        for (VectorMatch match : matches) {
+            Object[] row = byId.get(match.id());
+            if (row != null) {
+                ordered.add(new Object[] { row[0], row[1], match.distance() });
+                if (ordered.size() >= maxResult) {
+                    break;
+                }
+            }
+        }
+        return ordered;
+    }
+
+    private List<MetricRecall> recallViaOnnCore(float[] embedding, String domainId, double maxDistance, int maxRows) {
+        if (maxRows <= 0) {
+            return List.of();
+        }
+        int fetchK = Math.max(maxRows * 4, 64);
+        List<MetricRecall> results = fetchAndFilterRecall(embedding, domainId, maxDistance, fetchK, maxRows);
+        if (results.size() < maxRows) {
+            int expandedK = Math.min(Math.max(maxRows * 16, 256), 2048);
+            if (expandedK > fetchK) {
+                results = fetchAndFilterRecall(embedding, domainId, maxDistance, expandedK, maxRows);
+            }
+        }
+        return results;
+    }
+
+    private List<MetricRecall> fetchAndFilterRecall(float[] embedding, String domainId, double maxDistance, int fetchK, int maxRows) {
+        List<VectorStoreBackend.MultiSearchTarget> targets = List.of(
+                new VectorStoreBackend.MultiSearchTarget(VectorClassPaths.METRIC_VIEW, VectorClassPaths.METRIC_ATTR, "metric", 1.0),
+                new VectorStoreBackend.MultiSearchTarget(VectorClassPaths.METRIC_VIEW_BINDING, VectorClassPaths.METRIC_ATTR, "binding", 1.0));
+        List<VectorMatch> matches = vectorBackend.multiSearch(domainId, embedding, fetchK, maxDistance, targets);
+        if (matches.isEmpty()) {
+            return List.of();
+        }
+        List<String> metricIds = new ArrayList<>();
+        List<String> bindingIds = new ArrayList<>();
+        for (VectorMatch m : matches) {
+            if (m.distance() > maxDistance) {
+                continue;
+            }
+            if ("binding".equals(m.sourceTag()) || VectorClassPaths.METRIC_VIEW_BINDING.equals(m.classPath())) {
+                bindingIds.add(m.id());
+            } else {
+                metricIds.add(m.id());
+            }
+        }
+        Set<String> validMetricIds = metricIds.isEmpty() ? Set.of() : new HashSet<>(jdbcTemplate.query(
+                "SELECT m.id FROM metric_view m JOIN function f ON f.id = m.function_id AND f.domain_id = m.domain_id "
+                        + "WHERE m.type = 'GENERAL' AND m.status = ? AND f.operation = ? AND m.domain_id = ? AND m.id = ANY(?)",
+                statement -> {
+                    statement.setString(1, MetricView.STATUS_PUBLISHED);
+                    statement.setString(2, Function.OPERATION_READ);
+                    statement.setString(3, domainId);
+                    statement.setArray(4, statement.getConnection().createArrayOf("varchar", metricIds.toArray()));
+                }, (rs, n) -> rs.getString(1)));
+
+        Map<String, String> validBindingToMetric = new HashMap<>();
+        if (!bindingIds.isEmpty()) {
+            List<Object[]> pairs = jdbcTemplate.query(
+                    "SELECT b.id, b.metric_view_id FROM metric_view_binding b "
+                            + "JOIN metric_view m ON m.id = b.metric_view_id "
+                            + "JOIN function f ON f.id = m.function_id AND f.domain_id = m.domain_id "
+                            + "WHERE m.type = 'GENERAL' AND m.status = ? AND f.operation = ? AND m.domain_id = ? AND b.id = ANY(?)",
+                    statement -> {
+                        statement.setString(1, MetricView.STATUS_PUBLISHED);
+                        statement.setString(2, Function.OPERATION_READ);
+                        statement.setString(3, domainId);
+                        statement.setArray(4, statement.getConnection().createArrayOf("varchar", bindingIds.toArray()));
+                    }, (rs, n) -> new Object[] { rs.getString(1), rs.getString(2) });
+            for (Object[] pair : pairs) {
+                validBindingToMetric.put((String) pair[0], (String) pair[1]);
+            }
+        }
+
+        List<MetricRecall> combined = new ArrayList<>();
+        for (VectorMatch m : matches) {
+            if (m.distance() > maxDistance) {
+                continue;
+            }
+            if ("binding".equals(m.sourceTag()) || VectorClassPaths.METRIC_VIEW_BINDING.equals(m.classPath())) {
+                String ownerMetricId = validBindingToMetric.get(m.id());
+                if (ownerMetricId != null) {
+                    combined.add(new MetricRecall(ownerMetricId, m.id(), m.distance()));
+                }
+            } else if (validMetricIds.contains(m.id())) {
+                combined.add(new MetricRecall(m.id(), null, m.distance()));
+            }
+        }
+        combined.sort(Comparator.comparingDouble(MetricRecall::distance)
+                .thenComparing(MetricRecall::metricId)
+                .thenComparing(MetricRecall::bindingId, Comparator.nullsFirst(Comparator.naturalOrder())));
+        return combined.size() > maxRows ? combined.subList(0, maxRows) : combined;
     }
 
 	private Object[] mapRowWithFunctionId(java.sql.ResultSet rs) throws java.sql.SQLException {
