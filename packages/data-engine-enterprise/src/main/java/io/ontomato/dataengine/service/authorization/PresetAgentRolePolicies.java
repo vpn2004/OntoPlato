@@ -33,10 +33,8 @@ public class PresetAgentRolePolicies implements PresetAgentPolicies.RolePolicies
     @Override
     public void initialize(String domainId, List<String> ids, boolean grantRoleUse) {
         var administrators = jdbc.query("""
-                SELECT r.id, r.role_name, existing.policy_id
-                FROM sys_role r
-                LEFT JOIN LATERAL (
-                    SELECT p.id AS policy_id FROM sys_post p
+                SELECT r.id, r.role_name, (
+                    SELECT p.id FROM sys_post p
                     JOIN sys_role_post_rlt link ON link.post_id=p.id AND link.post_type=?
                     WHERE p.domain_id=r.domain_id AND p.post_type=? AND link.role_id=r.id
                       AND NOT EXISTS (
@@ -44,7 +42,8 @@ public class PresetAgentRolePolicies implements PresetAgentPolicies.RolePolicies
                           WHERE shared.post_id=p.id AND shared.role_id IS DISTINCT FROM r.id
                       )
                     ORDER BY p.id LIMIT 1
-                ) existing ON true
+                ) AS policy_id
+                FROM sys_role r
                 WHERE r.domain_id=? AND r.role_type=1
                 """, (row, index) -> new Role(row.getString("id"), row.getString("role_name"),
                         row.getString("policy_id")), PolicyTypes.OBJECT, PolicyTypes.OBJECT, domainId);

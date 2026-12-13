@@ -206,7 +206,7 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                                 yield false;
                             }
                             if (tr.returnsRows()) {
-                                lastRs[0] = createResultSetProxy(sqlClient.queryForList(tr.sql(), tr.params()));
+                                lastRs[0] = createResultSetProxy(queryRows(tr.sql(), tr.params()));
                                 lastUpdateCount[0] = -1;
                                 yield true;
                             }
@@ -270,7 +270,7 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                     return switch (name) {
                         case "executeQuery" -> {
                             OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(rawSql, params);
-                            yield createResultSetProxy(tr.noop() ? List.of() : sqlClient.queryForList(tr.sql(), tr.params()));
+                            yield createResultSetProxy(tr.noop() ? List.of() : queryRows(tr.sql(), tr.params()));
                         }
                         case "executeUpdate" -> {
                             if (params.isEmpty()) {
@@ -297,7 +297,7 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                                 yield false;
                             }
                             if (tr.returnsRows()) {
-                                lastRs[0] = createResultSetProxy(sqlClient.queryForList(tr.sql(), tr.params()));
+                                lastRs[0] = createResultSetProxy(queryRows(tr.sql(), tr.params()));
                                 lastUpdateCount[0] = -1;
                                 yield true;
                             }
@@ -331,6 +331,38 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                     case "isNullable" -> ParameterMetaData.parameterNullable;
                     default -> defaultReturn(method.getReturnType());
                 });
+    }
+
+    private static final java.util.regex.Pattern ROW_TO_JSON_WRAPPER = java.util.regex.Pattern.compile(
+            "^SELECT\\s+row_to_json\\s*\\(\\s*([a-zA-Z0-9_]+)\\s*\\)\\s+FROM\\s*\\((.+)\\)\\s*\\1\\s*;?$",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.DOTALL);
+
+    private List<Map<String, Object>> queryRows(String sql, Object[] params) {
+        java.util.regex.Matcher m = ROW_TO_JSON_WRAPPER.matcher(sql.trim());
+        if (m.matches()) {
+            String innerSql = m.group(2).trim();
+            List<Map<String, Object>> innerRows = sqlClient.queryForList(innerSql, params);
+            List<Map<String, Object>> wrapped = new ArrayList<>(innerRows.size());
+            for (Map<String, Object> row : innerRows) {
+                Map<String, Object> hydrated = new java.util.LinkedHashMap<>();
+                for (Map.Entry<String, Object> entry : row.entrySet()) {
+                    Object val = entry.getValue();
+                    if (val instanceof String s && s.length() >= 2
+                            && ((s.startsWith("{") && s.endsWith("}")) || (s.startsWith("[") && s.endsWith("]")))) {
+                        try {
+                            hydrated.put(entry.getKey(), com.alibaba.fastjson2.JSON.parse(s));
+                            continue;
+                        } catch (RuntimeException ignored) {
+                            // keep raw string
+                        }
+                    }
+                    hydrated.put(entry.getKey(), val);
+                }
+                wrapped.add(Map.of("row_to_json", com.alibaba.fastjson2.JSON.toJSONString(hydrated)));
+            }
+            return wrapped;
+        }
+        return sqlClient.queryForList(sql, params);
     }
 
     private int execIgnoringDuplicateColumn(String sql, Object[] params) {
