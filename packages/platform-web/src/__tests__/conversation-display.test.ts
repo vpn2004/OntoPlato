@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { builtinPanelDir } from "@ontomato/builtin-panels";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import ElementPlus from "element-plus";
@@ -10,10 +11,9 @@ import { createMemoryHistory, createRouter, type Router } from "vue-router";
 import { pageCounterKey } from "@ontomato/agent-shell-ui";
 import { pilotPageKey, platformPageAccessKey, provideUnsavedChanges, useUnsavedChanges, type PilotPage } from "@ontomato/platform-shell";
 import { platformRoutes } from "@ontomato/platform-shell/routes";
-import { installWorkbenchI18n, workbenchI18n } from "@ontomato/workbench-ui/i18n";
-import en from "@ontomato/workbench-ui/locales/en";
-import { BusinessWorkbench } from "@ontomato/workbench-ui/features/workbench";
-import elementEn from "element-plus/es/locale/lang/en";
+import { installWorkbenchI18n, workbenchI18n } from "@ontomato/platform-core/i18n";
+import en from "@ontomato/platform-core/locales/en";
+import { BusinessWorkbench } from "@ontomato/platform-web/features/workbench";
 import { agentHostSendRequestSchema, type AgentHostSendRequest } from "@ontomato/contracts/agent-host";
 import type { AgentSessionHistoryValue } from "@ontomato/contracts/agent-session-read-values";
 import { AGENT_DEFINITION, AGENT_SESSION } from "@ontomato/contracts/platform-object-identifiers";
@@ -24,8 +24,8 @@ import type { PresentationFrame } from "@ontomato/contracts/agent-presentation";
 import type { DisplayObjectRefresh } from "@ontomato/agent-shell-ui";
 import { installPlatform, nothingAt, panelSnapshot } from "./panel-frame";
 import NativeConversationPanel from "../pages/NativeConversationPanel.vue";
-import { displayOf, openLink, paneButton } from "../../../workbench-ui/src/features/workbench/__tests__/shell";
-import { noticeStreamDouble, SESSION } from "../../../workbench-ui/src/features/workbench/__tests__/host-double";
+import { displayOf, openLink, paneButton } from "../features/workbench/__tests__/shell";
+import { noticeStreamDouble, SESSION } from "../features/workbench/__tests__/host-double";
 
 /*
  * What sits beside the agent platform's conversation has one controller. The address is its input and the reader's
@@ -33,9 +33,9 @@ import { noticeStreamDouble, SESSION } from "../../../workbench-ui/src/features/
  * unsaved changes keeps the reader — page and address both — until they agree, and a page tells its own state apart
  * from the reader navigating.
  */
-vi.mock("../../../workbench-ui/src/features/workbench/api", () => ({ getWorkbenchAppearance: async () => null }));
-vi.mock("../../../workbench-ui/src/features/workbench/assistant-host", async (importOriginal) => {
-  const { assistantHostDouble } = await import("../../../workbench-ui/src/features/workbench/__tests__/host-double");
+vi.mock("../features/workbench/api", () => ({ getWorkbenchAppearance: async () => null }));
+vi.mock("@ontomato/platform-core/assistant-host", async (importOriginal) => {
+  const { assistantHostDouble } = await import("../features/workbench/__tests__/host-double");
   return {
     ...(await importOriginal<object>()),
     createAssistantClient: () => assistantHostDouble({ agents: [agent], sessionRuns: host.stream.port }),
@@ -44,20 +44,17 @@ vi.mock("../../../workbench-ui/src/features/workbench/assistant-host", async (im
   };
 });
 
-installWorkbenchI18n({
-  supported: ["en"], defaultLocale: "en", initialLocale: "en", switchEnabled: false, save: null,
-  messages: { en }, elementLocale: () => elementEn,
-});
+installWorkbenchI18n();
 
 /** What the pages report to their display, and what the reader answers when asked to drop unsaved changes. */
 const reports = vi.hoisted(() => ({ dirty: false, nativeDirty: false, leave: false, asked: 0 }));
 /** The host's notice stream this page's feed reads, and every message the conversation sent. */
 const host = vi.hoisted(() => ({ stream: null as unknown as ReturnType<typeof noticeStreamDouble>, inputs: [] as AgentHostSendRequest[] }));
-const agent = { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", name: "Assistant", description: "", icon: null, enabled: true, applicationId: "agents", kind: "regular" as const };
+const agent = { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", name: "Assistant", description: "", icon: null, enabled: true, applicationId: "agents", kind: "regular" as const, attachments: { files: true, images: true } };
 const RUN = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 
 function registerConversation(router: Router) {
-  const directory = join(__dirname, "../../../workbench-ui/resources/builtin-panels/agents-conversation");
+  const directory = builtinPanelDir("agents-conversation");
   const read = (file: string) => readFileSync(join(directory, file), "utf8");
   const date = new Date(0).toISOString();
   const metadata = { domainId: null, ownerId: null, visibility: "platform", editable: false, revision: 1, createdAt: date, updatedAt: date };
@@ -101,7 +98,7 @@ function registerConversation(router: Router) {
       if ("dataName" in body) {
         if (body.dataName === "candidates" || body.dataName === "rows")
           return ready([{ className: AGENT_DEFINITION, primaryKey: agent.id, label: agent.name, fields: {},
-            outputs: { kind: agent.kind, applicationId: agent.applicationId } }]);
+            outputs: { kind: agent.kind, applicationId: agent.applicationId, attachmentFiles: true, attachmentImages: true } }]);
         if (body.dataName === "taskSnapshot")
           return ready({ sessionId: SESSION, tasks: [], queuedRuns: [], preparationFailures: [] });
         if (body.dataName === "history" && created) return ready({

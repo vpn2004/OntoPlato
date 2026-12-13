@@ -5,9 +5,7 @@ import {
 import { applicationPanelUseSchema, productProjectionSchema } from "@ontomato/contracts/product-panels";
 import type { RuntimeJsonValue } from "@ontomato/contracts/agent-runtime-values";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { installContentLayout } from "../../../content/layout";
-import { configureI18n } from "../../../i18n";
-import { en, enLocaleMeta } from "../../../i18n/locales/en";
+import { en } from "../../../i18n/locales/en";
 
 const mocks = vi.hoisted(() => ({
   resolveMember: vi.fn(),
@@ -15,7 +13,13 @@ const mocks = vi.hoisted(() => ({
   locate: vi.fn(),
   read: vi.fn(),
   query: vi.fn(),
+  listStoredProducts: vi.fn(),
   countAgents: vi.fn(),
+}));
+
+vi.mock("../../../infrastructure/product-storage-client", async original => ({
+  ...await original<typeof import("../../../infrastructure/product-storage-client")>(),
+  listStoredProducts: mocks.listStoredProducts,
 }));
 
 vi.mock("../member-path", async importOriginal => ({
@@ -54,10 +58,6 @@ const entry = {
   use: { id: source.useId, names: { en: "Objects" }, pageKey: "objects", panelId: "objects-panel", path: "/objects" },
 };
 
-configureI18n({
-  defaultLocale: "en", appTextLocale: "en", languageSwitchEnabled: false,
-  packs: { en: { ...enLocaleMeta, messages: en } },
-});
 
 function projectionFor(typeId: string, read: string, params: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
   return productProjectionSchema.parse({
@@ -87,7 +87,6 @@ function readyCounts(total: number) {
 }
 
 beforeAll(async () => {
-  installContentLayout({ runtimeRoot: process.cwd(), skillsRoot: process.cwd(), prompts: [], knowledgeRoot: process.cwd(), runtimeResources: [] });
   ({ readPanelData } = await import("../registered-read-plan"));
 });
 
@@ -129,7 +128,7 @@ describe("platform count reads", () => {
     mocks.read.mockImplementation(async () => ({ viewer: owner, results: [{ status: "ready", payload: {
       rows: [{
         id: "app-1", names: { en: "App" }, descriptions: { en: "" }, icon: "app-window",
-        source: "builtin", canMaintain: false, canEditEntries: false, entryCount: 0, allowStandalone: true,
+        source: "builtin", canMaintain: false, canEditEntries: false, canCopy: false, entryCount: 0, allowStandalone: true,
       }],
       total: 1,
     } }] }));
@@ -183,14 +182,19 @@ describe("platform count reads", () => {
     mocks.read.mockImplementation(async () => ({ viewer: owner, results: [
       { status: "ready", visibility: { COMPONENT: { USE: range } } },
     ] }));
-    mocks.query.mockResolvedValueOnce({ rows: [{ total: 3 }] });
+    mocks.listStoredProducts.mockResolvedValueOnce({ items: [], total: 3, nextCursor: null });
 
     try {
       await expect(readType(SDK_COMPONENT)).resolves.toEqual({ status: "ready", value: { rows: [], total: 3 } });
       const item = mocks.read.mock.lastCall![1][0];
       expect(item).not.toHaveProperty("call");
       expect(item.visibleKinds).toEqual([{ kind: "COMPONENT", verbs: ["USE"] }]);
-      expect(mocks.query).toHaveBeenCalledWith(expect.stringContaining("domain_components"), [owner.domainId, range.all, range.objectIds, range.authorId]);
+      expect(mocks.listStoredProducts).toHaveBeenCalledWith(expect.objectContaining({
+        domainId: owner.domainId,
+        kind: "COMPONENT",
+        ids: range.objectIds,
+        includeDefinition: false,
+      }));
     } finally {
       catalogueSpy.mockRestore();
       packageSpy.mockRestore();

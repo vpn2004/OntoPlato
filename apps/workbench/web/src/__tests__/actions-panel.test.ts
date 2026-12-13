@@ -3,7 +3,7 @@ import * as Vue from "vue";
 import { nextTick, ref } from "vue";
 import { createI18n } from "vue-i18n";
 import ElementPlus from "element-plus";
-import publicEn from "@ontomato/workbench-ui/locales/en";
+import publicEn from "@ontomato/platform-core/locales/en";
 import type { SandboxCapabilityStatus } from "@ontomato/contracts/data-adapters";
 import type { RuntimeJsonValue } from "@ontomato/contracts/agent-runtime-values";
 import { appsSdkComponentCatalogEntrySchema } from "@ontomato/contracts/apps-sdk";
@@ -13,22 +13,22 @@ import type { ProductPanelReadResponse } from "@ontomato/contracts/panel-host";
 import { definePanel } from "@ontomato/contracts/panel-manifest";
 import { panelModuleSpecifiers } from "@ontomato/contracts/panel-module";
 import type { PanelFormDescription } from "@ontomato/contracts/panel-projection";
-import { ACTION, CHECK_ACTION_SANDBOX_PERMISSION, DELETE_ACTION, SET_ACTION_STATUS, TRIAL_ACTION, platformObjectTypes } from "@ontomato/contracts/platform-object-types";
+import { ACTION, CHANGE_OBJECT_PERMISSION, CHECK_ACTION_SANDBOX_PERMISSION, DELETE_ACTION, PERMISSION_POLICY, RE_EXPLAIN_ACTION, SET_ACTION_STATUS, TRIAL_ACTION, platformObjectTypes } from "@ontomato/contracts/platform-object-types";
 import { platformTypeTableEntrySchema } from "@ontomato/contracts/platform-type-table";
 import type { ProductProjection } from "@ontomato/contracts/product-panels";
 import { randomId } from "@ontomato/contracts/random-id";
-import { codedPanelTarget } from "@ontomato/platform-shell";
+import { codedPanelTarget } from "@ontomato/panel-runtime";
 import { components } from "../../../../../packages/apps-sdk/src/catalogue";
 import { panelModuleFor, type DirectPanelMount } from "../../../../../packages/apps-sdk/src/direct";
-import type { PanelMemberReadRequest } from "../../../../../packages/apps-sdk/src/panel/direct";
-import { applyPanelRequest } from "../../../../../packages/apps-sdk/src/panel/instance";
-import { runPanelModule, useTemplateCompiler } from "../../../../../packages/platform-web/src/panel-module";
-import catalogSource from "../../../../../packages/ontology-manager/resources/builtin-panels/actions/panel.json";
-import catalogHtml from "../../../../../packages/ontology-manager/resources/builtin-panels/actions/panel.html?raw";
-import catalogModuleSource from "../../../../../packages/ontology-manager/resources/builtin-panels/actions/panel.mjs?raw";
-import detailSource from "../../../../../packages/ontology-manager/resources/builtin-panels/action-detail/panel.json";
-import detailHtml from "../../../../../packages/ontology-manager/resources/builtin-panels/action-detail/panel.html?raw";
-import detailModuleSource from "../../../../../packages/ontology-manager/resources/builtin-panels/action-detail/panel.mjs?raw";
+import type { PanelMemberReadRequest } from "@ontomato/panel-runtime/core/direct";
+import { applyPanelRequest } from "@ontomato/panel-runtime/core/instance";
+import { runPanelModule, useTemplateCompiler } from "@ontomato/panel-runtime";
+import catalogSource from "../../../../../packages/builtin-panels/ontology/actions/panel.json";
+import catalogHtml from "../../../../../packages/builtin-panels/ontology/actions/panel.html?raw";
+import catalogModuleSource from "../../../../../packages/builtin-panels/ontology/actions/panel.mjs?raw";
+import detailSource from "../../../../../packages/builtin-panels/ontology/action-detail/panel.json";
+import detailHtml from "../../../../../packages/builtin-panels/ontology/action-detail/panel.html?raw";
+import detailModuleSource from "../../../../../packages/builtin-panels/ontology/action-detail/panel.mjs?raw";
 import { confirmDiscard, directRun, noOperations } from "./panel-frame";
 
 /*
@@ -80,12 +80,34 @@ const actionTypeEntry = platformTypeTableEntrySchema.parse({
       target: { source: "input", input: "action" },
     },
     {
+      id: RE_EXPLAIN_ACTION,
+      kind: "action",
+      effect: "write",
+      batch: false,
+      inputSchema: { type: "object" },
+      target: { source: "input", input: "action" },
+    },
+    {
       id: DELETE_ACTION,
       kind: "action",
       effect: "write",
       batch: false,
       inputSchema: { type: "object" },
       target: { source: "input", input: "action" },
+    },
+  ],
+});
+
+const permissionPolicyTypeEntry = platformTypeTableEntrySchema.parse({
+  ...platformObjectTypes[PERMISSION_POLICY],
+  operations: [
+    {
+      id: CHANGE_OBJECT_PERMISSION,
+      kind: "action",
+      effect: "write",
+      batch: false,
+      inputSchema: { type: "object" },
+      target: { source: "none" },
     },
   ],
 });
@@ -108,7 +130,7 @@ function buildPanelFixture(rawManifest: unknown) {
       if (!("component" in definition)) throw new Error(`Expected an authored projection for ${name}`);
       const { projection, placement } = expandPanelAuthoringMember(name, definition, {
         state: authoringManifest.state,
-        typeTable: { objectTypes: { [ACTION]: actionTypeEntry } },
+        typeTable: { objectTypes: { [ACTION]: actionTypeEntry, [PERMISSION_POLICY]: permissionPolicyTypeEntry } },
         components: catalogue,
       });
       projections.set(definition.id!, {
@@ -370,6 +392,14 @@ interface MountDetailOptions {
   locale?: "en" | "zh-CN";
   headerResponse?: ProductPanelReadResponse | (() => Promise<ProductPanelReadResponse>);
   removeUnavailable?: { reason: string } | null;
+  trialSummaryOutputs?: Record<string, RuntimeJsonValue>;
+  trialSummaryResponse?: () => ProductPanelReadResponse;
+  onConfirmOperation?: (operationId: string) => {
+    kind: "success";
+    message?: string;
+    data: Record<string, RuntimeJsonValue>;
+    affected: { objects: Array<{ objectType: string; primaryKey: string }>; objectTypes: string[] };
+  } | null;
   formFiles?: Array<{ path: string; content: string }>;
   derivedData?: {
     summary?: unknown;
@@ -449,6 +479,18 @@ async function mountDetailPanel(options: MountDetailOptions = {}) {
     navigate,
     nested: noOperations.nested,
     confirmOperation: async (preparation) => {
+      const custom = options.onConfirmOperation?.(preparation.operationId);
+      if (custom) {
+        currentMount?.refresh(null, custom.affected);
+        return {
+          decision: "confirm",
+          response: {
+            kind: "dispatched",
+            intentId: preparation.intentId,
+            outcome: custom,
+          },
+        };
+      }
       if (preparation.operationId === "form.save") {
         return {
           decision: "confirm",
@@ -529,17 +571,18 @@ async function mountDetailPanel(options: MountDetailOptions = {}) {
             } as never,
           };
         }
-        if (member === "trial" || member === "publish") {
+        if (member === "trial" || member === "publish" || member === "reExplain") {
           const trial = member === "trial";
+          const reExplain = member === "reExplain";
           return {
             status: "ready",
             value: {
-              [trial ? "trial" : "setStatus"]: {
+              [reExplain ? "reExplain" : trial ? "trial" : "setStatus"]: {
                 kind: "action",
-                handlerRef: trial ? TRIAL_ACTION : SET_ACTION_STATUS,
-                label: trial ? "Run sandbox trial" : "Change status",
+                handlerRef: reExplain ? RE_EXPLAIN_ACTION : trial ? TRIAL_ACTION : SET_ACTION_STATUS,
+                label: reExplain ? "Re-explain" : trial ? "Run sandbox trial" : "Change status",
                 effect: "write",
-                batch: !trial,
+                batch: !trial && !reExplain,
                 target: { source: "input", input: "action" },
                 inputSchema: {},
                 resultSchema: {},
@@ -556,6 +599,7 @@ async function mountDetailPanel(options: MountDetailOptions = {}) {
         return { status: "ready", value: catalogRows[0] as never };
       }
       if (member === "trialSummary") {
+        if (options.trialSummaryResponse) return options.trialSummaryResponse();
         return {
           status: "ready",
           value: {
@@ -565,6 +609,7 @@ async function mountDetailPanel(options: MountDetailOptions = {}) {
             outputs: {
               actionStatus: "PENDING_REVIEW", trialStatus: "notRun",
               publishBlockedCode: "ACTION_TRIAL_REQUIRED", publishBlockedReason: "Sandbox trial required.",
+              ...options.trialSummaryOutputs,
             },
           },
         };
@@ -655,8 +700,8 @@ describe("builtin actions catalog panel (actions)", () => {
     expect(confirmOperation).not.toHaveBeenCalled();
   });
 
-  it("renders a single page-header with New action button, navigates to action-detail on row click, and scopes batch status to checked rows", async () => {
-    const { mount, element, navigated, expandPageComposer } = await mountCatalogPanel();
+  it("renders a single page-header without a manual New action button, navigates to action-detail on row click, and scopes batch status to checked rows", async () => {
+    const { mount, element, navigated } = await mountCatalogPanel();
     const { instance } = mount;
 
     await vi.waitFor(() => {
@@ -666,14 +711,11 @@ describe("builtin actions catalog panel (actions)", () => {
       expect(element.textContent).toContain("Cancel order");
     });
 
-    // New action ConversationEntry lives in <page-header #actions>, without any extra refresh button.
+    // Catalog page-header has no manual create or refresh buttons.
     const header = element.querySelector<HTMLElement>("header.sdk-page-header")!;
     expect(header.textContent).toContain("Define operations on business objects and how they are executed");
-    expect(header.querySelectorAll("button")).toHaveLength(1);
-    const newActionBtn = header.querySelector<HTMLButtonElement>('[data-member="newAction"] button');
-    expect(newActionBtn).not.toBeNull();
-    expect(newActionBtn?.textContent?.trim()).toBe("New action");
-    expect(element.querySelector('[data-member="catalog"] [data-member="newAction"]')).toBeNull();
+    expect(header.querySelectorAll("button")).toHaveLength(0);
+    expect(catalogFixture.manifest.members).not.toHaveProperty("newAction");
 
     // Hit count stays visible next to the search box; description stays single-line and origin is plain text.
     expect(element.querySelector(".ac-count")?.textContent?.trim()).toBe("2 items");
@@ -681,11 +723,6 @@ describe("builtin actions catalog panel (actions)", () => {
     const catalogColumns = (catalogProjection?.config as { columns?: Array<Record<string, unknown>> } | undefined)?.columns ?? [];
     expect(catalogColumns.find((col) => col.key === "label")?.wrap).toBeUndefined();
     expect(catalogColumns.find((col) => col.key === "origin")?.kind).toBeUndefined();
-
-    newActionBtn!.click();
-    await vi.waitFor(() => {
-      expect(expandPageComposer).toHaveBeenCalledTimes(1);
-    });
 
     // Batch status selector and button are not mounted while no rows are checked.
     expect(element.querySelector('[data-member="setStatus"]')).toBeNull();
@@ -907,37 +944,32 @@ describe("builtin action-detail panel (action-detail)", () => {
     expect(systemActionMount.element.querySelector('[data-member="remove"] button')).toBeNull();
   });
 
-  it("supports agent-driven create mode, transitions to edit on save, and clears dirty form before navigating back on delete", async () => {
+  it("does not expose manual create mode and clears dirty edit form before navigating back on delete", async () => {
+    expect(detailFixture.manifest.state).not.toHaveProperty("creating");
+
+    // Bare detail entry without selected shows missing state and mounts no create form.
+    const bareMount = await mountDetailPanel({});
+    await vi.waitFor(() => {
+      expect(bareMount.element.querySelector('[data-member="header"]')).toBeNull();
+      expect(bareMount.element.querySelector('[data-member="remove"]')).toBeNull();
+      expect(bareMount.mount.instance.forms.handle("form")).toBeUndefined();
+    });
+    bareMount.mount.dispose();
+    document.body.innerHTML = "";
+
+    // Dirty the edit form before deleting to verify delete unmounts the dirty form and navigates back without prompt.
     const { mount, element, navigated, confirmLeaveUnsaved } = await mountDetailPanel({
-      initial: { creating: true },
+      initial: { selected: { className: ACTION, primaryKey: "approve-order" } },
       confirmLeave: () => false,
     });
     const { instance } = mount;
 
     await vi.waitFor(() => {
-      expect(element.querySelector("header.sdk-page-header")?.textContent).toContain("New action");
-      expect(element.querySelector('[data-member="header"]')).toBeNull();
-      expect(element.querySelector('[data-member="remove"]')).toBeNull();
-      const form = instance.forms.handle("form");
-      expect(form).toBeDefined();
-      expect(form!.fields.value.length).toBeGreaterThan(0);
-    });
-
-    const formHandle = instance.forms.handle("form")!;
-    formHandle.set("/name", "Created action");
-    formHandle.set("/function/files", [{ path: "main.py", content: SAVED_CODE }]);
-    await nextTick();
-
-    // Save the created action -> transitions to edit mode (`creating: false`, `selected` populated) with header/remove mounted.
-    await instance.forms.submit("form");
-    await vi.waitFor(() => {
-      expect(instance.state.values.value.creating).toBe(false);
-      expect(instance.state.values.value.selected).toEqual({ className: ACTION, primaryKey: "created-action" });
       expect(element.querySelector('[data-member="header"]')).not.toBeNull();
       expect(element.querySelector('[data-member="remove"] button')).not.toBeNull();
+      expect(instance.forms.handle("form")).toBeDefined();
     });
 
-    // Dirty the edit form before deleting to verify delete unmounts the dirty form and navigates back without prompt.
     const editForm = instance.forms.handle("form")!;
     editForm.set("/function/files", [{ path: "main.py", content: EDITED_CODE }]);
     await vi.waitFor(() => {
@@ -1261,5 +1293,129 @@ describe("builtin action-detail panel (action-detail)", () => {
       expect(zhMount.element.querySelector('[data-member="derivedConditions"]')?.textContent)
         .toContain("没有推导出提交条件。");
     });
+  });
+
+  it("renders the re-explain button and surfaces explanation running and failure notices", async () => {
+    const failedMount = await mountDetailPanel({
+      initial: { selected: { className: ACTION, primaryKey: "approve-order" } },
+      trialSummaryOutputs: {
+        explanationStatus: "failed",
+        explanationError: "Gateway timeout after retries",
+        publishBlockedCode: "ACTION_TRIAL_REQUIRED",
+        publishBlockedReason: "Sandbox trial required.",
+      },
+    });
+    await vi.waitFor(() => {
+      expect(failedMount.element.querySelector('[data-member="reExplain"] button')?.textContent)
+        .toContain("Re-explain");
+      expect(failedMount.element.querySelector('.ac-trial-bar [role="alert"]')?.textContent)
+        .toContain("Gateway timeout after retries");
+    });
+
+    const runningMount = await mountDetailPanel({
+      initial: { selected: { className: ACTION, primaryKey: "approve-order" } },
+      trialSummaryOutputs: {
+        explanationStatus: "running",
+        explanationError: null,
+        publishBlockedCode: "ACTION_TRIAL_REQUIRED",
+        publishBlockedReason: "Sandbox trial required.",
+      },
+    });
+    await vi.waitFor(() => {
+      expect(runningMount.element.querySelector('.ac-trial-bar [role="status"]')?.textContent)
+        .toContain("Generating code explanation in the background");
+      // A saved draft can be trialed while its explanation runs: the trial prepares the explanation itself.
+      const trialButton = runningMount.element.querySelector('[data-member="trial"] button') as HTMLButtonElement | null;
+      expect(trialButton?.disabled).toBe(false);
+    });
+
+    const driftMount = await mountDetailPanel({
+      initial: { selected: { className: ACTION, primaryKey: "approve-order" } },
+      trialSummaryOutputs: {
+        actionStatus: "PUBLISHED",
+        explanationStatus: "ready",
+        writeScopeDrift: true,
+        writeScopeDriftDetail: "Latest explanation lists (Order, Task), which differs from the frozen publish scope (Order).",
+      },
+    });
+    await vi.waitFor(() => {
+      expect(driftMount.element.querySelector('.ac-explain-banner.is-warning[role="alert"]')?.textContent)
+        .toContain("frozen publish scope (Order)");
+    });
+  });
+
+  it("refreshes trial and publish status via owner affected receipts without manual refreshObjects", async () => {
+    let actionStatus = "PENDING_REVIEW";
+    let trialStatus = "notRun";
+    let publishBlockedCode: string | null = "ACTION_TRIAL_REQUIRED";
+    let publishBlockedReason: string | null = "Sandbox trial required.";
+
+    const mounted = await mountDetailPanel({
+      initial: { selected: { className: ACTION, primaryKey: "approve-order" } },
+      trialSummaryResponse: () => ({
+        status: "ready",
+        value: {
+          primaryKey: "approve-order",
+          label: "Approve order",
+          fields: { trialStatus: trialStatus === "passed" ? "Passed" : "Not yet run" },
+          outputs: {
+            actionStatus,
+            trialStatus,
+            publishBlockedCode,
+            publishBlockedReason,
+          },
+        },
+      }),
+      onConfirmOperation(operationId) {
+        if (operationId === "trial.trial") {
+          trialStatus = "passed";
+          publishBlockedCode = null;
+          publishBlockedReason = null;
+          return {
+            kind: "success",
+            data: { passed: true } as Record<string, RuntimeJsonValue>,
+            affected: {
+              objects: [{ objectType: ACTION, primaryKey: "approve-order" }],
+              objectTypes: [ACTION],
+            },
+          };
+        }
+        if (operationId === "publish.setStatus") {
+          actionStatus = "PUBLISHED";
+          return {
+            kind: "success",
+            data: { id: "approve-order", status: "PUBLISHED" } as Record<string, RuntimeJsonValue>,
+            affected: {
+              objects: [{ objectType: ACTION, primaryKey: "approve-order" }],
+              objectTypes: [ACTION],
+            },
+          };
+        }
+        return null;
+      },
+    });
+
+    const refreshSpy = vi.spyOn(mounted.mount.instance, "refreshObjects");
+
+    const trialButton = await vi.waitFor(() => {
+      const btn = mounted.element.querySelector<HTMLButtonElement>('[data-member="trial"] button');
+      const pub = mounted.element.querySelector<HTMLButtonElement>('[data-member="publish"] button');
+      if (!btn || btn.disabled || !pub || !pub.disabled) throw new Error("Initial trial/publish buttons not ready");
+      return btn;
+    });
+    trialButton.click();
+
+    const publishButton = await vi.waitFor(() => {
+      const pub = mounted.element.querySelector<HTMLButtonElement>('[data-member="publish"] button');
+      if (!pub || pub.disabled) throw new Error("Publish button not enabled after affected refresh");
+      expect(mounted.element.textContent).toContain("Passed");
+      return pub;
+    });
+    publishButton.click();
+
+    await vi.waitFor(() => {
+      expect(mounted.element.querySelector('[data-member="publish"]')).toBeNull();
+    });
+    expect(refreshSpy).not.toHaveBeenCalled();
   });
 });

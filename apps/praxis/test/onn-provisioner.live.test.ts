@@ -43,10 +43,7 @@ describe.skipIf(!runLive)("Praxis DomainProvisioner live E2E against ONN-Core v1
 
       const domainId = `dom_${randomUUID().slice(0, 8)}`;
       const provisioner = new DomainProvisioner(pool, fakeStore);
-      const result = await provisioner.provision(domainId, {
-        loginCode: "svc-praxis",
-        password: "test-password",
-      });
+      const result = await provisioner.provision(domainId, {});
 
       const readOnlyToken = result.domain.config.readerPassword;
       expect(readOnlyToken).toBeTruthy();

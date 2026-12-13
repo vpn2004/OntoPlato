@@ -7,9 +7,9 @@ import { ElOption } from "element-plus/es/components/select/index";
 import { ElSelect } from "element-plus/es/components/select/index";
 import type { ParsedLogRecord } from "@ontomato/contracts/observe";
 import type { ServiceLogSourceRole } from "@ontomato/contracts/panel-projection";
-import { appIcon } from "@ontomato/platform-shell";
-import { observeMemberData, useMemberParam } from "../panel/member";
-import { usePanelContext } from "../panel/context";
+import { appIcon } from "@ontomato/foundation-ui/icons";
+import { observeMemberData, useMemberParam } from "@ontomato/panel-runtime/core/member";
+import { usePanelContext } from "@ontomato/panel-runtime/core/context";
 import { logLevelClass, useAppendLogBuffer, type BufferedLogLine } from "./use-append-log-buffer";
 
 type LogEntry = BufferedLogLine<ParsedLogRecord>;
@@ -151,7 +151,7 @@ function formatLogLine(entry: LogEntry): string {
     </div>
 
     <div v-if="endMessage" class="end-state" role="status">{{ endMessage }}</div>
-    <div ref="container" class="log-content" :class="{ 'shell-dock-room': logs.length > 0 }">
+    <div ref="container" class="log-content">
       <div v-for="entry in logs" :key="entry.key" class="log-line" :class="logLevelClass(entry.level)">
         {{ formatLogLine(entry) }}
       </div>

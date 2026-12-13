@@ -26,6 +26,9 @@ The request body is JSON. HTTP non-2xx or response `success:false` indicates fai
 | Data field metadata | POST `/admin/getMetas` | `{}`; read classes and fields in `data.classDef` |
 | Policy list | POST `/post/getPostInfoPage` | Same pagination format; `postType=1` management ops, `postType=2` business data, `postType=3` entrypoints & objects |
 | Single policy profile | POST `/post/getPostById` | `{"id":"POLICY_ID"}` |
+| Interface function group catalog | GET `/platform/governance/policy-configuration/management-catalog` | Returns owner-declared function groups (`groupId`, localized name, supported `levels`, operation count, and operation details) |
+| Policy interface function groups | POST `/platform/governance/policy-configuration/management` | `{"policyId":"POLICY_ID"}`; returns granted `{groupId, access}` entries on a `postType=1` policy |
+| Replace policy interface groups | POST `/platform/governance/policy-configuration/management/replace` | `{"policyId":"POLICY_ID","groups":[{"groupId":"members","access":"READ"}]}`; replaces the full set |
 | Policy row/column rules | POST `/platform/governance/policy-configuration/data` | `{"policyId":"POLICY_ID"}`; `data` is an array of rules |
 | Policy object grants | POST `/platform/governance/policy-configuration/objects` | `{"policyId":"POLICY_ID"}`; returns all entrypoint and object grants on a `postType=3` policy |
 | Role list | POST `/role/getRoleInfoPage` | Same pagination format |
@@ -76,19 +79,29 @@ A batch succeeds or fails as a whole; errors identify corresponding accounts or 
 | Global enable/disable | POST `/user/setGlobalUserEnabled` | `{"userId":"u1","enabled":false}`; `enabled` must be an explicit JSON boolean; missing/null/string/number will fail; domain-free `superAdmin` only; built-in accounts cannot be disabled |
 | Global deletion | POST `/user/deleteGlobalByIds` | `["u1"]`; domain-free `superAdmin` only; follows original global deletion protections; not a current domain removal |
 
-Disabling retains organization affiliations, sessions, and Key hashes, but subsequent token/Key identity admission fails. After re-enabling, valid and unrevoked original credentials can be restored. Use `searchGlobalAccounts` to verify `enabled` by stable ID; actual domain affiliations of disabled accounts are still returned. This can only verify account status and domain membership. To verify whether specific organization and position relationships are retained, compare `/organization/snapshot` before and after operations under valid credentials for the corresponding domain; domain-free queries do not return organizations/positions. Permanent Key revocation uses the revocation endpoint in the next section; do not implicitly modify `enabled` via profile imports.
+Disabling retains organization affiliations, sessions, and Key hashes, but subsequent token/Key identity admission fails. After re-enabling, valid and unrevoked original credentials can be restored. Use `searchGlobalAccounts` to verify `enabled` by stable ID; actual domain affiliations of disabled accounts are still returned. This can only verify account status and domain membership. To verify whether specific organization and position relationships are retained, compare `/organization/snapshot` before and after operations under valid credentials for the corresponding domain; domain-free queries do not return organizations/positions. Key revocation uses the revocation endpoint in the next section; do not implicitly modify `enabled` via profile imports.
 
 The legacy `/user/saveOrUpdate` remains available for full member form saving/manual creation, writing complete profiles and direct roles; creation requires an encrypted password. Scattered profile modifications should use the new batch entry point without overwriting unrelated states with a full form that omits fields.
 
-### Batch API Keys
+### API Keys
 
-`POST /user/issueApiKeyBatch`:
+Each member can hold several Keys per domain; a Key acts with that member's identity and permissions in the domain (request header `X-API-Key`). Members manage their own Keys:
+
+| Operation | Method and path | Body and notes |
+| --- | --- | --- |
+| List own Keys in this domain | GET `/user/apiKeys` | Returns `id`, `name`, `createdAt`, `lastUsedAt`; never plaintext |
+| Create | POST `/user/apiKeys/create` | `{"name":"scripts"}`; the response carries the plaintext `apiKey` this once only |
+| Delete | POST `/user/apiKeys/delete` | `{"id":"k1"}`; stops working immediately |
+
+Creating and deleting accept only an interactive login; API Key sessions and agent executions are refused. Getting a Key for someone else goes through administrator batch issuance, which likewise accepts only the administrator's interactive login (`tk`).
+
+Administrator batch issuance `POST /user/issueApiKeyBatch`:
 
 ```json
 {"userIds":["u1","u2"],"regenerate":false}
 ```
 
-`userIds` is a non-empty, non-duplicate list of valid member IDs in the current domain. When `regenerate` is omitted or `false`, Keys are issued only to those without Keys, skipping those who already have one; `true` explicitly re-issues Keys for listed members, invalidating old Keys immediately. Invalid targets cause the entire batch not to be written. Concurrent default issuance will not overwrite each other.
+`userIds` is a non-empty, non-duplicate list of valid member IDs in the current domain; the server names each issued Key "Issued by administrator" in the request language. When `regenerate` is omitted or `false`, one Key is issued only to members without any Key, skipping the others; `true` first revokes all existing Keys of each listed member, then issues one new Key each. Invalid targets cause the entire batch not to be written. Concurrent default issuance will not overwrite each other.
 
 ```json
 {"success":true,"data":[
@@ -99,7 +112,7 @@ The legacy `/user/saveOrUpdate` remains available for full member form saving/ma
 
 Only results with `issued=true` contain plaintext. Write results directly to a local delivery file: use the user-specified path if provided; otherwise, create a file readable only by the current user in a non-public task output directory and report its location; do not block issuance due to a missing filename; do not expand in the console; the server does not store recoverable plaintext. When a response is lost, calling again with default parameters may show skipped, and plaintext cannot be recovered from hashes—explicit re-issuance is required to obtain new plaintext.
 
-Individual endpoints `/user/generateApiKey`, `/user/regenerateApiKey`, and `/user/revokeApiKey` all accept `{"userId":"u1"}`. Both legacy generation endpoints replace the original Key—do not loop calls to `generateApiKey` to pretend to "only issue missing Keys"; only the newly added batch default mode guarantees skipping. `revoke` clears the Key for the current domain without affecting other domains.
+`POST /user/revokeApiKey` accepts `{"userId":"u1"}` and revokes all of that member's Keys in the current domain without affecting other domains.
 
 ## Organizational Structure and Members
 
@@ -232,6 +245,29 @@ The response `data` indicates the count of updated users, returning `2` in the s
 
 Do not use `/user/saveOrUpdate` for batch attribute maintenance in skills: it saves full profiles and direct roles simultaneously, where omitted fields may clear unrelated data. Member editing on UI pages continues to use that full save interface, but attribute tasks in skills must use the dedicated import endpoint exclusively.
 
+## Deriving User Attributes from an Ontology Class
+
+When the values already live in an ontology class (for example, an employee class holding both the employee number and the enterprise WeChat account), do not import a copy as attributes. Define a derived attribute instead: when permissions are checked, the platform reads the values from that class for the current account. Requests act only on the domain bound to the calling identity.
+
+- `GET /user/getPermissionAttributeSources`: lists the domain's definitions (same view permission as the parameter catalog).
+- `POST /user/savePermissionAttributeSource`: creates a definition or replaces the one with the same name. Requires the "Define derived member permission attributes" management operation, and the caller must be a domain administrator or hold full data access: a definition reads the source class with full data access, so a narrower reader must not use it to read fields they cannot see.
+- `POST /user/deletePermissionAttributeSource` with body `{"attrName":"工号"}`: deletes a definition; same permission.
+- The "User attributes" page of permission management maintains the same definitions with the same checks; a refusal's reasons come in the language of the request, and the page shows each under its field.
+
+```json
+{"attrName":"工号","className":"员工","matchField":"企业微信账号","accountField":"loginCode","valueField":"工号","match":"ignoreCase"}
+```
+
+Meaning: a member's `工号` is the `工号` of every `员工` record whose `企业微信账号` equals the member's login name ignoring case; several records all count, as an array.
+
+- `accountField` must identify one account: `loginCode` or `id` (names or emails can be shared and would hand one person's values to another); `matchField` and `valueField` must be existing varchar/text fields of the class, checked on save.
+- An attribute name has one source only: a definition is refused while members of the domain still store values under that name (clear them first by importing `[]`); once defined, imports, page edits, and identity-plugin directory synchronization that write the same name are refused.
+- Conditions still reference `{{principal.工号}}`. Values are read when permissions are checked, so a changed source record applies on the next request without any synchronization.
+- The source class is read regardless of the current user's own data permissions; the values only bind conditions and are never returned to the user.
+- `match` is the match mode: `exact` (case-sensitive, the default when omitted) or `ignoreCase` (both sides lowercased before comparing; stored values are not changed, and records differing only in case all count). The enterprise WeChat plugin lowercases login names by default while the source class usually keeps the original spelling; use `ignoreCase` then. `ignoreCase` reads every record of the source class before comparing (once per derived attribute in one permission computation), and fails when the class holds more records than one read returns; the error names the attribute and class. Then use `exact`, or store the source field in lowercase and use `exact`.
+- When the source class cannot be read (data source failure, deleted class or field, more matching records than one read returns), queries that reference the attribute fail with an error instead of treating it as missing.
+- The member page's "Roles and Organization" tab shows each derived attribute's source read-only, and its values only to readers with column permission on the source field. They cannot be edited there.
+
 ## User Parameter Catalog
 
 ```json
@@ -243,11 +279,15 @@ Do not use `/user/saveOrUpdate` for batch attribute maintenance in skills: it sa
   ],
   "custom": [
     {"name":"负责区域","reference":"{{principal.负责区域}}","type":"array"}
+  ],
+  "derived": [
+    {"name":"工号","reference":"{{principal.工号}}","type":"array",
+     "source":{"attrName":"工号","className":"员工","matchField":"企业微信账号","accountField":"loginCode","valueField":"工号","match":"ignoreCase"}}
   ]
 }
 ```
 
-`account` is fixed to seven account fields: `id/loginCode/userName/mobileNumber/email/imsAdress/notes` (example only lists the first three), with `type:"string"`, retrieving global profile data of the subject account, trimmed of leading/trailing whitespace, with whitespace treated as missing. `custom` contains custom attributes already saved by existing members in the current domain, with `type:"array"`, retrieving the subject's attribute value array in the domain where the rule resides, with empty arrays treated as missing; attribute names never saved by anyone will not appear in the catalog, but can still be written into conditions, where they will be evaluated as missing values. `reference` already escapes `{`, `}`, and `\`; write them into conditions as-is without manual assembly.
+`account` is fixed to seven account fields: `id/loginCode/userName/mobileNumber/email/imsAdress/notes` (example only lists the first three), with `type:"string"`, retrieving global profile data of the subject account, trimmed of leading/trailing whitespace, with whitespace treated as missing. `custom` contains custom attributes already saved by existing members in the current domain, with `type:"array"`, retrieving the subject's attribute value array in the domain where the rule resides, with empty arrays treated as missing; attribute names never saved by anyone will not appear in the catalog, but can still be written into conditions, where they will be evaluated as missing values. `derived` lists the domain's derived attributes; they are referenced like `custom`, and `source` says which class field they are read from. `reference` already escapes `{`, `}`, and `\`; write them into conditions as-is without manual assembly.
 
 The two sources are independent; a custom `email` will not be overwritten by the account's `email`. `id` and `name` under `principal` (case-insensitive) are reserved and unavailable; reference `{{account.id}}` and `{{account.userName}}` instead.
 
@@ -331,7 +371,7 @@ Organization shared grants and position grants uniformly use `grant/save` descri
 | Delete policy | POST `/post/deleteById` | `{"id":"POLICY_ID"}`; does not equal deleting organizations or positions |
 | Delete one row/column config | POST `/platform/governance/policy-configuration/data/delete` | `{"id":"CONFIG_RECORD_ID"}`; read to locate first; cannot use resource name instead of record ID |
 
-Permission policies fall into three types (`PolicyTypes`): management operation policies (`postType=1`, granting view/change per registered management operation), business data policies (`postType=2`, configuring row/field rules per domain class with `fullData=1` for full business data access), and entrypoint & object policies (`postType=3`, granting specific entrypoints and their associated panels, projections, components, agents, Actions, and metrics). After reading the original complete set, add or remove only explicit items for this run; do not grant callers all interfaces or administrator roles just to configure organizational scopes. Multiple policy/rule requests do not constitute a single overall transaction; read back actual state after failures.
+Permission policies fall into three types (`PolicyTypes`): interface permission policies (`postType=1`, granting explicit highest level `READ` or `CHANGE` per owner-declared function group, where `CHANGE` satisfies `READ` in mixed groups), business data policies (`postType=2`, configuring row/field rules per domain class with `fullData=1` for full business data access), and entrypoint & object policies (`postType=3`, granting specific entrypoints and their associated panels, projections, components, agents, Actions, and metrics). After reading the original complete set, add or remove only explicit items for this run; do not grant callers all interfaces or administrator roles just to configure organizational scopes. Multiple policy/rule requests do not constitute a single overall transaction; read back actual state after failures.
 
 ## Result Verification
 
@@ -351,69 +391,40 @@ When valid credentials and query authorization of target ordinary members are av
 
 ## Managing Entrypoint and Object Policies (`postType=3`)
 
-Entrypoint and object policies (`postType=3`) control which UI entrypoints a role can enter, as well as `CREATE`, `VIEW`, `USE`, `EDIT`, and `EXECUTE` grants on objects such as `ACTION`, `WORKFLOW`, `AGENT`, `METRIC`, `APPLICATION`, `PANEL`, `PROJECTION`, `COMPONENT`, `READ_FUNCTION`, `WRITE_FUNCTION`, and `TRIGGER`. In the UI, manage them under `/governance/policies` (Permissions → Policies); via HTTP APIs, follow these steps:
+Entrypoint and object policies (`postType=3`) control which UI entrypoints a role can enter, as well as `CREATE`, `VIEW`, `USE`, `EDIT`, and `EXECUTE` grants on objects such as `ACTION`, `WORKFLOW`, `AGENT`, `METRIC`, `APPLICATION`, `PANEL`, `PROJECTION`, `COMPONENT`, `READ_FUNCTION`, `WRITE_FUNCTION`, and `TRIGGER`.
 
-1. **Create or reuse a `postType=3` policy and attach it to a role**:
-   - Create a policy with `POST /post/saveOrUpdate`: `{"id":null,"postName":"Object Capability Policy","postType":3,"fullData":0,"postDesc":"Purpose","parentId":"0","sort":0}`, reading response `data` as `policyId`.
-   - Read existing bindings with `POST /role/getRolePosts` (`{"id":"<roleId>"}`), merge the existing `postId` values with the new `policyId`, and save via `POST /role/addRolePostRlt` (replace semantics).
-2. **Inspect current grants and entry roots**:
-   - List all object and entry grants on the policy: `POST /platform/governance/policy-configuration/objects` with `{"policyId":"<policyId>"}`.
-   - Inspect grantable entrypoints and linked objects: `POST /authorization/policies/entry-roots` with `{"policyId":"<policyId>","entryIds":[]}`.
-3. **Grant entrypoints and object capabilities (`POST /authorization/policies/entries:grant`)**:
-   - Both `entryIds` and `acceptedObjects` are required arrays; pass `entryIds: []` when granting object capabilities without adding entrypoints.
-   - **Granting `CREATE` rights**: `id` **must be the empty string `""`**, and `scope` must be omitted (or `null`). Example—granting `CREATE` for Actions, Workflows, and Agents:
+**Important boundary:**
 
-```json
-{
-  "policyId": "<policyId>",
-  "entryIds": [],
-  "acceptedObjects": [
-    {"kind": "ACTION", "id": "", "verb": "CREATE"},
-    {"kind": "WORKFLOW", "id": "", "verb": "CREATE"},
-    {"kind": "AGENT", "id": "", "verb": "CREATE"}
-  ]
-}
-```
-
-   - **Granting `EXECUTE` on a published Action**: the target Action must already be `PUBLISHED`, and a valid `scope` is required (`{"kind":"all"}` for unrestricted execution, or `{"kind":"self_organization"|"self_subtree"|"self_descendants"|"initiated_by_self"|"assigned_to_self","className":"<targetClass>","field":"<attrName>"}`). An Action appears in App Builder's `panel type` / type-table and becomes executable by roles or `ObjectForm` only after this grant is in place:
-
-```json
-{
-  "policyId": "<policyId>",
-  "entryIds": [],
-  "acceptedObjects": [
-    {
-      "kind": "ACTION",
-      "id": "<publishedActionId>",
-      "verb": "EXECUTE",
-      "scope": {"kind": "all"}
-    }
-  ]
-}
-```
-
-4. **Revoke and inspect**:
-   - Revoke grants with `POST /authorization/policies/entries:revoke` using the exact same payload structure as `entries:grant`.
-   - Verify a user's effective object decisions with `POST /authorization/policies/access:inspect` (`{"userId":"<userId>","items":[{"kind":"ACTION","id":"","verb":"CREATE"},{"kind":"ACTION","id":"<actionId>","verb":"EXECUTE"}]}`), checking `allowed` and grant attribution.
+- Changing entrypoint and object grants is a human-confirmed write operation and **does not expose a direct data-engine write endpoint for external CLIs or domain-admin tokens** (data-engine routes `/authorization/policies/{entry-roots,entries:grant,access:inspect}` are internal workbench-service RPCs and return `403 Workbench service authorization is required` if called directly with a user token).
+- Official paths to manage `postType=3` grants:
+  1. **Governance UI page or in-platform page operations**: open `/permissions/policies` (Permissions → Permission policies; policy detail route `/permissions/policies/detail?selected=<policyId>`), select the target `postType=3` policy, check entries directly in the application tree on the **Entries** tab (checking brings in runtime-called objects, unchecking revokes exclusive objects with Undo, and Save commits once; live gaps beside checked entries can be filled via **Fill** / `permissionPolicies.fillEntryGaps`), and filter by kind / search by name on the single **Objects** tab to edit object tiers and creatable object kinds (inside platform conversations, pair with `ontoplato-page-operator` to fill forms and request explicit user confirmation).
+  2. **Unified Permissions tab on every object detail page**: panels, projections, base components, applications, agents, metric views, read/write functions, actions, workflows, and task triggers all expose the unified **Permissions** tab (`ObjectPermissions`, read `objectPermissions`, operation `permissionPolicies.changeObjectPermission`) to view author / platform built-in explanations, toggle domain-wide access, add to policies, change tiers, or remove from policies. The application detail **Permissions** tab also shows entry admission and links directly to the policy **Entries** tab. Legacy `/api/product-{applications|panels|projections}/{id}/{grants,domain-grant}` and pending-grant endpoints have been removed.
+- **Supporting operations available directly via data-engine APIs**:
+  1. **Create or reuse a `postType=3` policy and attach it to a role**:
+     - Create a policy with `POST /post/saveOrUpdate`: `{"id":null,"postName":"Object Capability Policy","postType":3,"fullData":0,"postDesc":"Purpose","parentId":"0","sort":0}`, reading response `data` as `policyId`.
+     - Read existing bindings with `POST /role/getRolePosts` (`{"id":"<roleId>"}`), merge existing `postId` values with the new `policyId`, and save via `POST /role/addRolePostRlt` (replace semantics).
+  2. **Read back existing object grants on a policy**: call `POST /platform/governance/policy-configuration/objects` with `{"policyId":"<policyId>"}` to inspect the object grants currently attached to that policy.
+- **Rules when configuring grants on `/permissions/policies`**:
+  - `CREATE` grants for object kinds (`ACTION`, `WORKFLOW`, `AGENT`, etc.) apply at the kind level without an instance ID or data scope;
+  - `EXECUTE` grants on an `ACTION` require the Action to be `PUBLISHED` and specify an execution scope (`all`, or scoped to `self_organization` / `self_subtree` / `self_descendants` / `initiated_by_self` / `assigned_to_self`). An Action appears in App Builder's `panel type` / type-table and becomes executable by roles or `ObjectForm` only after this grant is in place.
 
 ## Directory Plugin Synchronization
 
-Applies to OntoPlato environments that have deployed and registered out-of-process identity/directory sync plugins (`backend_data/identity-plugins.yaml`). Data source connections, mapping rules and external protocols are all encapsulated in the standalone plugin container; the Agent submits no external credentials and maintains no field mappings.
+Applies to OntoPlato environments that have installed and registered JAR identity/directory sync plugins (`backend_data/identity-plugins/<id>/` and `backend_data/identity-plugins.yaml`). Data source connections, mapping rules, and external protocols are all encapsulated in the plugin JAR and deployment configuration; the Agent submits no external credentials and maintains no field mappings.
 
-All interfaces are restricted to domain-free `superAdmin`, and no response echoes any `sharedSecret` or external secret:
+All interfaces are restricted to domain-free `superAdmin`, and no response echoes any plugin settings or external secrets:
 
-- `GET /platform/identity-plugins`: list registered plugins, runtime health (`READY`/`UNAVAILABLE`/`INCOMPATIBLE`/`DISABLED`), authorized capabilities, policy summary and the most recent sync record.
-- `POST /platform/identity-plugins/{pluginId}/refresh`: refresh the plugin manifest (`/v1/manifest`).
+- `GET /platform/identity-plugins`: list installed or registered plugins, startup load status (`READY`/`DISABLED`/`UNCONFIGURED`/`INCOMPATIBLE`/`FAILED`/`MISSING`), authorized capabilities, effective capabilities, policy summary, and the most recent sync record.
 - `POST /platform/identity-plugins/{pluginId}/directory/preview`: read-only preview of the sync plan (pull a read-only snapshot and compute each domain's change plan under the unified rules, with **zero local writes**).
 - `POST /platform/identity-plugins/{pluginId}/directory/sync`: run directory sync (a concurrent run for the same plugin returns HTTP `409 SYNC_ALREADY_RUNNING`).
 - `GET /platform/identity-plugins/{pluginId}/directory/runs?limit=20`: query the plugin's recent preview and sync run ledger.
 
-The target domains (`directoryPolicy.targetDomainIds`), schedule (`cron`), absence-based domain revocation (`allowDomainMembershipRevoke`) and global account deletion (`allowGlobalAccountDelete`) are all fixed by deployment-side configuration and do not accept request body overrides. Call them only when the user explicitly requests a directory sync, and run `preview` first to check the change counts, the non-blocking `orgsWithoutRoleGrants` notices, warnings and the `skipped` list.
+The target domains (`directoryPolicy.targetDomainIds`), schedule (`cron`), absence-based domain revocation (`allowDomainMembershipRevoke`), and global account deletion (`allowGlobalAccountDelete`) are all fixed by deployment-side configuration and do not accept request body overrides. Call them only when the user explicitly requests a directory sync, and run `preview` first to check the change counts, the non-blocking `orgsWithoutRoleGrants` notices, warnings, and the `skipped` list.
 
 Response example (synthetic data):
 
 ```json
-{"success":true,"code":200,"message":null,"data":{"runId":"run-...","pluginId":"uino-directory","mode":"PREVIEW","status":"SUCCESS","snapshotId":"snap-...","startedAt":"2026-12-01T10:00:00Z","finishedAt":"2026-12-01T10:00:01Z","domains":[{"domainId":"A","status":"SUCCESS","organizationsCreated":2,"accountsCreated":1,"accountsJoined":1,"membershipsChanged":3,"attributesChanged":0,"domainMembershipsRevoked":0,"orgsWithoutRoleGrants":[["New Department"]],"warnings":[],"skipped":[],"error":null}],"globalAccountsDeleted":0,"warnings":[],"skipped":[],"errorCode":null,"errorMessage":null}}
+{"success":true,"code":200,"message":null,"data":{"runId":"run-...","pluginId":"corp-directory","mode":"PREVIEW","status":"SUCCESS","snapshotId":"snap-...","startedAt":"2026-12-01T10:00:00Z","finishedAt":"2026-12-01T10:00:01Z","domains":[{"domainId":"A","status":"SUCCESS","organizationsCreated":2,"accountsCreated":1,"accountsJoined":1,"membershipsChanged":3,"attributesChanged":0,"domainMembershipsRevoked":0,"orgsWithoutRoleGrants":[["New Department"]],"warnings":[],"skipped":[],"error":null}],"globalAccountsDeleted":0,"warnings":[],"skipped":[],"errorCode":null,"errorMessage":null}}
 ```
 
 Rule highlights:

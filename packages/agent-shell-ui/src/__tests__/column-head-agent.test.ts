@@ -31,9 +31,9 @@ const assistant = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const analyst = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const governance = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const every = [
-  { id: assistant, name: "Assistant", description: "", icon: null, enabled: true, applicationId: "agents" },
-  { id: analyst, name: "Analyst", description: "", icon: null, enabled: true, applicationId: "agents" },
-  { id: governance, name: "Knowledge governance", description: "", icon: null, enabled: true, applicationId: "agents" },
+  { id: assistant, name: "Assistant", description: "", icon: null, enabled: true, applicationId: "agents", attachments: { files: true, images: true } },
+  { id: analyst, name: "Analyst", description: "", icon: null, enabled: true, applicationId: "agents", attachments: { files: true, images: true } },
+  { id: governance, name: "Knowledge governance", description: "", icon: null, enabled: true, applicationId: "agents", attachments: { files: true, images: true } },
 ];
 const pageContext = (applicationId: string, entryKey: string, pageKey: string, memberPath: PageSkillContext["memberPath"] = []): PageSkillContext => ({
   applicationId, entryKey, pageKey, useId: entryKey, panelId: `panel-${entryKey}`,
@@ -158,12 +158,12 @@ it("opening the page later ends the same way, and closing it lists every agent a
 });
 
 it("heads an application that runs on one agent with its own name", async () => {
-  const { root } = render({ page: null, agentPicker: false, title: "Operations diagnosis" });
+  const { root } = render({ page: null, agentPicker: false, title: "Quality diagnosis" });
   await settle();
 
   const shown = await head(root);
   expect(shown.chooser).toBe(false);
-  expect(shown.title).toBe("Operations diagnosis");
+  expect(shown.title).toBe("Quality diagnosis");
 });
 
 

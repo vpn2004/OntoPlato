@@ -1,35 +1,57 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const sourceFiles = ["registration.json", "panel.json", "panel.html", "panel.mjs"];
+const BUILTIN_PANELS_PACKAGE = "@ontomato/builtin-panels";
 
-export function javaBuiltinApplications(root) {
-  const packages = join(root, "packages");
-  if (!existsSync(packages)) return [];
-  return readdirSync(packages, { withFileTypes: true }).filter(entry => entry.isDirectory()).flatMap(entry => {
-    const resources = join(packages, entry.name, "src/main/resources/applications");
-    if (!existsSync(resources)) return [];
-    return readdirSync(resources).filter(file => file.endsWith(".json")).map(file =>
-      JSON.parse(readFileSync(join(resources, file), "utf8")));
+function collectBuiltinPanelDirs(source) {
+  const dirs = [];
+  if (!existsSync(source)) return dirs;
+  for (const domain of readdirSync(source, { withFileTypes: true })) {
+    if (!domain.isDirectory() || domain.name === "node_modules" || domain.name.startsWith(".")) continue;
+    const domainDir = join(source, domain.name);
+    for (const entry of readdirSync(domainDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      dirs.push({ folder: join(domainDir, entry.name), relative: `${domain.name}/${entry.name}` });
+    }
+  }
+  return dirs;
+}
+
+export function javaBuiltinApplications(sources) {
+  const roots = (Array.isArray(sources) ? sources : [{ root: sources }])
+    .map((source) => typeof source === "string" ? source : source.root)
+    .filter((root) => typeof root === "string");
+  return roots.flatMap((root) => {
+    const packages = join(root, "packages");
+    if (!existsSync(packages)) return [];
+    return readdirSync(packages, { withFileTypes: true }).filter(entry => entry.isDirectory()).flatMap(entry => {
+      const resources = join(packages, entry.name, "src/main/resources/applications");
+      if (!existsSync(resources)) return [];
+      return readdirSync(resources).filter(file => file.endsWith(".json")).map(file =>
+        JSON.parse(readFileSync(join(resources, file), "utf8")));
+    });
   });
 }
 
 export async function stageBuiltinPanels({ directory, members, applications, checks, checkSource }) {
+  rmSync(directory, { recursive: true, force: true });
   const builtinEntryIds = new Set(applications.flatMap(({ declaration }) =>
     (declaration?.panelUses ?? []).map(use => use.id)));
   const panels = new Map();
+  const panelsMember = members.find(member => member.name === BUILTIN_PANELS_PACKAGE);
+  if (!panelsMember) throw new Error(`Workspace is missing ${BUILTIN_PANELS_PACKAGE}`);
   for (const member of members) {
-    const source = join(member.absolute, "resources/builtin-panels");
-    if (!existsSync(source)) continue;
-    for (const entry of readdirSync(source, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const folder = join(source, entry.name);
-      const { panelId } = await checkSource(folder, checks, { builtinEntryIds });
-      if (panels.has(panelId)) throw new Error(`Duplicate platform panel ${panelId}: ${panels.get(panelId).folder} and ${folder}`);
-      const files = [...sourceFiles, ...["recipes.md", "projections.json"].filter(file => existsSync(join(folder, file)))];
-      panels.set(panelId, { folder, relative: `${member.name}/${entry.name}`, files });
+    if (member.name !== BUILTIN_PANELS_PACKAGE && existsSync(join(member.absolute, "resources/builtin-panels"))) {
+      throw new Error(`Legacy builtin-panels directory found in ${member.name}; move built-in panels to ${BUILTIN_PANELS_PACKAGE}`);
     }
+  }
+  for (const { folder, relative } of collectBuiltinPanelDirs(panelsMember.absolute)) {
+    const { panelId } = await checkSource(folder, checks, { builtinEntryIds });
+    if (panels.has(panelId)) throw new Error(`Duplicate platform panel ${panelId}: ${panels.get(panelId).folder} and ${folder}`);
+    const files = [...sourceFiles, ...["recipes.md", "projections.json"].filter(file => existsSync(join(folder, file)))];
+    panels.set(panelId, { folder, relative, files });
   }
 
   for (const application of applications) {

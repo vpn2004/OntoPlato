@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { computed, createApp, defineComponent, h, nextTick, provide, ref, shallowRef } from "vue";
 import { createI18n } from "vue-i18n";
 import ElementPlus from "element-plus";
-import publicEn from "@ontomato/workbench-ui/locales/en";
+import publicEn from "@ontomato/platform-core/locales/en";
 import { definePanel, type PanelManifest } from "@ontomato/contracts/panel-manifest";
 import type { ProductProjection } from "@ontomato/contracts/product-panels";
 import type { ProductPanelReadResponse } from "@ontomato/contracts/panel-host";
@@ -23,15 +23,15 @@ import type {
   GraphCanvasPoint,
   GraphCanvasViewport,
 } from "@ontomato/foundation-ui/graph/g6";
-import { createDirectPanelInstance, type MemberDataState } from "../../../../../packages/apps-sdk/src/panel/direct";
+import { createDirectPanelInstance, type MemberDataState } from "@ontomato/panel-runtime/core/direct";
 import { encodeGraphNodeId } from "../../../../../packages/apps-sdk/src/base/ontology-graph-layout";
-import PanelMember from "../../../../../packages/apps-sdk/src/panel/PanelMember.vue";
-import { createPanelText } from "../../../../../packages/apps-sdk/src/panel/text";
+import PanelMember from "@ontomato/panel-runtime/core/PanelMember.vue";
+import { createPanelText } from "@ontomato/panel-runtime/core/text";
 import { noOperations, warmPanelComponents } from "./panel-frame";
 
 beforeAll(() => warmPanelComponents("RecordGraph", "InstanceGraph", "ObjectRelations"));
-import type { PanelMemberReadRequest } from "../../../../../packages/apps-sdk/src/panel/direct";
-import { memberProjectionId } from "../../../../../packages/apps-sdk/src/panel/projection-element";
+import type { PanelMemberReadRequest } from "@ontomato/panel-runtime/core/direct";
+import { memberProjectionId } from "@ontomato/panel-runtime/core/projection-element";
 
 /*
  * Direct-read regression for RecordGraph, InstanceGraph, and ObjectRelations:
@@ -289,11 +289,11 @@ it("draws direct RecordGraph in a direct panel via PanelMember with member.formF
 });
 
 it("shows forbidden and error datum states on direct RecordGraph without pretending the graph is empty", async () => {
-  const { createPanelInstance } = await import("../../../../../packages/apps-sdk/src/panel/instance");
-  const { panelContextKey, projectionKey } = await import("../../../../../packages/apps-sdk/src/panel/context");
-  const { panelMemberKey } = await import("../../../../../packages/apps-sdk/src/panel/member");
+  const { createPanelInstance } = await import("@ontomato/panel-runtime/core/instance");
+  const { panelContextKey, projectionKey } = await import("@ontomato/panel-runtime/core/context");
+  const { panelMemberKey } = await import("@ontomato/panel-runtime/core/member");
   const { default: RecordGraph } = await import("../../../../../packages/apps-sdk/src/base/RecordGraph.vue");
-  const { formFieldSlotKey } = await import("../../../../../packages/apps-sdk/src/panel/slot-context");
+  const { formFieldSlotKey } = await import("@ontomato/panel-runtime/core/slot-context");
 
   const scopeProjection: ProductProjection = {
     ...meta,
@@ -389,6 +389,7 @@ it("shows forbidden and error datum states on direct RecordGraph without pretend
         data: {
           use: (name) => computed(() => (name === "nodes" ? nodesState.value : edgesState.value)),
           observe: (name) => { throw new Error(`Unexpected member observation: ${name}`); },
+          follow: () => {},
           read: async (name) => (name === "nodes" ? nodesState.value : edgesState.value),
         },
       }));
@@ -612,6 +613,53 @@ it("surfaces forbidden and error host read states on direct InstanceGraph withou
   const readsBeforeRetry = reads.length;
   element.querySelector<HTMLButtonElement>("[data-graph-state='error'] button")!.click();
   await vi.waitFor(() => expect(reads.length).toBeGreaterThan(readsBeforeRetry));
+});
+
+/*
+ * The graph reads its own data, a node at a time. A write the owner reports reaches it as it reaches every shown datum:
+ * one that names a node the graph shows, or the type of one, reads the graph again; one about something it does not
+ * show reads nothing (reported 2026-12-08: the graph followed only the page's refresh button).
+ */
+it("reads InstanceGraph again when a write names a node it shows, and not for a write about something else", async () => {
+  const graphProjection: ProductProjection = {
+    ...meta,
+    id: "capability-graph",
+    name: "Capability map",
+    componentId: "@ontomato/sdk:InstanceGraph",
+    inputs: { node: { kind: "object-union", layers: allLayers } },
+    outputs: {},
+    config: {},
+    data: {
+      start: { source: typeSource(ONTOLOGY_TYPE), read: "start", params: {} },
+      neighbors: { source: typeSource(ONTOLOGY_TYPE), read: "neighbors", params: { node: { input: "node" } } },
+    },
+  };
+  const manifest: PanelManifest = { state: {}, members: { graph: { target: { projectionId: "capability-graph" }, inputs: {} } } };
+  const actionNode = { className: ACTION, primaryKey: "act-1", label: "Approve Order", layer: "capability" as const };
+  let workflowLabel = "Order Pipeline";
+  const { instance, reads } = mountDirect(manifest, { "capability-graph": graphProjection }, (request) => {
+    if (request.dataName === "start") return ready({ node: actionNode });
+    const workflowNode = { className: WORKFLOW, primaryKey: "wf-1", label: workflowLabel, layer: "capability" as const };
+    return ready({
+      node: actionNode,
+      neighbors: [workflowNode],
+      edges: [{
+        id: "e-1", relationKind: "workflow.invokesAction", direction: "incoming", derived: true,
+        from: { className: WORKFLOW, primaryKey: "wf-1" }, to: { className: ACTION, primaryKey: "act-1" },
+      }],
+      relations: [{ relationKind: "workflow.invokesAction", status: "ok", edgeCount: 1 }],
+    });
+  });
+  await vi.waitFor(() => expect(canvasRecorder.nodes.map((n) => n.label).sort()).toEqual(["Approve Order", "Order Pipeline"]));
+
+  const before = reads.length;
+  instance.refresh({ objects: [{ objectType: USER, primaryKey: "u-9" }], objectTypes: [USER] });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(reads).toHaveLength(before);
+
+  workflowLabel = "Order Flow";
+  instance.refresh({ objects: [{ objectType: WORKFLOW, primaryKey: "wf-1" }], objectTypes: [WORKFLOW] });
+  await vi.waitFor(() => expect(canvasRecorder.nodes.map((n) => n.label).sort()).toEqual(["Approve Order", "Order Flow"]));
 });
 
 it("drives direct ObjectRelations through useMemberData with complete identities and distinct access states", async () => {

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApp, defineComponent, h, nextTick, provide, ref } from "vue";
 import { createI18n } from "vue-i18n";
 import ElementPlus from "element-plus";
-import publicEn from "@ontomato/workbench-ui/locales/en";
+import publicEn from "@ontomato/platform-core/locales/en";
 import { definePanel, type DirectPanelManifest } from "@ontomato/contracts/panel-manifest";
 import type { DirectProjection, ProductProjection } from "@ontomato/contracts/product-panels";
 import type { ProductPanelReadResponse } from "@ontomato/contracts/panel-host";
@@ -20,9 +20,9 @@ import {
 } from "@ontomato/contracts/platform-object-types";
 import { dashboardCardPrimaryKey } from "@ontomato/contracts/dashboard";
 import { panelModuleFor, type DirectPanelMount } from "../../../../../packages/apps-sdk/src/direct";
-import { createDirectPanelInstance, type PanelMemberReadRequest } from "../../../../../packages/apps-sdk/src/panel/direct";
-import { createPanelText } from "../../../../../packages/apps-sdk/src/panel/text";
-import PanelMember from "../../../../../packages/apps-sdk/src/panel/PanelMember.vue";
+import { createDirectPanelInstance, type PanelMemberReadRequest } from "@ontomato/panel-runtime/core/direct";
+import { createPanelText } from "@ontomato/panel-runtime/core/text";
+import PanelMember from "@ontomato/panel-runtime/core/PanelMember.vue";
 import { components as sdkCatalogue } from "../../../../../packages/apps-sdk/src/catalogue";
 import { directRun, noOperations } from "./panel-frame";
 
@@ -504,7 +504,7 @@ it("renders ObjectForm with a scrollable body and sibling pinned actions bar", a
 });
 
 it("declares the height-fill and default-height CSS contract across member wrappers, official components, and catalogue descriptions", () => {
-  const memberCss = readRepoFile("packages/apps-sdk/src/panel/panel-member.css");
+  const memberCss = readRepoFile("packages/panel-runtime/src/core/panel-member.css");
   expect(memberCss).toContain(":where(.sdk-panel-member)");
   expect(memberCss).toContain("display: flex;");
   expect(memberCss).toContain("min-height: 0;");
@@ -525,7 +525,8 @@ it("declares the height-fill and default-height CSS contract across member wrapp
   expect(objectListCss).toMatch(/\.sdk-object-list-table-wrap\s*\{[^}]*flex:\s*1 1 auto;[^}]*min-height:\s*0;[^}]*overflow:\s*auto;/s);
   expect(objectListCss).toMatch(/\.sdk-object-list-items\s*\{[^}]*flex:\s*1 1 auto;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;/s);
   expect(objectListCss).toMatch(/\.sdk-object-list-row\s*\{[^}]*flex:\s*0 0 auto;/s);
-  expect(objectListCss).toMatch(/\.sdk-object-list-cards\s*\{[^}]*align-content:\s*start;[^}]*flex:\s*1 1 auto;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;/s);
+  expect(objectListCss).toMatch(/\.sdk-object-list-cards\s*\{[^}]*align-content:\s*start;[^}]*flex:\s*1 1 auto;[^}]*grid-auto-rows:\s*max-content;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;/s);
+  expect(objectListCss).toMatch(/\.sdk-object-list-card-actions\s*\{[^}]*flex:\s*0 0 auto;[^}]*margin-top:\s*auto;/s);
   expect(objectListCss).toMatch(/\.sdk-object-list-pagination\s*\{[^}]*flex:\s*0 0 auto;/s);
 
   const metricChartCss = readRepoFile("packages/apps-sdk/src/base/MetricChart.vue");

@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createApp, defineComponent, h, nextTick, ref } from "vue";
 import { createI18n } from "vue-i18n";
 import ElementPlus from "element-plus";
-import publicEn from "@ontomato/workbench-ui/locales/en";
+import publicEn from "@ontomato/platform-core/locales/en";
 import type { PanelManifest } from "@ontomato/contracts/panel-manifest";
 import type { ProductProjection } from "@ontomato/contracts/product-panels";
 import type { ProductPanelReadResponse } from "@ontomato/contracts/panel-host";
@@ -17,11 +17,11 @@ import type {
   GraphCanvasPoint,
   GraphCanvasViewport,
 } from "@ontomato/foundation-ui/graph/g6";
-import { createDirectPanelInstance, type PanelMemberReadRequest } from "../../../../../packages/apps-sdk/src/panel/direct";
+import { createDirectPanelInstance, type PanelMemberReadRequest } from "@ontomato/panel-runtime/core/direct";
 import { encodeGraphNodeId } from "../../../../../packages/apps-sdk/src/base/ontology-graph-layout";
 import { isOverviewGroupAnchorId } from "../../../../../packages/apps-sdk/src/base/ontology-graph-overview";
-import PanelMember from "../../../../../packages/apps-sdk/src/panel/PanelMember.vue";
-import { createPanelText } from "../../../../../packages/apps-sdk/src/panel/text";
+import PanelMember from "@ontomato/panel-runtime/core/PanelMember.vue";
+import { createPanelText } from "@ontomato/panel-runtime/core/text";
 import { noOperations, warmPanelComponents } from "./panel-frame";
 
 beforeAll(() => warmPanelComponents("InstanceGraph"));
@@ -726,8 +726,11 @@ it("persists dragged coordinates in per-person json positions state, restores th
   expect(canvasRecorder.nodes.find((n) => n.id === l1Id)).toBeDefined();
 
   // Clicking Relayout clears personal positions and restores computed layout coordinates
-  element.querySelector<HTMLButtonElement>('[data-graph-action="relayout"]')!.click();
+  const relayout = element.querySelector<HTMLButtonElement>('[data-graph-action="relayout"]')!;
+  expect(relayout.disabled).toBe(false);
+  relayout.click();
   await vi.waitFor(() => expect(instance.state.values.value.positions).toBeNull());
+  await vi.waitFor(() => expect(relayout.disabled).toBe(true));
   expect(canvasRecorder.nodes.find((n) => n.id === f1Id)?.x).not.toBe(444);
   expect(canvasRecorder.nodes.find((n) => n.id === o1Id)?.x).not.toBe(777);
 
@@ -859,8 +862,8 @@ it("exposes overview diagnostics outputs, clickable group headings, NOT_GENERATE
   expect(factoryHeading!.classList.contains("is-selected")).toBe(true);
 });
 
-it("displays an overview notice listing omitted relationships and their reasons from deferred connections", async () => {
-  const { element } = mountDirect(
+it("keeps drawable overview relationships when another relationship is unavailable", async () => {
+  mountDirect(
     overviewManifest(),
     { "sampled-graph": overviewProjection() },
     (request) => {
@@ -897,11 +900,7 @@ it("displays an overview notice listing omitted relationships and their reasons 
   );
 
   await vi.waitFor(() => {
-    const notice = element.querySelector("[data-graph-state='overview-relations-omitted']");
-    expect(notice).not.toBeNull();
-    expect(notice?.textContent).toContain("1");
-    expect(notice?.textContent).toContain("Related task");
-    expect(notice?.textContent).toContain("This relationship does not declare join fields; add them to read it.");
+    expect(canvasRecorder.edges).toHaveLength(1);
   });
 });
 

@@ -5,6 +5,7 @@ import { agentObjectDecisions } from "../../__tests__/fixtures/agent-object-deci
 import { mockApplicationEntry } from "../../__tests__/fixtures/application-entry";
 import { vuePanelContent } from "../../__tests__/fixtures/vue-panel";
 import { randomUUID } from "node:crypto";
+import { builtinPanelDir } from "@ontomato/builtin-panels";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -23,21 +24,16 @@ import {
 } from "@ontomato/contracts/platform-object-types";
 import { skillEditorAccessRequestSchema } from "@ontomato/contracts/skill-editor-access";
 import { platformScheduleFormSchema, platformTaskListSchema, platformTaskRunSchema, platformTaskSchema, type PlatformTask } from "@ontomato/contracts/platform-schedules";
-import { scheduledTaskPanelMessages, scheduledTaskPanelTextZhCn } from "@ontomato/platform-schedules/panel-text";
 import examples from "../../../../contracts/examples/platform-schedules.json";
 import { writeBundledAppSdkFixture } from "../../__tests__/fixtures/bundled-app-sdk";
 import { mountEntryDependencyOwner } from "../../__tests__/fixtures/entry-dependency-owner";
-import { installContentLayout } from "../../content/layout";
+import { createFakeJavaProductStorage } from "../../__tests__/fixtures/java-product-storage";
+import { overrideContentPaths } from "../../content/layout";
 import { workbenchApplications } from "../../services/applications/builtins";
-import { configureI18n } from "../../i18n";
-import { en, enLocaleMeta } from "../../i18n/locales/en";
 import { ensureDomainComponentsSchema } from "../../infrastructure/postgres-migrations/20261122-domain-components/schema";
 import { ensureProductPanelsSchema } from "../../infrastructure/postgres-migrations/20261118-product-panels/schema";
 import { mountCurrentProductDecisions, productGrantCheck } from "../../__tests__/fixtures/product-grant-check";
 import { ensureAssistantSchema } from "../../infrastructure/postgres-migrations/20261028-assistant/schema";
-import { ensureOpsDiagnosisSchema } from "../../infrastructure/postgres-migrations/20261029-ops-diagnosis/schema";
-import { ensureAgentExecutionSchema } from "../../infrastructure/postgres-migrations/20261117-agent-execution/schema";
-import { ensureAssistantDefaultPromptSchema } from "../../infrastructure/postgres-migrations/20261105-assistant-default-prompts/schema";
 import { HttpError } from "../../utils/errors";
 
 const state = vi.hoisted(() => ({ pool: undefined as pg.Pool | undefined, schema: "", base: "", allowAgentEdits: true, allowAgentCreation: true }));
@@ -71,6 +67,7 @@ let server: Server;
 let contentRoot: string;
 let cataloguePath: string;
 const resourceIds = new Set<string>();
+const fakeStorage = createFakeJavaProductStorage();
 const projectionId = "projection-pilot-summary";
 const panelId = "panel-schedules-pilot";
 const graphPanelId = "panel-ontology-pilot";
@@ -235,7 +232,23 @@ const pilotOwnerRead: PanelFixtureRead = async (call, owner, viewer) => {
       expect(parameters.validation).toBeUndefined();
       expect(parameters.modelSelection).toEqual({ modelId: null });
       const { canSetExecutionUser } = await owner.get("/platform/agent-execution/options");
-      return { canSetExecutionUser, modelChoices: await modelChoices() };
+      return {
+        canSetExecutionUser,
+        modelChoices: await modelChoices(),
+        firstPublicationOptions: {
+          defaultKind: "self",
+          fieldLabel: "首次发布可见范围",
+          fieldHelp: "仅在首次发布时生效。",
+          policyFieldLabel: "权限策略",
+          noPoliciesHelp: "当前域没有可用策略。",
+          canSelectPolicy: false,
+          options: [
+            { kind: "self", label: "仅自己", description: null, disabled: false, disabledReason: null },
+            { kind: "domain", label: "本域全员", description: null, disabled: false, disabledReason: null },
+          ],
+          policies: [],
+        },
+      };
     }
     if (name === "record" || name === "deleteAvailability" || name === "form") {
       const requests = ["VIEW", "EDIT"].map(verb => ({
@@ -295,6 +308,7 @@ const pilotOwnerRead: PanelFixtureRead = async (call, owner, viewer) => {
       return { code, codeHash, explanationVersion, codeSegments };
     }
     if (type === ACTION && name === "query") return ownerData(await owner.post("/action/queryList", {}));
+    if (type === ACTION && name === "setStatusInputDescription") return ownerData(await owner.post("/fixture/action/setStatusInputDescription", parameters));
     if (name === "form" || name === "createForm") return ownerData(await owner.post(`/${root}/${type === ACTION ? "definitionForm" : "form"}`, {
       target: name === "createForm" ? { kind: "draft" } : { kind: "object", objectType: type, primaryKey: key },
       changedField: parameters.changedField ?? null, values: parameters.values,
@@ -316,7 +330,7 @@ const projection = {
 const runIdType = { kind: "scalar", type: "string" } as const;
 const panel = {
   name: "Schedules", description: "", visibility: "domain",
-  content: vuePanelContent("summary", "tasks", "form", "run", "create", "history", "manage", "renew"),
+  content: vuePanelContent("summary", "tasks", "form", "run", "create", "history", "manage"),
   manifest: {
     state: {
       selectedTask: { type: taskType, deepLink: true, external: true, personal: false, default: null },
@@ -329,7 +343,6 @@ const panel = {
       form: { target: { projectionId: "projection-pilot-form" }, inputs: { task: { state: "selectedTask" } } },
       run: { target: { projectionId: "projection-pilot-run" }, inputs: { task: { state: "selectedTask" } } },
       create: { target: { projectionId: "projection-pilot-create-task" }, inputs: { defaultAppId: { state: "app" } } },
-      renew: { target: { projectionId: "projection-pilot-renew-credential" } },
       history: {
         target: { projectionId: "projection-pilot-task-history" },
         inputs: { task: { state: "selectedTask" }, runId: { state: "selectedRunId" } },
@@ -340,31 +353,39 @@ const panel = {
 };
 
 beforeAll(async () => {
-  configureI18n({
-    defaultLocale: "en", appTextLocale: "en", languageSwitchEnabled: true,
-    packs: {
-      en: { ...enLocaleMeta, messages: en },
-      "zh-CN": { ...enLocaleMeta, messages: {
-        ...scheduledTaskPanelMessages(scheduledTaskPanelTextZhCn),
-        "assistant.default.knowledge-governance.name": "知识治理",
-        "assistant.skills.unavailable.name": "技能不可用",
-        "assistant.skills.unavailable.reason": "你无法使用此技能。",
-      } },
-    },
-  });
   state.schema = `panel_pilot_${randomUUID().replaceAll("-", "")}`;
   state.pool = new pg.Pool({ connectionString: database });
   await state.pool.query(`CREATE SCHEMA "${state.schema}"`);
   await ensureProductPanelsSchema(state.pool);
   await ensureDomainComponentsSchema(state.pool);
   await ensureAssistantSchema(state.pool);
-  await ensureOpsDiagnosisSchema(state.pool);
-  await ensureAssistantDefaultPromptSchema(state.pool);
-  await ensureAgentExecutionSchema(state.pool);
-  await state.pool.query(
-    `INSERT INTO "${state.schema}".assistant_agents (id,domain_id,kind,name,description,system_prompt,enabled)
-     VALUES ($1,'pilot','custom','Inventory analyst','Inventory summary','Read inventory',false)`, [agentId],
-  );
+  fakeStorage.clear();
+  fakeStorage.seed({
+    domainId: "pilot",
+    kind: "AGENT",
+    id: agentId,
+    ownerId: null,
+    name: "Inventory analyst",
+    status: "DISABLED",
+    definition: {
+      kind: "custom",
+      name: "Inventory analyst",
+      description: "Inventory summary",
+      icon: null,
+      enabled: false,
+      systemPrompt: "Read inventory",
+      engine: "pi",
+      modelSelection: { modelId: null },
+      skills: [],
+      classNames: [],
+      enabledMcpServiceIds: [],
+      delegationTargets: null,
+      sortOrder: 0,
+      applicationId: "agents",
+      executionUserId: null,
+      modelReferenceMigrated: true,
+    },
+  });
   contentRoot = await mkdtemp(path.join(os.tmpdir(), "panel-pilot-"));
   cataloguePath = await writeBundledAppSdkFixture(contentRoot);
   const skillsFixture = path.join(contentRoot, "skills");
@@ -382,7 +403,7 @@ beforeAll(async () => {
     "---\nname: ontoplato-knowledge-governance\ndescription: Govern business knowledge\n---\n# Knowledge governance\n",
   );
   await writeFile(path.join(enGovDir, "ontoplato.json"), JSON.stringify({ callbacks: ["governance"] }));
-  installContentLayout({
+  overrideContentPaths({
     runtimeRoot: contentRoot, skillsRoot: skillsFixture, knowledgeRoot: contentRoot, runtimeResources: [],
     prompts: [{ from: fileURLToPath(new URL("../../../prompts", import.meta.url)), to: "." }],
   });
@@ -392,6 +413,10 @@ beforeAll(async () => {
   await ensurePanelOperationsSchema(state.pool);
   const app = express();
   app.use(express.json());
+  fakeStorage.mount(app, {
+    token: "fixture-service",
+    onUpsert: (_req, { record }) => { resourceIds.add(record.id); },
+  });
   mountEntryDependencyOwner(app, { token: "fixture-service", entries: domain => domain === "pilot"
     ? [
       { entryId: "app-schedules/pilot", roots: { panelIds: [panelId], agentIds: [] } },
@@ -403,7 +428,6 @@ beforeAll(async () => {
     allow: ({ verb, ownerFacts }, caller) => caller === "pilot-reader" &&
       (ownerFacts.ownerId === "reader" || (verb === "USE" && ownerFacts.ownerId === null)),
   });
-  app.post("/authorization/objects/product-access", (_req, res) => res.json({ shared: false, grants: [] }));
   app.post("/product-governance/register", (req, res) => {
     expect(req.header("X-Ontomato-Query-Service-Token")).toBe("fixture-service");
     resourceIds.add(req.body.id);
@@ -435,7 +459,6 @@ beforeAll(async () => {
       return [verb, { fixed: false, authorId: null, objectIds: allowsAgentVerb(verb) ? [agentId] : [], all: false }];
     })) });
   });
-  app.post("/authorization/objects/agent-access", (_req, res) => res.json({ shared: false, grants: [] }));
   app.post("/product-governance/service-authentication", (_req, res) => res.json({ grants: [] }));
   const allowed = (id: string, verb: string, token?: string) => {
     expect(token).toBe("pilot-reader");
@@ -537,7 +560,7 @@ beforeAll(async () => {
     expect(req.header("Accept-Language")).toBe("zh-CN");
     res.json({ success: true, data: {
       models: [
-        { type: "chat", name: "demo-chat" },
+        { type: "chat", name: "demo-chat", vision: false },
         { type: "embedding", name: "demo-embed", dimensions: 3 },
       ],
       defaultModel: "demo-chat", embeddingModel: "demo-embed",
@@ -645,6 +668,15 @@ beforeAll(async () => {
       } });
     });
   }
+  app.post("/fixture/action/setStatusInputDescription", (req, res) => {
+    expect(req.header("tk")).toBe("pilot-reader");
+    expect(req.header("Accept-Language")).toBe("zh-CN");
+    expect(req.body).toEqual({});
+    res.json({ success: true, data: { inputSchema: { type: "object", properties: {
+      status: { type: "string", title: actionStatusTitle, enum: actionStatusOptions.map(option => option.value),
+        oneOf: actionStatusOptions.map(option => ({ const: option.value, title: option.label })) },
+    }, required: ["status"], additionalProperties: false } } });
+  });
   // The action owner's deletion rule: a system action cannot be deleted.
   app.post("/fixture/action/deleteRefusal", (req, res) => {
     expect(req.header("tk")).toBe("pilot-reader");
@@ -723,11 +755,6 @@ beforeAll(async () => {
       },
     });
   });
-  app.post("/platform/triggers/credential/renew", (req, res) => {
-    expect(req.header("tk")).toBe("pilot-reader");
-    ownerWrites.push("renew");
-    res.sendStatus(204);
-  });
   app.get("/platform/triggers/targets", (req, res) => {
     expect(req.header("tk")).toBe("pilot-reader");
     res.json({ actions: [], workflows: [] });
@@ -753,12 +780,14 @@ beforeAll(async () => {
     expect([task.id, null]).toContain(req.body.taskId);
     res.json({ ...taskForm, values: req.body.values, submittable: true });
   });
-  app.post("/platform/triggers", (req, res) => {
+  app.post("/platform/triggers/panel-operation/create", (req, res) => {
     expect(req.header("tk")).toBe("pilot-reader");
     expect(req.header("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
-    expect(req.body).toMatchObject({ appId: task.appId, content: task.content, title: "New scheduled task" });
+    expect(req.body).toEqual({ target: { kind: "draft" }, input: { values: {
+      ...task.content, task: { title: "New scheduled task", appId: task.appId, timeZone: task.timeZone },
+    } } });
     ownerWrites.push("create");
-    res.status(201).json({ ...task, id: createdTaskId, title: req.body.title });
+    res.status(201).json({ kind: "success", data: { ...task, id: createdTaskId, title: req.body.input.values.task.title } });
   });
   app.get("/platform/triggers/:taskId/runs", (req, res) => {
     expect(req.header("tk")).toBe("pilot-reader");
@@ -772,36 +801,37 @@ beforeAll(async () => {
     expect(req.params.runId).toBe(taskRun.id);
     res.json(taskRun);
   });
-  app.put("/platform/triggers/:taskId/enabled", (req, res) => {
+  app.post("/platform/triggers/panel-operation/enabled", (req, res) => {
     expect(req.header("tk")).toBe("pilot-reader");
-    expect(req.params.taskId).toBe(createdTaskId);
-    expect(req.body).toEqual({ enabled: false, revision: task.revision });
+    expect(req.body).toEqual({ target: { ...taskType, primaryKey: createdTaskId }, input: { enabled: false, revision: task.revision } });
     ownerWrites.push("setEnabled");
-    res.json({ ...task, id: createdTaskId, enabled: false, nextRunAt: null, revision: task.revision + 1 });
+    res.json({ kind: "success", data: { ...task, id: createdTaskId, enabled: false, nextRunAt: null, revision: task.revision + 1 } });
   });
-  app.delete("/platform/triggers/:taskId", (req, res) => {
+  app.post("/platform/triggers/panel-operation/delete", (req, res) => {
     expect(req.header("tk")).toBe("pilot-reader");
-    expect(req.params.taskId).toBe(task.id);
-    expect(req.header("If-Match")).toBe(`"${task.revision}"`);
+    expect(req.body).toEqual({ target: { ...taskType, primaryKey: task.id }, input: { revision: task.revision } });
     ownerWrites.push("delete");
-    res.sendStatus(204);
+    res.json({ kind: "success", data: { id: task.id } });
   });
-  app.put("/platform/triggers/:taskId", (req, res) => {
+  app.post("/platform/triggers/panel-operation/save", (req, res) => {
     expect(req.header("tk")).toBe("pilot-reader");
-    expect(req.params.taskId).toBe(task.id);
-    if (req.body.revision !== task.revision) {
-      res.status(409).json({ correlationId: "pilot-conflict", error: { code: "REVISION_CONFLICT", message: "The task changed; reload before editing" } });
+    expect(req.body.target).toEqual({ ...taskType, primaryKey: task.id });
+    if (req.body.input.revision !== task.revision) {
+      res.status(409).json({ kind: "refusal", code: "REVISION_CONFLICT", message: "任务已变更，请重新加载后再编辑。" });
       return;
     }
-    expect(req.body.content).toEqual(task.content);
+    expect(req.body.input).toEqual({
+      values: { ...task.content, unsubmitted: "" }, revision: task.revision, submittedFields: ["/instruction"],
+    });
     ownerWrites.push("save");
-    res.json({ ...task, revision: task.revision + 1 });
+    res.json({ kind: "success", data: { ...task, revision: task.revision + 1 } });
   });
-  app.post("/platform/triggers/:taskId/runs", (req, res) => {
+  app.post("/platform/triggers/panel-operation/run-now", (req, res) => {
     expect(req.header("tk")).toBe("pilot-reader");
-    expect(req.params.taskId).toBe(task.id);
+    expect(req.header("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
+    expect(req.body).toEqual({ target: { ...taskType, primaryKey: task.id }, input: {} });
     ownerWrites.push("runNow");
-    res.json(taskRun);
+    res.status(202).json({ kind: "success", data: taskRun, message: "已开始运行。" });
   });
   const authenticate: express.RequestHandler = (req, _res, next) => {
     Object.assign(req, { domainId: "pilot", userId: "reader", userName: "Pilot Reader", token: "pilot-reader", locale: req.header("Accept-Language") });
@@ -847,8 +877,8 @@ it("registers the packaged schedules panel at startup with the owner form and cr
   const { registerBuiltinProducts } = await import("../../services/product-panels/builtin-products");
   const bundle = await mkdtemp(path.join(os.tmpdir(), "schedules-panel-bundle-"));
   try {
-    const material = fileURLToPath(new URL("../../../../platform-schedules/resources/builtin-panels/schedules", import.meta.url));
-    const runDetail = fileURLToPath(new URL("../../../../platform-schedules/resources/builtin-panels/scheduled-task-run-detail", import.meta.url));
+    const material = builtinPanelDir("schedules");
+    const runDetail = builtinPanelDir("scheduled-task-run-detail");
     await symlink(material, path.join(bundle, "schedules"));
     await symlink(runDetail, path.join(bundle, "scheduled-task-run-detail"));
     await writeFile(path.join(bundle, "index.json"), JSON.stringify(["schedules", "scheduled-task-run-detail"]));
@@ -859,16 +889,8 @@ it("registers the packaged schedules panel at startup with the owner form and cr
     expect(receipt).toMatchObject({
       panel: {
         id: "builtin-product-scheduled-tasks",
-        manifest: { members: { newForm: {}, renew: {} } },
+        manifest: { members: { newForm: {} } },
       },
-    });
-    const source = { kind: "registered", applicationId: "schedules", useId: "schedules-tasks" };
-    const applicationRef = { className: "platform:Application", primaryKey: "schedules" };
-    const operations = await request("POST", "product-panels/read", {
-      source, memberPath: [{ member: "renew" }], operations: true, inputs: { application: applicationRef },
-    });
-    expect(await operations.json()).toMatchObject({
-      status: "ready", value: { renewCredential: { kind: "action", effect: "write" } },
     });
   } finally {
     await rm(bundle, { recursive: true, force: true });
@@ -908,15 +930,6 @@ it("reads back stable member keys and named data, and leaves the record intact a
         source: { type: { kind: "PlatformObjectType", id: taskType.objectType } }, read: "createForm", params: { defaultAppId: { input: "defaultAppId" } },
       } },
       operations: { create: { operation: operationRef("triggers.create") } },
-    },
-    "projection-pilot-renew-credential": {
-      ...projection, componentId: "@ontomato/sdk:PanelData", inputs: {}, config: {}, data: {},
-      operations: {
-        renewCredential: {
-          operation: operationRef("triggers.renewCredential"),
-          target: { literal: { className: "platform:Application", primaryKey: "schedules" } },
-        },
-      },
     },
     "projection-pilot-task-history": {
       ...projection, componentId: "@ontomato/sdk:PanelData", config: {}, inputs: { ...projection.inputs, runId: runIdType },
@@ -1050,12 +1063,7 @@ it("reads back stable member keys and named data, and leaves the record intact a
   }, "none")).resolves.toMatchObject({
     outcome: { kind: "refusal", code: "REVISION_CONFLICT", message: "任务已变更，请重新加载后再编辑。" },
   });
-  await expect(dispatchManagement("renew.renewCredential", {
-    kind: "object", objectType: "platform:Application", primaryKey: "schedules",
-  }, {}, "none")).resolves.toMatchObject({
-    outcome: { kind: "success", affected: { objects: [], objectTypes: [taskType.objectType] } },
-  });
-  expect(ownerWrites).toEqual(["save", "runNow", "create", "setEnabled", "delete", "renew"]);
+  expect(ownerWrites).toEqual(["save", "runNow", "create", "setEnabled", "delete"]);
 
   const evidence = process.env.SCHEDULED_TASK_PANEL_HTTP_EVIDENCE;
   if (evidence) {
@@ -1338,24 +1346,27 @@ it("reads agent settings and reference options with the panel viewer", async () 
     status: "ready", value: { save: { kind: "form.save", target: { source: "draft", slot: "definition" } } },
   });
   const disabled = { primaryKey: agentId, label: "Inventory analyst",
-    fields: { name: "Inventory analyst", description: "Inventory summary", icon: "", agentTitle: ["Inventory analyst", ""], enabled: "Disabled", enabledValue: false, delegationProviderId: "workbench", delegationAgentId: agentId, category: "Custom", applicationName: "智能体平台" }, tones: { enabled: "default" } };
+    fields: { name: "Inventory analyst", description: "Inventory summary", icon: "", agentTitle: ["Inventory analyst", ""], enabled: "停用", enabledValue: false, delegationProviderId: "workbench", delegationAgentId: agentId, category: "自建", applicationName: "智能体平台" }, tones: { enabled: "default" } };
   expect(await ready("agents", "rows")).toEqual(expect.arrayContaining([
     expect.objectContaining(disabled),
     expect.objectContaining({ primaryKey: RETRIEVAL_AGENT_ID, outputs: expect.objectContaining({ canEdit: false }) }),
   ]));
   expect(await ready("summary", "record", { agent })).toMatchObject({
-    ...disabled, fieldLabels: { description: "Description", enabled: "Enabled", category: "Category", applicationName: "Application" },
+    ...disabled, fieldLabels: { description: "描述", enabled: "启用", category: "类别", applicationName: "所属应用" },
   });
-  const setEnabled = (enabled: boolean) => state.pool!.query(
-    `UPDATE "${state.schema}".assistant_agents SET enabled=$2 WHERE id=$1`, [agentId, enabled],
-  );
-  await setEnabled(true);
+  const setEnabled = (enabled: boolean) => {
+    fakeStorage.updateRaw("pilot", "AGENT", agentId, current => ({
+      status: enabled ? "ACTIVE" : "DISABLED",
+      definition: { ...current.definition!, enabled },
+    }));
+  };
+  setEnabled(true);
   try {
-    const enabled = { ...disabled, fields: { ...disabled.fields, enabled: "Enabled", enabledValue: true }, tones: { enabled: "success" } };
+    const enabled = { ...disabled, fields: { ...disabled.fields, enabled: "启用", enabledValue: true }, tones: { enabled: "success" } };
     expect(await ready("agents", "rows")).toContainEqual(expect.objectContaining(enabled));
     expect(await ready("summary", "record", { agent })).toMatchObject(enabled);
   } finally {
-    await setEnabled(false);
+    setEnabled(false);
   }
   const form = panelFormDescriptionSchema.parse(await ready("definition", "form", { agent }));
   const createForm = panelFormDescriptionSchema.parse(await ready("definition", "createForm"));
@@ -1367,7 +1378,7 @@ it("reads agent settings and reference options with the panel viewer", async () 
   expect(form.values).toMatchObject({ name: "Inventory analyst", enabled: false, skills: [] });
   expect(form.fields.find(field => field.path === "/executionUserId")?.readOnly).toBe(true);
   expect(panelFormDescriptionSchema.parse(await ready("definition", "createForm")).values).toMatchObject({
-    name: "", enabled: true, modelSelection: { modelId: null }, skills: [], publicationAccess: { kind: "private" },
+    name: "", enabled: true, modelSelection: { modelId: null }, skills: [], publicationAccess: { kind: "self" },
   });
   // The empty choice, following the domain's default model, comes first (原页面对照《智能体设置》, f3468a825).
   for (const answer of [form, createForm]) {
@@ -1380,7 +1391,7 @@ it("reads agent settings and reference options with the panel viewer", async () 
   const unavailableId = randomUUID();
   expect(panelOptionListSchema.parse(await ready("tools", "selected", { values: [unavailableId, mcpServiceId, mcpServiceId] })).options)
     .toEqual([
-      { primaryKey: unavailableId, value: unavailableId, label: unavailableId, unavailable: { reason: "This option is no longer available." } },
+      { primaryKey: unavailableId, value: unavailableId, label: unavailableId, unavailable: { reason: "此选项已不可用。" } },
       service, service,
     ]);
   const users = panelOptionListSchema.parse(await ready("users", "options", { keyword: "Ada", page: { number: 2, size: 5 } }));
@@ -1396,7 +1407,7 @@ it("reads agent settings and reference options with the panel viewer", async () 
   }));
   const skills = panelOptionListSchema.parse(await ready("skills", "selected", { values: [missing, governance, missing] })).options;
   expect(skills.map(option => option.value)).toEqual([missing, governance, missing]);
-  expect(skills[0]).toMatchObject({ label: "技能不可用", unavailable: { reason: "你无法使用此技能。" } });
+  expect(skills[0]).toMatchObject({ label: "不可用技能", unavailable: { reason: "此技能当前不可用。" } });
   expect(skills[0]).toEqual(skills[2]);
   expect(panelOptionListSchema.parse(await ready("draftSkills", "options")).options).toContainEqual(expect.objectContaining({
     value: governance,
@@ -1416,12 +1427,10 @@ it("reads agent settings and reference options with the panel viewer", async () 
   expect(await dispatched.json()).toMatchObject({
     kind: "dispatched", outcome: { kind: "success", data: { name: "Renamed analyst", description: "Inventory summary" } },
   });
-  const { rows } = await state.pool!.query(
-    `SELECT name, description, enabled, system_prompt, skills FROM "${state.schema}".assistant_agents WHERE id=$1`, [agentId],
-  );
-  expect(rows).toEqual([{
-    name: "Renamed analyst", description: "Inventory summary", enabled: false, system_prompt: "Read inventory", skills: [],
-  }]);
+  const storedAgent = fakeStorage.get("pilot", "AGENT", agentId);
+  expect(storedAgent?.definition).toMatchObject({
+    name: "Renamed analyst", description: "Inventory summary", enabled: false, systemPrompt: "Read inventory", skills: [],
+  });
 
   state.allowAgentCreation = false;
   expect(await read("definition", "createForm")).toEqual({ status: "forbidden", reason: expect.stringMatching(/\S/u) });
@@ -1485,7 +1494,6 @@ it("reads the metric and function catalogues, a definition and its forms with th
         source: selected(definition.id), read: "form",
         params: { values: { literal: { name: "Draft" } }, changedField: { literal: "/name" } },
       } } },
-      create: { componentId: "@ontomato/sdk:ObjectForm", data: { form: { source: { type }, read: "createForm", params: {} } } },
     });
     expect(await read("list", "rows")).toMatchObject({
       status: "ready", value: { rows: [{ primaryKey: definition.id, label: definition.name }], total: 1 },
@@ -1497,7 +1505,6 @@ it("reads the metric and function catalogues, a definition and its forms with th
     });
     expect(await read("missing", "record")).toEqual({ status: "error", message: "Definition not found" });
     expect(await read("definition", "form")).toMatchObject({ status: "ready", value: { values: { name: "Draft" }, errors: [] } });
-    expect(await read("create", "form")).toMatchObject({ status: "ready", value: { values: { name: "" } } });
   }
 });
 
@@ -1532,15 +1539,15 @@ it("reads the SDK component catalogue, record, detail tables, and definition fro
   expect(await read("components", "matches", { search: "oBJECTsUMMARY" })).toEqual({
     status: "ready", value: [{
       primaryKey: "@ontomato/sdk:ObjectSummary", label: "ObjectSummary",
-      fields: { package: "@ontomato/sdk", role: "Presentation", panelUsable: "Panel-usable", group: "Details" },
+      fields: { package: "@ontomato/sdk", role: "展示组件", panelUsable: "面板可用", group: "详情" },
       tags: { bindsElement: summary.bindsElement },
       tones: { role: "default", panelUsable: "success" },
       fieldLabels: {
-        package: "SDK package",
-        role: "Role",
-        panelUsable: "Availability",
-        group: "Purpose group",
-        bindsElement: "Applicable object types",
+        package: "SDK 包",
+        role: "角色",
+        panelUsable: "使用范围",
+        group: "用途分组",
+        bindsElement: "适用的对象类型",
       },
     }],
   });
@@ -1565,7 +1572,7 @@ it("reads the SDK component catalogue, record, detail tables, and definition fro
         package: "@ontomato/sdk",
         module: summary.module,
         exportName: summary.exportName,
-        role: "Presentation",
+        role: "展示组件",
         meaning: summary.meaning,
       },
       tags: { bindsElement: summary.bindsElement },
@@ -1573,7 +1580,7 @@ it("reads the SDK component catalogue, record, detail tables, and definition fro
   });
   expect(await read("components", "dataRows", { component })).toMatchObject({
     status: "ready",
-    value: [expect.objectContaining({ primaryKey: "record", label: "record", fields: { required: "Yes" } })],
+    value: [expect.objectContaining({ primaryKey: "record", label: "record", fields: { required: "是" } })],
   });
   expect(await read("components", "configRows", { component })).toEqual({ status: "empty" });
   expect(await read("components", "outputRows", { component })).toMatchObject({
@@ -1585,7 +1592,7 @@ it("reads the SDK component catalogue, record, detail tables, and definition fro
   });
   expect(await read("components", "operationRows", { component })).toEqual({ status: "empty" });
   expect(await read("components", "definition", { component: { ...component, primaryKey: "@ontomato/sdk:Missing" } })).toMatchObject({
-    status: "error", message: "SDK component '@ontomato/sdk:Missing' is not in the current release.",
+    status: "error", message: "当前发行中没有 SDK 组件“@ontomato/sdk:Missing”。",
   });
 });
 
@@ -1607,11 +1614,6 @@ it("dispatches the action catalog's reads and both operation descriptions", asyn
         values: { literal: { name: "Draft review" } }, changedField: { literal: "/name" },
       } },
     } },
-    create: { componentId: "@ontomato/sdk:ObjectForm", data: {
-      createForm: { source: { type: { kind: "PlatformObjectType", id: action.className } }, read: "createForm", params: {
-        values: { literal: { name: "New review" } }, changedField: { literal: null },
-      } },
-    } },
     explained: { componentId: "@ontomato/sdk:PanelData", data: {
       definition: { source: selected, read: "definition", params: {} },
       explanation: { source: selected, read: "explanation", params: {} },
@@ -1625,9 +1627,6 @@ it("dispatches the action catalog's reads and both operation descriptions", asyn
   expect(await read("list", "rows")).toMatchObject({ status: "ready", value: [{ primaryKey: "review", label: "Review" }] });
   expect(await read("summary", "record")).toMatchObject({ status: "ready", value: { fields: { status: "Published" } } });
   expect(await read("definition", "form")).toMatchObject({ status: "ready", value: { values: { name: "Draft review" }, errors: [] } });
-  expect(await read("create", "createForm")).toMatchObject({
-    status: "ready", value: { values: { name: "New review" } },
-  });
   expect(await read("explained", "definition")).toMatchObject({
     status: "ready", value: { source: "DERIVED", effects: [{ kind: "UPDATE_OBJECT", kindLabel: "更新对象" }], affects: ["Order"] },
   });
@@ -1675,7 +1674,6 @@ it("describes the metric trials by the owner's names and takes their draft from 
       componentId: "@ontomato/sdk:ObjectForm", inputs: { target: metric },
       data: {
         form: { source: { object: { input: "target" } }, read: "form", params: {} },
-        createForm: { source: { type: { kind: "PlatformObjectType", id: METRIC_VIEW } }, read: "createForm", params: {} },
       },
     },
     trials: {

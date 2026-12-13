@@ -1,13 +1,19 @@
 package io.ontomato.dataengine.schedules;
 
+import static io.ontomato.dataengine.schedules.ScheduleJson.*;
+
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.servlet.http.HttpServletRequest;
 import io.ontomato.dataengine.service.LangService;
 import io.ontomato.dataengine.service.PreviewExecution;
 import io.ontomato.dataengine.service.authorization.ManagementRequestAccess.Owned;
 import java.util.Locale;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.TypeMismatchException;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -23,7 +29,20 @@ public class PlatformTaskController {
       org.springframework.http.converter.HttpMessageNotReadableException.class,
       org.springframework.beans.TypeMismatchException.class,
       org.springframework.web.bind.ServletRequestBindingException.class})
-  public ResponseEntity<?> failure(Exception error, Locale locale) {
+  public ResponseEntity<?> failure(Exception error, Locale locale, HttpServletRequest request) {
+    var pattern = request.getAttribute(org.springframework.web.servlet.HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+    if (!TriggerPanelOperations.MAPPING.equals(pattern)) return scheduleFailure(error, locale);
+    if (error instanceof HttpMessageNotReadableException || error instanceof TypeMismatchException) {
+      var copy = TriggerPanelCopy.messages(TriggerPanelCopy.locale(locale));
+      error = TriggerPanelCopy.invalidInput(copy::get, "request");
+    }
+    var response = scheduleFailure(error, locale);
+    var variables = (java.util.Map<?, ?>) request.getAttribute(
+        org.springframework.web.servlet.HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE);
+    return TriggerPanelOperations.failure(response, locale, "save".equals(variables.get("operation")));
+  }
+
+  private ResponseEntity<ObjectNode> scheduleFailure(Exception error, Locale locale) {
     int status =
         error instanceof io.ontomato.dataengine.service.agent.AgentHttpException credential
             ? credential.status()
@@ -74,18 +93,24 @@ public class PlatformTaskController {
                     org.apache.logging.log4j.ThreadContext.get("correlationId"), "schedule")));
   }
 
+  @PostMapping(TriggerPanelOperations.WRITE_PATH)
+  public ResponseEntity<ObjectNode> panelWrite(@PathVariable String operation, @RequestBody JsonNode call,
+      @RequestHeader(value = "Idempotency-Key", required = false) UUID intentId, Locale locale,
+      HttpServletRequest request) {
+    return TriggerPanelOperations.execute(service, operation, call, intentId, locale, PreviewExecution.isPreview(request));
+  }
+
   @GetMapping
   public JsonNode list(
       @RequestParam(required = false) String appId,
       @RequestParam(required = false) String targetKind,
       @RequestParam(required = false) String status,
       @RequestParam(defaultValue = "false") boolean countOnly,
-      @RequestParam(defaultValue = "false") boolean includeCredentialStatus,
       jakarta.servlet.http.HttpServletRequest request) {
     if (request.getParameterMap().keySet().stream()
-        .anyMatch(key -> !java.util.Set.of("appId", "targetKind", "status", "countOnly", "includeCredentialStatus").contains(key)))
+        .anyMatch(key -> !java.util.Set.of("appId", "targetKind", "status", "countOnly").contains(key)))
       throw ScheduleJson.bad("Unknown list filter");
-    return service.list(appId, targetKind, status, includeCredentialStatus, countOnly);
+    return service.list(appId, targetKind, status, countOnly);
   }
 
   @GetMapping("/targets")
@@ -96,12 +121,6 @@ public class PlatformTaskController {
   @PostMapping("/applications/{appId}/form")
   public JsonNode form(@PathVariable String appId, @RequestBody JsonNode input, Locale locale) {
     return service.form(appId, input, locale.toLanguageTag());
-  }
-
-  @PostMapping("/credential/renew")
-  public ResponseEntity<Void> renew(Locale locale) {
-    service.renewOnVisit(locale.toLanguageTag());
-    return ResponseEntity.noContent().build();
   }
 
   @PostMapping
@@ -151,6 +170,40 @@ public class PlatformTaskController {
       @PathVariable String id, @RequestHeader("Idempotency-Key") UUID key, Locale locale,
       jakarta.servlet.http.HttpServletRequest request) {
     return ResponseEntity.accepted().body(service.manual(id, key, locale.toLanguageTag(), PreviewExecution.isPreview(request)));
+  }
+
+  /** Event-driven triggers accept one idempotent event per call. */
+  @PostMapping("/{id}/events")
+  public ResponseEntity<JsonNode> event(
+      @PathVariable String id,
+      @RequestHeader(value = "Idempotency-Key", required = false) UUID key,
+      @RequestBody(required = false) JsonNode input,
+      Locale locale,
+      jakarta.servlet.http.HttpServletRequest request) {
+    var event = CloudEvent.parse(input, key);
+    return ResponseEntity.accepted().body(
+        service.event(id, event.id(), event, locale.toLanguageTag(),
+            PreviewExecution.isPreview(request)));
+  }
+
+  @PostMapping("/{id}/runs/{runId}/cancel")
+  public JsonNode cancel(
+      @PathVariable String id,
+      @PathVariable UUID runId,
+      @RequestBody(required = false) JsonNode input,
+      Locale locale) {
+    return service.cancel(id, runId, input == null ? ScheduleJson.object() : input,
+        locale.toLanguageTag());
+  }
+
+  @PostMapping("/{id}/runs/{runId}/retry")
+  public ResponseEntity<JsonNode> retry(
+      @PathVariable String id,
+      @PathVariable UUID runId,
+      @RequestHeader("Idempotency-Key") UUID retryId,
+      Locale locale) {
+    return ResponseEntity.accepted().body(
+        service.retry(id, runId, retryId, locale.toLanguageTag()));
   }
 
   @GetMapping("/{id}/runs")

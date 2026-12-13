@@ -1,19 +1,72 @@
 import { definePanel, type DirectPanelPortType, type PanelMember } from "@ontomato/contracts/panel-manifest";
 import { productProjectionInputSchema, type BuiltinProductPanelInput, type BuiltinProductProjectionInput, type ProductPanelInput } from "@ontomato/contracts/product-panels";
+import type { GovernedProductKind, ProductStorageListRequest, StoredProductRecord } from "@ontomato/contracts/java-product-storage";
 import type { PoolClient } from "pg";
-import { beforeAll, expect, it, vi } from "vitest";
-import { installContentLayout } from "../../../content/layout";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resetBuiltinProductsRegistry, setBuiltinProductsRegistry } from "../../../infrastructure/builtin-product-registry";
 import {
   findPanelUsers, findProjectionPanelUsers, productReferenceKey, validateCurrentProductReferences,
   validateBuiltinProductReferences, validateObjectDetailPanelMapping, validatePersonalPlacement,
 } from "../references";
 
+const storage = vi.hoisted(() => ({
+  panels: [] as Array<{ id: string; domainId: string; definition: Record<string, unknown> }>,
+}));
+
+function toStoredRecord(domainId: string, kind: GovernedProductKind, id: string, definition: Record<string, unknown>): StoredProductRecord {
+  const now = new Date(0).toISOString();
+  return {
+    domainId,
+    kind,
+    id,
+    ownerId: "user-1",
+    name: typeof definition.name === "string" ? definition.name : "",
+    status: "ACTIVE",
+    revision: 1,
+    storageVersion: "1",
+    definition,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+vi.mock("../../../infrastructure/product-storage-client", async importOriginal => ({
+  ...await importOriginal<typeof import("../../../infrastructure/product-storage-client")>(),
+  getStoredProduct: async (domainId: string, kind: GovernedProductKind, id: string) => {
+    if (kind !== "PANEL") return undefined;
+    const found = storage.panels.find(item => item.domainId === domainId && item.id === id);
+    return found ? toStoredRecord(domainId, kind, found.id, found.definition) : undefined;
+  },
+  getStoredProducts: async (domainId: string, kind: GovernedProductKind, ids: readonly string[]) => {
+    const map = new Map<string, StoredProductRecord>();
+    if (kind !== "PANEL") return map;
+    for (const id of ids) {
+      const found = storage.panels.find(item => item.domainId === domainId && item.id === id);
+      if (found) map.set(id, toStoredRecord(domainId, kind, found.id, found.definition));
+    }
+    return map;
+  },
+  listStoredProducts: async (request: ProductStorageListRequest) => {
+    if (request.kind === "OBJECT_DETAIL" || request.kind !== "PANEL") return { items: [], total: 0 };
+    const matched = storage.panels.filter(item =>
+      (request.allDomains || item.domainId === request.domainId)
+      && (!request.ids || request.ids.includes(item.id)),
+    );
+    const items = matched.map(item => toStoredRecord(item.domainId, "PANEL", item.id, item.definition));
+    return { items, total: items.length };
+  },
+}));
 vi.mock("../../../infrastructure/postgres", () => ({ qualifiedTable: (name: string) => name }));
 vi.mock("../../app-builder/access", () => ({ assertAppBuilderAccess: async () => undefined }));
 vi.mock("../../product-governance/service-authentication", () => ({ requireProductGrant: async () => undefined }));
 
-beforeAll(() => {
-  installContentLayout({ runtimeRoot: process.cwd(), skillsRoot: process.cwd(), prompts: [], knowledgeRoot: process.cwd(), runtimeResources: [] });
+beforeEach(() => {
+  storage.panels = [];
+  resetBuiltinProductsRegistry();
+});
+
+afterEach(() => {
+  resetBuiltinProductsRegistry();
 });
 
 const owner = { domainId: "domain-1", userId: "user-1" };
@@ -45,15 +98,15 @@ const rows = [
 function storedClient(panels: { id: string; definition: unknown }[], preferences: unknown[] = [],
   projections: Record<string, BuiltinProductProjectionInput> = {},
 ): PoolClient {
-  const query = vi.fn(async (sql: string, params: string[]) => {
-    if (sql.includes("FROM product_panels")) return { rows: panels.map(panel => ({ ...panel, domainId: owner.domainId })) };
-    if (sql.includes("FROM product_object_details")) return { rows: [] };
+  storage.panels = panels.map(panel => ({
+    id: panel.id,
+    domainId: owner.domainId,
+    definition: panel.definition as Record<string, unknown>,
+  }));
+  const builtinProjections = new Map(Object.entries(projections));
+  setBuiltinProductsRegistry(new Map(), builtinProjections);
+  const query = vi.fn(async (sql: string) => {
     if (sql.includes("FROM user_preferences")) return { rows: preferences };
-    if (sql.includes("FROM builtin_product_projections")) {
-      const [id] = params;
-      const definition = projections[id];
-      return { rows: definition ? [{ id, definition, domainId: null, ownerId: null }] : [] };
-    }
     throw new Error(`Unexpected query: ${sql}`);
   });
   return { query } as unknown as PoolClient;
@@ -106,7 +159,7 @@ it.each(["app-ops-model", "sample-ontology-graph-panel", "missing-manifest"])("r
   const parent = { ...leaf, manifest: definePanel({ state: {}, members: { child: { target } } }) };
   const unavailable = { status: 404, code: "PRODUCT_UNAVAILABLE" };
   await expect(validateCurrentProductReferences(owner, viewer, "panel", "new-parent", parent, client)).rejects.toMatchObject(unavailable);
-  await expect(validateObjectDetailPanelMapping(owner.domainId, "Example", panelId, client)).rejects.toMatchObject(unavailable);
+  await expect(validateObjectDetailPanelMapping(owner.domainId, "Example", panelId, client, undefined)).rejects.toMatchObject(unavailable);
   await expect(validatePersonalPlacement(owner, viewer, parent, new Set(), "child", { id: "placement", target }, client)).rejects.toMatchObject(unavailable);
 });
 
@@ -203,4 +256,50 @@ it("protects the whole candidate group when a connected projection is updated", 
   await expect(validateCurrentProductReferences(owner, viewer, "projection", editableId,
     { ...platform, inputs: { target: businessType } }, client,
   )).rejects.toMatchObject({ status: 409, code: "PRODUCT_PORT_IN_USE" });
+});
+
+it("rejects an undeclared placement output when the read parameter is already mapped in data.params, while allowing an unmapped implicit parameter", async () => {
+  const stringType = { kind: "scalar", type: "string" } as const;
+  const staffPanel = (wiredInputs: PanelMember["inputs"]) => storedClient([{
+    id: "staff-page",
+    definition: {
+      ...leaf,
+      manifest: {
+        state: { search: { type: stringType } },
+        members: {
+          list: {
+            target: { projectionId: "staff-list" },
+            ...(wiredInputs ? { inputs: wiredInputs } : {}),
+            outputs: { search: { state: "search" } },
+          },
+        },
+      },
+    },
+  }]);
+
+  const mappedProjection = productProjectionInputSchema.parse({
+    ...projection,
+    componentId: "@ontomato/sdk:ObjectList",
+    inputs: { search: stringType },
+    outputs: {},
+    data: { rows: { source: { type: { kind: "ObjectType", id: "person" } }, read: "query", params: { search: { input: "search" } } } },
+  });
+  await expect(
+    validateCurrentProductReferences(owner, viewer, "projection", "staff-list", mappedProjection, staffPanel({ search: { state: "search" } })),
+  ).rejects.toMatchObject({
+    status: 409,
+    code: "PRODUCT_PORT_IN_USE",
+    message: expect.stringContaining("output 'search' does not match its connected field"),
+  });
+
+  const implicitProjection = productProjectionInputSchema.parse({
+    ...projection,
+    componentId: "@ontomato/sdk:ObjectList",
+    inputs: {},
+    outputs: {},
+    data: { rows: { source: { type: { kind: "ObjectType", id: "person" } }, read: "query", params: {} } },
+  });
+  await expect(
+    validateCurrentProductReferences(owner, viewer, "projection", "staff-list", implicitProjection, staffPanel(undefined)),
+  ).resolves.toBeUndefined();
 });

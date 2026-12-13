@@ -113,6 +113,15 @@ async function withAuthoring(api, kind, work) {
   }
 }
 
+// Who may use a definition after its first publication: only me (self), all domain members, or one object policy.
+function publicationAccess(value) {
+  if (value === "self") return { kind: "self" };
+  if (value === "domain") return { kind: "domain" };
+  const policyId = value.startsWith("policy:") ? value.slice("policy:".length) : "";
+  if (!policyId) die("--access requires self, domain, or policy:<policyId>");
+  return { kind: "policy", policyId };
+}
+
 async function runAuthorTest(author, input) {
   const { result } = await author("test", input);
   if (result.error) throw new Error(result.error);
@@ -225,18 +234,16 @@ async function assetCommand(api, prefix, argv) {
     return;
   }
   if (sub === "publish") {
-    if (rest.length !== 1) die(`${prefix} publish requires an id`);
-    if (prefix === "action") {
-      const response = await requestJson(api, "POST", "/action/setStatus", { ids: rest, status: "PUBLISHED" });
-      const [item] = response.data.items;
-      if (item.outcome !== "success") throw new Error(`${item.code ?? item.outcome}: ${item.error.message}`);
-      print(item.data);
-      return;
+    const access = prefix === "metricView" ? takeOption(rest, "--access") : null;
+    if (rest.length !== 1) {
+      die(prefix === "action" ? "Usage: action publish <id>" : "Usage: metric-view publish <id> [--access self|domain|policy:<policyId>]");
     }
-    const definition = (await requestJson(api, "POST", `/${prefix}/queryById`, { id: rest[0] })).data;
-    definition.status = "PUBLISHED";
-    const saved = (await requestJson(api, "POST", `/${prefix}/save`, definition)).data;
-    printData(await requestJson(api, "POST", `/${prefix}/queryById`, { id: saved.id }));
+    const body = { ids: rest, status: "PUBLISHED" };
+    if (access !== null) body.publicationAccess = publicationAccess(access);
+    const response = await requestJson(api, "POST", `/${prefix}/setStatus`, body);
+    const [item] = response.data.items;
+    if (item.outcome !== "success") throw new Error(`${item.code ?? item.outcome}: ${item.error.message}`);
+    print(item.data);
     return;
   }
   if (sub === "delete") {
@@ -304,13 +311,15 @@ async function componentCommand(api, [command, ...args]) {
   const id = definition.declaration?.componentId;
   if (revision !== null && (!id || !Number.isSafeInteger(Number(revision)) || Number(revision) <= 0))
     die("Component update requires a saved component ID and a positive revision");
-  if (revision === null && !publicationAccess)
-    die('Component registration requires publicationAccess in component.json: {"kind":"domain"} or {"kind":"policy","policyId":"..."}');
-  const body = { ...definition, source: { template, module }, ...(revision === null ? { publicationAccess } : { revision: Number(revision) }) };
+  const body = {
+    ...definition,
+    source: { template, module },
+    ...(revision === null ? (publicationAccess ? { publicationAccess } : {}) : { revision: Number(revision) }),
+  };
   const { component } = await workbench(api, revision === null ? "POST" : "PUT", domainComponentPath(revision === null ? undefined : id), body);
   if (!id) {
     definition.declaration.componentId = component.declaration.componentId;
-    fs.writeFileSync(file, JSON.stringify({ ...definition, publicationAccess }, null, 2) + "\n");
+    fs.writeFileSync(file, JSON.stringify({ ...definition, ...(publicationAccess ? { publicationAccess } : {}) }, null, 2) + "\n");
   }
   print({ componentId: component.declaration.componentId, revision: component.revision });
 }
@@ -559,11 +568,11 @@ function usage() {
   metric-view find <class> [<question>]
   metric-view get <id>
   metric-view save <json|@file>
-  metric-view publish <id>
+  metric-view publish <id> [--access self|domain|policy:<policyId>]   # optional; defaults to self on first publication
   metric-view delete <id>
   action context
   action trial <id> [--sample <json|@file>] [--parameters <json|@file>]
-  action find|get|save|publish|delete ...   (same arguments as metric-view)
+  action find|get|save|publish|delete ...   (same arguments as metric-view, without --access)
   action re-explain [--missing] [--id <id> ...]
   action execute <id> [<param json|@file>] [--file <path> ...]`);
 }

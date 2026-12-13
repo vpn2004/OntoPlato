@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { AGENT_DEFINITION, isPlatformFormSaveOperation, platformFormSaveOperations, platformObjectTypes } from "@ontomato/contracts/platform-object-types";
-import { configureI18n } from "../../../i18n";
-import { en, enLocaleMeta } from "../../../i18n/locales/en";
+import { en } from "../../../i18n/locales/en";
 
 const rawRef = vi.hoisted(() => ({
   zodToJsonSchema: undefined as typeof zodToJsonSchema | undefined,
@@ -23,13 +22,9 @@ import {
   describeServerOperation, operationDeclaration, registeredPanelOperation,
 } from "../server-operations";
 import { operationHost } from "../operation-host";
+import { declaredServerOperation } from "../declared-operation-executor";
+import type { DeclaredOperation } from "../owner-operation";
 
-configureI18n({
-  defaultLocale: "en",
-  appTextLocale: "en",
-  languageSwitchEnabled: true,
-  packs: { en: { ...enLocaleMeta, messages: en } },
-});
 
 const zodToJsonSchemaSpy = vi.mocked(zodToJsonSchema);
 
@@ -79,5 +74,39 @@ describe("server-operations schema caching", () => {
       const reg = registeredPanelOperation(id);
       if (reg) expect(reg.handler.kind === "form.save").toBe(isPlatformFormSaveOperation(id));
     }
+  });
+});
+
+describe("declared operation target keys", () => {
+  const declaration: DeclaredOperation = {
+    id: "fixture.update", objectType: "platform:Fixture", labelKey: "label", permission: "fixture.update",
+    kind: "action", effect: "write", batch: false, target: { source: "input", input: "item" },
+    inputSchema: { type: "object" }, resultSchema: { type: "object" },
+  };
+  const compile = (operation: DeclaredOperation) =>
+    declaredServerOperation(operation, { operations: [operation], text: (_locale, key) => key }, {});
+  const target = (objectType: string, primaryKey: string) => ({ kind: "object", objectType, primaryKey });
+
+  it("applies the same literal primary key to each supported target type", () => {
+    const literal = { const: "legacy:fixed" };
+    const single = compile({ ...declaration, targetKey: literal });
+    const multiple = compile({
+      ...declaration, targetKey: literal,
+      targetTypes: { platformTypes: [declaration.objectType, "platform:OtherFixture"] },
+    });
+    expect(single.targetSchema.safeParse(target(declaration.objectType, literal.const)).success).toBe(true);
+    expect(multiple.targetSchema.safeParse(target(declaration.objectType, literal.const)).success).toBe(true);
+    expect(multiple.targetSchema.safeParse(target("platform:OtherFixture", literal.const)).success).toBe(true);
+    expect(multiple.targetSchema.safeParse(target("platform:OtherFixture", "legacy:other")).success).toBe(false);
+    expect(multiple.targetSchema.safeParse(target("platform:Unknown", literal.const)).success).toBe(false);
+  });
+
+  it("uses a fixed form's primary key ahead of a declared target key format", () => {
+    const form = compile({
+      ...declaration, kind: "form.save", target: { source: "draft" }, targetKey: { format: "uuid" },
+      fixedForm: { read: "form", primaryKey: "legacy:singleton" },
+    });
+    expect(form.targetSchema.safeParse(target(declaration.objectType, "legacy:singleton")).success).toBe(true);
+    expect(form.targetSchema.safeParse(target(declaration.objectType, "11111111-1111-4111-8111-111111111111")).success).toBe(false);
   });
 });

@@ -1,7 +1,5 @@
 import { expect, it } from "vitest";
-import { englishMessages } from "@ontomato/ontology-manager/i18n";
-import { enterpriseMessages } from "../language";
-import { objectViewMessages } from "../locales/object-views";
+import { englishMessages, managerMessages, objectViewMessages } from "@ontomato/platform-core/ontology-i18n";
 
 it("assembles every object view translation with matching interpolation parameters", () => {
   const keys = Object.keys(englishMessages.ontology).filter(key => key.startsWith("ov")) as Array<keyof typeof objectViewMessages["zh-CN"]>;
@@ -11,7 +9,7 @@ it("assembles every object view translation with matching interpolation paramete
     for (const key of keys) {
       expect(messages[key].trim()).not.toBe("");
       expect(parameters(messages[key])).toEqual(parameters(englishMessages.ontology[key]));
-      expect(enterpriseMessages[locale].ontology[key]).toBe(messages[key]);
+      expect(managerMessages[locale].ontology[key]).toBe(messages[key]);
     }
   }
 });

@@ -6,14 +6,13 @@ import en from "element-plus/es/locale/lang/en";
 import { definePanel } from "@ontomato/contracts/panel-manifest";
 import type { ApplicationOpenResponse, ApplicationPanelUse, ProductPanel } from "@ontomato/contracts/product-panels";
 import { platformRoutes } from "@ontomato/platform-shell/routes";
-import { provideApplicationFrame, type PanelHostPort } from "@ontomato/platform-shell";
-import { installWorkbenchI18n, workbenchI18n } from "@ontomato/workbench-ui/i18n";
-import publicEn from "@ontomato/workbench-ui/locales/en";
-import { installAuthHost } from "@ontomato/workbench-ui/utils/auth";
+import { provideApplicationFrame } from "@ontomato/platform-shell";
+import { type PanelHostPort } from "@ontomato/panel-runtime";
+import { installWorkbenchI18n, workbenchI18n } from "@ontomato/platform-core/i18n";
 import PlatformLayout from "../PlatformLayout.vue";
 import PanelApplicationRoute from "../pages/PanelApplicationRoute.vue";
 import { resetApplicationCatalog, useApplicationCatalog } from "../catalog";
-import { clearPanelDefinitionCache } from "../panel-definition-cache";
+import { clearPanelDefinitionCache } from "@ontomato/panel-runtime";
 import { installCatalogueEntryGuard } from "../entry-access";
 import { panelEntryGuard, unknownAddressRoute } from "../panel-entries";
 import type { PlatformAppDeclaration } from "../apps";
@@ -39,13 +38,13 @@ vi.mock("@ontomato/foundation-ui/visibility", () => ({
   },
 }));
 
-vi.mock("@ontomato/workbench-ui/features/workbench/assistant-host", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@ontomato/workbench-ui/features/workbench/assistant-host")>(),
+vi.mock("@ontomato/platform-core/assistant-host", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@ontomato/platform-core/assistant-host")>(),
   createAssistantClient: () => ({ sessionRuns: { subscribe: vi.fn(), detach: vi.fn() } }),
 }));
 
-vi.mock("@ontomato/platform-shell", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@ontomato/platform-shell")>()),
+vi.mock("@ontomato/panel-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@ontomato/panel-runtime")>()),
   PanelHost: defineComponent({
     name: "SourceCallingPanelHost",
     props: {
@@ -128,13 +127,13 @@ const relationsUse: ApplicationPanelUse = {
 };
 
 const layoutLabels = {
-  back: "Back", more: "More", collapse: "Collapse",
+  more: "More", collapse: "Collapse",
   expandRail: "Expand", collapseRail: "Collapse",
   applications: "Apps", home: "Home", builtApplication: "Built", brand: "Ontomato",
   account: "Account", language: "Language", theme: { light: "Light", dark: "Dark" },
+  apiKeys: "API keys",
   signOut: "Sign out", opensInNewTab: "New tab", openStandalone: "Open standalone",
   pages: "Pages", save: "Save", discard: "Discard", unsavedChanges: "Unsaved",
-  copyExternalLink: "Copy link", externalLinkCopied: "Copied",
 };
 function openResponse(
   applicationId: string,
@@ -165,23 +164,8 @@ function openResponse(
 }
 
 beforeAll(() => {
-  installAuthHost({
-    getToken: () => "tok",
-    getApiKey: () => null,
-    responseStatusError: () => null,
-    getUserInfo: () => ({ userId: "u-1", userName: "Ada", domainId: "domain-1", loginCode: "ada" }),
-    verifySessionOnce: () => Promise.resolve("valid"),
-    handleAuthExpired: () => {},
-  });
-  installWorkbenchI18n({
-    supported: ["en"],
-    defaultLocale: "en",
-    initialLocale: "en",
-    switchEnabled: false,
-    save: null,
-    messages: { en: publicEn },
-    elementLocale: () => en,
-  });
+
+  installWorkbenchI18n();
 });
 
 beforeEach(() => {

@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { effectScope, nextTick, ref } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
-import { installAuthHost } from "@ontomato/workbench-ui/utils/auth";
-import { installWorkbenchI18n } from "@ontomato/workbench-ui/i18n";
-import publicEn from "@ontomato/workbench-ui/locales/en";
+import { installWorkbenchI18n } from "@ontomato/platform-core/i18n";
+import publicEn from "@ontomato/platform-core/locales/en";
 import en from "element-plus/es/locale/lang/en";
 import type { DirectPanelMount } from "@ontomato/apps-sdk/direct";
 import { definePanel, panelObjectRefSchema } from "@ontomato/contracts/panel-manifest";
@@ -11,7 +10,7 @@ import { PANEL_NESTED_READ_PATH, PANEL_PERSONAL_STATE_PATH, PANEL_PERSONAL_STATE
 import { DASHBOARD_CARD, FAVORITE, PRODUCT_PANEL, PRODUCT_PROJECTION } from "@ontomato/contracts/platform-object-types";
 import { TRIGGER } from "@ontomato/contracts/panel-client-requests";
 import type { ApplicationPanelUse, ProductProjection } from "@ontomato/contracts/product-panels";
-import { usePanelInstance, type PanelHostLabels } from "@ontomato/platform-shell";
+import { usePanelInstance, type PanelHostLabels } from "@ontomato/panel-runtime";
 import type { PlatformPreferences } from "@ontomato/platform-admin";
 import { installAppHost } from "../app-host";
 import {
@@ -19,8 +18,8 @@ import {
   getCachedProjection,
   setCachedPanel,
   setCachedProjection,
-} from "../panel-definition-cache";
-import { builtinFramePanelHost, cachedApplicationFrameManifest, framePanelHost, panelHostPaths, platformPanelHost, readPanelData, resolveApplicationEntry } from "../panel-host";
+} from "@ontomato/panel-runtime";
+import { appCandidatePanelHost, builtinFramePanelHost, cachedApplicationFrameManifest, framePanelHost, panelHostPaths, platformPanelHost, readPanelData, resolveApplicationEntry } from "@ontomato/panel-runtime";
 
 /*
  * The panel host's addresses (design 10.3): each request goes to the owner it belongs to, and the two owners differ.
@@ -31,25 +30,10 @@ import { builtinFramePanelHost, cachedApplicationFrameManifest, framePanelHost, 
  * so the addresses themselves are asserted here.
  */
 
-installAuthHost({
-  getToken: () => null,
-  getApiKey: () => null,
-  responseStatusError: () => null,
-  getUserInfo: () => null,
-  verifySessionOnce: () => Promise.resolve("valid"),
-  handleAuthExpired: () => {},
-});
+
 
 // The request layer sends the reader's language with every call, so the page it is called from has one installed.
-installWorkbenchI18n({
-  supported: ["en"],
-  defaultLocale: "en",
-  initialLocale: "en",
-  switchEnabled: false,
-  save: null,
-  messages: { en: publicEn },
-  elementLocale: () => en,
-});
+installWorkbenchI18n();
 
 const requested: { method: string; url: string }[] = [];
 let subscriptionSignal: AbortSignal | undefined;
@@ -230,7 +214,7 @@ describe("the panel host's addresses", () => {
   });
 
   it("sends each read to the address its owner serves", async () => {
-    const { candidatePanelHost, panelAuthorDefinitions, platformPanelHost, resolveApplicationEntry } = await import("../panel-host");
+    const { candidatePanelHost, panelAuthorDefinitions, platformPanelHost, resolveApplicationEntry } = await import("@ontomato/panel-runtime");
     const use = { id: "use-a", names: { en: "use-a" }, pageKey: "tasks", panelId: "panel-a", path: "/applications/app-a/tasks", };
     const port = platformPanelHost("app-a", use, () => {});
     // Java resolves the entry an address opens; what it answers is the stand-in's business here.
@@ -310,7 +294,7 @@ it.each([403, 404, "bad-frame"] as const)("reports %s and stops instead of reope
     ? new Response("data: {}\n\n", { headers: { "Content-Type": "text/event-stream" } })
     : Response.json({ error: { message: "Panel unavailable" } }, { status: refusal }));
   vi.stubGlobal("fetch", request);
-  const { panelAuthorDefinitions } = await import("../panel-host");
+  const { panelAuthorDefinitions } = await import("@ontomato/panel-runtime");
   const observer = panelAuthorDefinitions().observe([target], () => {}, onError);
   try {
     await vi.waitFor(() => expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message:
@@ -331,7 +315,7 @@ it("backs off consecutive failures, resets on a snapshot, and cancels a pending 
     .mockResolvedValueOnce(new Response(null, { status: 429 }))
     .mockImplementation(async () => new Response(new ReadableStream(), { headers }));
   vi.stubGlobal("fetch", request);
-  const { panelAuthorDefinitions } = await import("../panel-host");
+  const { panelAuthorDefinitions } = await import("@ontomato/panel-runtime");
   const onRevision = vi.fn();
   vi.useFakeTimers();
   const observer = panelAuthorDefinitions().observe([target], onRevision, error => { throw error; });
@@ -1670,8 +1654,8 @@ describe("dynamic and nested member projection access verification", () => {
   });
 
   it("strips @ontomato/sdk: prefix via memberComponentId before preloading bundled projection components", async () => {
-    const appsSdkDirect = await import("@ontomato/apps-sdk/direct");
-    const preloadSpy = vi.spyOn(appsSdkDirect, "preloadCatalogueComponents").mockResolvedValue(undefined);
+    const panelRuntimeDirect = await import("@ontomato/panel-runtime/direct");
+    const preloadSpy = vi.spyOn(panelRuntimeDirect, "preloadCatalogueComponents").mockResolvedValue(undefined);
     clearPanelDefinitionCache();
     const use: ApplicationPanelUse = {
       id: "use-preload",
@@ -1869,6 +1853,163 @@ describe("dynamic and nested member projection access verification", () => {
     } finally {
       createSpy.mockRestore();
       revokeSpy.mockRestore();
+      clearPanelDefinitionCache();
+    }
+  });
+
+  it("appCandidatePanelHost reads candidate-supplied projections directly without fetching formal projections or tearing down on definition-stream 404", async () => {
+    clearPanelDefinitionCache();
+    const requestedUrls: string[] = [];
+    const streamPayloads: unknown[] = [];
+
+    const formalProjection: ProductProjection = {
+      id: "formal-shared-proj",
+      revision: 1,
+      name: "Formal Shared",
+      description: "",
+      visibility: "domain",
+      domainId: "domain-1",
+      ownerId: "owner-1",
+      editable: true,
+      createdAt: "2026-11-18T00:00:00.000Z",
+      updatedAt: "2026-11-18T00:00:00.000Z",
+      componentId: "@ontomato/sdk:ObjectSummary",
+      inputs: {},
+      outputs: {},
+      config: { title: "From Formal DB" },
+      data: {},
+      operations: {},
+    };
+
+    const candidateLocalProjection = {
+      name: "Workspace Local Summary",
+      description: "Edited in workspace",
+      visibility: "domain" as const,
+      componentId: "@ontomato/sdk:ObjectSummary",
+      inputs: {},
+      outputs: {},
+      config: { title: "From Workspace Candidate" },
+      data: {},
+      operations: {},
+    };
+
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://localhost");
+      requestedUrls.push(`${init?.method ?? "GET"} ${url.pathname}`);
+      if (url.pathname === panelHostPaths.definitionStream) {
+        streamPayloads.push(JSON.parse(String(init?.body ?? "{}")));
+        return Response.json({ error: { message: "Projection 'formal-shared-proj' does not exist" } }, { status: 404 });
+      }
+      if (url.pathname === `/api/product-projections/${formalProjection.id}`) {
+        return Response.json({ projection: formalProjection });
+      }
+      if (url.pathname === "/api/product-projections/local-edited-proj") {
+        return Response.json({ error: { message: "Should never fetch formal DB for candidate projection" } }, { status: 404 });
+      }
+      if (url.pathname === panelHostPaths.read || url.pathname === panelHostPaths.readBatch) {
+        return Response.json({ status: "empty" });
+      }
+      return Response.json({});
+    });
+
+    const hostLabels: PanelHostLabels = {
+      notStarted: "Not started",
+      failures: { fileUnavailable: "Unavailable", scriptThrew: "Threw", scriptRejected: "Rejected" },
+      content: { styleOutside: "Outside" },
+      refresh: "Refresh",
+    };
+
+    // Case 1: Only local candidate projection -> zero /api/product-projections/* fetches and zero definition-stream calls.
+    const localOnlyCandidate = {
+      kind: "app-candidate" as const,
+      app: { id: "draft-app", ref: "working", entryId: "main" },
+      panel: {
+        manifest: definePanel({
+          state: {},
+          members: { summary: { target: { projectionId: "local-edited-proj" } } },
+        }),
+        content: {
+          html: '<div id="app"><Projection slot="summary" /></div>',
+        },
+      },
+      projections: {
+        "local-edited-proj": { projection: candidateLocalProjection },
+      },
+      previewContext: { kind: "preview" as const },
+    };
+
+    const scope1 = effectScope();
+    try {
+      const view = scope1.run(() => usePanelInstance(appCandidatePanelHost(localOnlyCandidate, "main"), {
+        labels: hostLabels,
+        label: () => "Draft Preview",
+        address: () => "/app-preview/draft-app/working/main",
+        initial: () => ({}),
+      }))!;
+      await view.ready;
+      const resolved = await (view.direct.value!.mount as DirectPanelMount).instance.projectionOf("summary");
+      expect(resolved.id).toBe("local-edited-proj");
+      expect(resolved.name).toBe("Workspace Local Summary");
+      expect(resolved.config).toEqual({ title: "From Workspace Candidate" });
+      expect(requestedUrls.filter(u => u.includes("/product-projections/"))).toEqual([]);
+      expect(streamPayloads).toEqual([]);
+      expect(view.error.value).toBe("");
+      expect(view.displayLoad.value).toEqual({ status: "ready" });
+    } finally {
+      scope1.stop();
+    }
+
+    // Case 2: Mixed local + formal projection -> formal projection falls back to /product-projections and subscribes ONLY to formal; stream 404 does not destroy preview.
+    requestedUrls.length = 0;
+    streamPayloads.length = 0;
+    const mixedCandidate = {
+      kind: "app-candidate" as const,
+      app: { id: "mixed-app", ref: "working", entryId: "main" },
+      panel: {
+        manifest: definePanel({
+          state: {},
+          members: {
+            localSummary: { target: { projectionId: "local-edited-proj" } },
+            formalSummary: { target: { projectionId: formalProjection.id } },
+          },
+        }),
+        content: {
+          html: '<div id="app"><Projection slot="localSummary" /><Projection slot="formalSummary" /></div>',
+        },
+      },
+      projections: {
+        "local-edited-proj": { projection: candidateLocalProjection },
+      },
+      previewContext: { kind: "preview" as const },
+    };
+
+    const scope2 = effectScope();
+    try {
+      const view = scope2.run(() => usePanelInstance(appCandidatePanelHost(mixedCandidate, "main"), {
+        labels: hostLabels,
+        label: () => "Mixed Preview",
+        address: () => "/app-preview/mixed-app/working/main",
+        initial: () => ({}),
+      }))!;
+      await view.ready;
+      const mount = view.direct.value!.mount as DirectPanelMount;
+      const [localResolved, formalResolved] = await Promise.all([
+        mount.instance.projectionOf("localSummary"),
+        mount.instance.projectionOf("formalSummary"),
+      ]);
+      expect(localResolved.name).toBe("Workspace Local Summary");
+      expect(formalResolved.name).toBe("Formal Shared");
+      await vi.waitFor(() => expect(streamPayloads).toEqual([
+        { targets: [{ kind: "projection", id: formalProjection.id }] },
+      ]));
+      expect(requestedUrls).not.toContain("GET /api/product-projections/local-edited-proj");
+      expect(requestedUrls).toContain(`GET /api/product-projections/${formalProjection.id}`);
+      // Even though definition-stream returned 404, the preview remains mounted and error-free.
+      expect(view.error.value).toBe("");
+      expect(view.direct.value).not.toBeNull();
+      expect(view.displayLoad.value).toEqual({ status: "ready" });
+    } finally {
+      scope2.stop();
       clearPanelDefinitionCache();
     }
   });

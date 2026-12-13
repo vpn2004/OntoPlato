@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { RuntimeJsonValue } from "@ontomato/contracts/agent-runtime-values";
+import { randomId } from "@ontomato/contracts/random-id";
 import type { PanelConversationEntry } from "@ontomato/contracts/panel-conversation-entry";
 import type { PanelRowOperationAvailability, PanelRowOperationsMap } from "@ontomato/contracts/panel-host";
 import type { PanelOwnerOperationDescriptor } from "@ontomato/contracts/panel-operations";
@@ -10,15 +11,15 @@ import {
   panelRowOperationKey,
 } from "@ontomato/contracts/panel-projection";
 import { DataState, type DataStateResult } from "@ontomato/foundation-ui/data-state";
-import { usePanelContext, useProjectionForm, useProjectionSlot } from "../panel/context";
-import type { PanelFormAdapter, PanelFormHandle } from "../panel/forms";
-import { useMember, useMemberData, useMemberOperations, useMemberOutput, useMemberParam } from "../panel/member";
-import { admittedOperations } from "../panel/member-operations";
-import type { PlatformObjectRecord } from "../panel/platform-objects";
-import { projectionElement } from "../panel/projection-element";
-import { stateObject, type PanelFieldValue } from "../panel/state";
+import { usePanelContext, useProjectionForm, useProjectionSlot } from "@ontomato/panel-runtime/core/context";
+import type { PanelFormAdapter, PanelFormHandle } from "@ontomato/panel-runtime/core/forms";
+import { useMember, useMemberData, useMemberOperations, useMemberOutput, useMemberParam } from "@ontomato/panel-runtime/core/member";
+import { admittedOperations } from "@ontomato/panel-runtime/core/member-operations";
+import type { PlatformObjectRecord } from "@ontomato/panel-runtime/core/platform-objects";
+import { projectionElement } from "@ontomato/panel-runtime/core/projection-element";
+import { stateObject, type PanelFieldValue } from "@ontomato/panel-runtime/core/state";
 import { useCollectionData } from "./collection-data";
-import { useDataStateLabels } from "./data-state-labels";
+import { useDataStateLabels } from "@ontomato/panel-runtime/core/data-state-labels";
 import {
   buildGroupedGridGroups,
   buildLayoutChangePayload,
@@ -65,14 +66,14 @@ import type {
   ObjectListRef,
   ObjectListRowActionPrefill,
   ObjectListRowActions as ObjectListRowActionsConfig,
-} from "./object-list-types";
+} from "@ontomato/panel-runtime/core/object-list-types";
 import ObjectListRowActions, { type ResolvedRowActionItem } from "./ObjectListRowActions.vue";
 import {
   formatOperationOutcome,
   resolveOperationInputFields,
-} from "./operation-dispatch";
-import { isActionValuesEnvelope, wrapActionOperationInput, type OperationInputField } from "./operation-input-schema";
-import { stageOperationUploads } from "../panel/operation-uploads";
+} from "@ontomato/panel-runtime/core/operation-dispatch";
+import { isActionValuesEnvelope, wrapActionOperationInput, type OperationInputField } from "@ontomato/panel-runtime/core/operation-input-schema";
+import { stageOperationUploads } from "@ontomato/panel-runtime/core/operation-uploads";
 import { displayFieldText, recordFieldDisplayValue } from "./record-field";
 import OperationInputDialog from "./OperationInputDialog.vue";
 
@@ -557,6 +558,21 @@ async function saveDraft(): Promise<unknown> {
 }
 
 if (props.saveOperation) {
+  const formInstanceId = ref(randomId());
+  let editGeneration = 0;
+  watch(internalDraftValues, () => {
+    editGeneration += 1;
+  }, { flush: "sync" });
+  watch(
+    () => (containerRecord.value ? `${containerRecord.value.className}:${containerRecord.value.primaryKey}` : null),
+    (next, prev) => {
+      if (next !== prev) {
+        formInstanceId.value = randomId();
+        editGeneration += 1;
+      }
+    },
+    { flush: "sync" },
+  );
   const draftIdentity = () => JSON.stringify([panel.instance.memberPathOf(slot.slot), member.inputs.value]);
   const draftInputStateKeys = () => {
     const declaration = panel.manifest.members[slot.slot];
@@ -634,10 +650,12 @@ if (props.saveOperation) {
         internalDraftValues.value = draft ? { ...(draft as Record<string, RuntimeJsonValue>) } : null;
       },
     },
+    revision: () => editGeneration,
     snapshot: () => {
       const target = containerRecord.value;
       if (!target && isRecordMode) return null;
       return {
+        formInstanceId: formInstanceId.value,
         dirty: hasInternalDraft.value,
         values: internalDraftValues.value ?? {},
         dirtyFields: Object.keys(internalDraftValues.value ?? {}),

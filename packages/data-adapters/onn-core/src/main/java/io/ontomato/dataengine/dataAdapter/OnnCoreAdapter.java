@@ -93,6 +93,15 @@ public final class OnnCoreAdapter implements DataAdapter, ConditionalObjectWrite
     public Map<String, Object> readOntology() throws Exception { return new OnnCoreSchema(client.schema()).ontology(); }
     public String objectPrimaryKey(Map<String, Object> classDef) { return "id"; }
     public void validateClassNameFormat(String className) { OnnCoreSchema.validatePath(className); }
+    @Override
+    public Optional<ClassNameRejection> rejectClassName(String className) {
+        try {
+            OnnCoreSchema.validatePath(className);
+            return Optional.empty();
+        } catch (IllegalArgumentException e) {
+            return Optional.of(ClassNameRejection.IDENTIFIER);
+        }
+    }
     public void validatePrimaryKeyName(String attrName) throws Exception {
         if (!"id".equals(attrName)) throw new IllegalArgumentException("ONN Core object identity is the reserved id field");
     }

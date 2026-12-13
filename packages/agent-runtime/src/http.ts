@@ -1,4 +1,4 @@
-import { agentUserQuestionRequestSchema } from "@ontomato/contracts/agent-user-questions";
+import { agentSessionNoticeRequestSchema, agentUserQuestionRequestSchema } from "@ontomato/contracts/agent-user-questions";
 import { presentationBindingSchema } from "@ontomato/contracts/agent-presentation";
 import { Readable } from "node:stream";
 import { agentInputSchema, agentRunContextSchema, agentRefSchema, agentActorRefSchema,agentChannelCommandSchema,agentAuthoritySchema,agentCredentialSchema } from "@ontomato/contracts/agent-channel";
@@ -23,6 +23,7 @@ import {
   runtimeEventSubscriptionSchema,
   runtimeSessionStatusesRequestSchema,
   runtimeRunMessagesRequestSchema,
+  runtimeRunMessageSearchRequestSchema,
   runtimeRunStatusQuerySchema,
 } from "@ontomato/contracts/agent-runtime";
 import { runtimeIdSchema } from "@ontomato/contracts/agent-runtime-values";
@@ -36,9 +37,24 @@ import { chatModelSelectionCheckRequestSchema, reasoningSelectionSchema } from "
 import { runtimeEmbeddingsRequestSchema } from "@ontomato/contracts/runtime-embeddings";
 import { litellmEntry } from "./model";
 import { SESSION_FILE_MAX_BYTES } from "@ontomato/contracts/session-file";
+import { USER_ATTACHMENT_MAX_BYTES, userAttachmentSchema } from "@ontomato/contracts/user-attachments";
 
-const maxSessionFileBase64Length = Math.ceil(SESSION_FILE_MAX_BYTES / 3) * 4;
+const base64Length = (bytes: number) => Math.ceil(bytes / 3) * 4;
+const maxSessionFileBase64Length = base64Length(SESSION_FILE_MAX_BYTES);
 const sessionFileUploadSchema = z.object({ bytes: z.string() }).strict();
+const maxUserAttachmentBase64Length = base64Length(USER_ATTACHMENT_MAX_BYTES);
+const userAttachmentUploadSchema = z.object({ name: z.string(), bytes: z.string() }).strict();
+/** The bytes of canonical base64 (no whitespace, exact padding), else null. */
+function canonicalBase64(encoded: string) {
+  if (encoded.length % 4 !== 0) return null;
+  const bytes = Buffer.from(encoded, "base64");
+  return bytes.toString("base64") === encoded ? bytes : null;
+}
+const domainIdParamSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine((value) => !/[\0/\\\r\n]/.test(value) && value !== "." && value !== "..", "Invalid domainId");
 
 function readEventSubscription(query: Request["query"]) {
   const { afterSeq } = query;
@@ -102,6 +118,7 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
   const scope = (req: Request) => {
     const { host, correlationId } = identity(req);
     const headers = runtimeRequestHeadersSchema.parse(req.headers);
+    runtime.assertDomainNotDeleting?.(headers["x-domain-id"]);
     updateServiceLogContext({ domainId: headers["x-domain-id"] });
     return {
       host,
@@ -114,20 +131,52 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
     (req: Request, res: Response, next: NextFunction) => {
       void fn(req, res).catch(next);
     };
+  // Platform-level domain lifecycle cleanup across all hosts; idempotent and safe to replay.
+  app.delete(
+    "/v1/domains/:domainId",
+    route(async (req, res) => {
+      const { host } = identity(req);
+      if (!host.domainLifecycle && !host.domainSkills) {
+        throw new RuntimeError(
+          403,
+          "FORBIDDEN",
+          "Domain lifecycle management capability is required",
+        );
+      }
+      const domainId = domainIdParamSchema.parse(req.params.domainId);
+      updateServiceLogContext({ domainId });
+      await runtime.deleteDomain(domainId);
+      res.status(204).end();
+    }),
+  );
   // Allow JSON syntax and formatting in addition to a full-size encoded file.
   app.post("/v1/sessions/:sessionId/files", express.json({ limit: maxSessionFileBase64Length + 1024 }), route(async (req, res) => {
     const ctx = scope(req), sessionId = runtimeIdSchema.parse(req.params.sessionId);
     const { bytes: encoded } = sessionFileUploadSchema.parse(req.body);
     if (encoded.length > maxSessionFileBase64Length)
       throw new RuntimeError(413, "SESSION_FILE_TOO_LARGE", "The session file exceeds the size limit");
-    if (encoded.length === 0 || encoded.length % 4 !== 0)
-      throw new RuntimeError(400, "INVALID_SESSION_FILE", "Expected a nonempty canonical base64 file");
-    const bytes = Buffer.from(encoded, "base64");
-    if (bytes.toString("base64") !== encoded)
+    const bytes = canonicalBase64(encoded);
+    if (!bytes?.length)
       throw new RuntimeError(400, "INVALID_SESSION_FILE", "Expected a nonempty canonical base64 file");
     if (bytes.length > SESSION_FILE_MAX_BYTES)
       throw new RuntimeError(413, "SESSION_FILE_TOO_LARGE", "The session file exceeds the size limit");
     res.status(201).json(await runtime.stageFile(ctx.scope, sessionId, bytes));
+  }));
+  // Room for JSON syntax and a file name next to a full-size encoded file.
+  app.post("/v1/sessions/:sessionId/inputs", express.json({ limit: maxUserAttachmentBase64Length + 4096 }), route(async (req, res) => {
+    const ctx = scope(req), sessionId = runtimeIdSchema.parse(req.params.sessionId);
+    const { name, bytes: encoded } = userAttachmentUploadSchema.parse(req.body);
+    const tooLarge = () => new RuntimeError(413, "USER_ATTACHMENT_TOO_LARGE", "The file exceeds the size limit");
+    if (encoded.length > maxUserAttachmentBase64Length) throw tooLarge();
+    const bytes = canonicalBase64(encoded);
+    if (!bytes) throw new RuntimeError(400, "INVALID_USER_ATTACHMENT", "Expected a canonical base64 file");
+    if (bytes.length > USER_ATTACHMENT_MAX_BYTES) throw tooLarge();
+    res.status(201).json(await runtime.writeInput(ctx.scope, sessionId, name, bytes));
+  }));
+  app.get("/v1/sessions/:sessionId/inputs/content", route(async (req, res) => {
+    const ctx = scope(req), sessionId = runtimeIdSchema.parse(req.params.sessionId);
+    const file = await runtime.readInput(ctx.scope, sessionId, userAttachmentSchema.shape.path.parse(req.query.path));
+    res.type(file.mediaType).send(file.bytes);
   }));
   // Code execution may carry base64-encoded Action file inputs (up to 40MB raw total); keep 32mb global default for all other routes.
   app.post(
@@ -202,7 +251,20 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
       preferLowestReasoning: z.boolean().optional(),
       systemPrompt: z.string().nullish(),
       prompt: z.string().min(1),
+      image: z.object({
+        mime: z.enum(["image/png", "image/jpeg", "image/webp"]),
+        bytes: z.string().max(2_097_152).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+      }).strict().optional(),
     }).strict().parse(req.body);
+    if (body.image) {
+      const bytes = Buffer.from(body.image.bytes, "base64");
+      const mime = bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? "image/png"
+        : bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255])) ? "image/jpeg"
+          : bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP" ? "image/webp" : null;
+      if (mime !== body.image.mime || bytes.toString("base64") !== body.image.bytes) {
+        throw new RuntimeError(400, "INVALID_MODEL_IMAGE", "Image bytes do not match the declared format");
+      }
+    }
     const config = await runtime.models.resolveChat(
       ctx.scope.domainId,
       body.model ?? null,
@@ -212,10 +274,12 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
     const controller = new AbortController();
     res.on("close", () => controller.abort());
     const lease = await runtime.gateway.lease({ [config.name]: litellmEntry(config) });
-    const messages: Array<{ role: "system" | "user"; content: string }> = [];
+    const messages: Parameters<typeof runtime.gateway.chatMessages>[2] = [];
     if (body.systemPrompt && body.systemPrompt.trim())
       messages.push({ role: "system", content: body.systemPrompt });
-    messages.push({ role: "user", content: body.prompt });
+    messages.push({ role: "user", content: body.image
+      ? [{ type: "text", text: body.prompt }, { type: "image_url", image_url: { url: `data:${body.image.mime};base64,${body.image.bytes}` } }]
+      : body.prompt });
     try {
       const result = await runtime.gateway.chatMessages(lease, config.name, messages, ctx.correlationId, controller.signal);
       if (!controller.signal.aborted) res.json(result);
@@ -323,14 +387,17 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
     "/v1/skills",
     route(async (req, res) => {
       const { host } = identity(req);
+      const domain =
+        typeof req.headers["x-domain-id"] === "string"
+          ? req.headers["x-domain-id"]
+          : undefined;
+      if (domain) runtime.assertDomainNotDeleting?.(domain);
       res
         .status(201)
         .json(
           await runtime.registry.register(
             host,
-            typeof req.headers["x-domain-id"] === "string"
-              ? req.headers["x-domain-id"]
-              : undefined,
+            domain,
             req.body,
           ),
         );
@@ -514,6 +581,15 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
     const ctx = scope(req), headers = runtimeAdmissionHeadersSchema.parse(req.headers);
     res.status(201).json(await runtime.channel.userQuestion(ctx.scope,headers["idempotency-key"],agentUserQuestionRequestSchema.parse(req.body)));
   }));
+  app.post("/v1/channel/sessions/:sessionId/notices", route(async (req, res) => {
+    const ctx = scope(req), headers = runtimeAdmissionHeadersSchema.parse(req.headers);
+    res.status(201).json(await runtime.channel.sessionNotice(
+      ctx.scope,
+      runtimeIdSchema.parse(req.params.sessionId),
+      headers["idempotency-key"],
+      agentSessionNoticeRequestSchema.parse(req.body),
+    ));
+  }));
   app.get("/v1/channel/user-questions/:questionId/answers/:answerId",route(async(req,res) => {
     res.json(await runtime.channel.facts.userAnswer(scope(req).scope,runtimeIdSchema.parse(req.params.questionId),runtimeIdSchema.parse(req.params.answerId)));
   }));
@@ -521,6 +597,9 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
     const ctx = scope(req), headers = runtimeAdmissionHeadersSchema.parse(req.headers);
     const body = z.object({ channel: agentRunContextSchema, language: z.string().min(1), input: agentInputSchema, replyTo: runtimeIdSchema.optional(), selectedOption: z.number().int().nonnegative().optional(), credential: agentCredentialSchema.optional(), credentialFrom: runtimeIdSchema.optional(), context: z.record(z.unknown()).optional(), presentationBinding: presentationBindingSchema.optional() }).strict().parse(req.body);
     if (Boolean(body.credential) === Boolean(body.credentialFrom)) throw new RuntimeError(400,"INVALID_REQUEST","Provide exactly one initiating credential or source execution");
+    const attachments = body.input.role === "user" ? body.input.attachments : undefined;
+    if (attachments && body.replyTo) throw new RuntimeError(400,"INVALID_REQUEST","An answer to a question carries no attachments");
+    if (attachments) await runtime.assertInputs(ctx.scope, runtimeIdSchema.parse(req.params.sessionId), attachments);
     const entry = body.credentialFrom ? await runtime.channel.facts.task(ctx.scope.domainId,body.credentialFrom) : null;
     if(body.credentialFrom && !entry)throw new RuntimeError(404,"NOT_FOUND","Source execution not found");
     if(entry && entry.scope.hostId!==ctx.scope.hostId && !ctx.host.channelGateway)throw new RuntimeError(403,"FORBIDDEN","Cross-provider admission requires the channel gateway");
@@ -639,6 +718,10 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
   app.post("/v1/runs/messages", route(async (req, res) => {
     const { runIds } = runtimeRunMessagesRequestSchema.parse(req.body);
     res.json({ runs: await runtime.store.runMessages(scope(req).scope, runIds) });
+  }));
+  app.post("/v1/runs/messages/search", route(async (req, res) => {
+    const { runIds, text } = runtimeRunMessageSearchRequestSchema.parse(req.body);
+    res.json(await runtime.store.searchRunMessages(scope(req).scope, runIds, text));
   }));
   app.get("/v1/runs/:runId/final-reply", route(async (req, res) => {
     res.json(await runtime.store.finalReply(scope(req).scope, runtimeIdSchema.parse(req.params.runId)));

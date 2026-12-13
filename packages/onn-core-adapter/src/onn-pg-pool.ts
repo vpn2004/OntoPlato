@@ -571,6 +571,15 @@ function hydrateJsonRows<T extends Record<string, unknown>>(rows: T[]): T[] {
 
 function expandMultiClauseAlterTable(stmt: string): string[] {
   const trimmed = stmt.trim();
+  const dropMatch = trimmed.match(/^DROP\s+TABLE\s+(IF\s+EXISTS\s+)?(.+?)(?:\s+CASCADE|\s+RESTRICT)?$/i);
+  if (dropMatch && dropMatch[2]!.includes(",")) {
+    const ifExists = dropMatch[1] ?? "";
+    return dropMatch[2]!
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .map((t) => `DROP TABLE ${ifExists}${t}`);
+  }
   const match = trimmed.match(/^ALTER\s+TABLE\s+((?:"[^"]+"|[a-zA-Z0-9_.]+))\s+([\s\S]+)$/i);
   if (!match) return [trimmed];
   const tableExpr = match[1]!;

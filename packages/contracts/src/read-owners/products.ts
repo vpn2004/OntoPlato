@@ -3,14 +3,14 @@ import {
   productProjectionUsedBySchema,
 } from "../product-catalogue-values";
 import { panelMembersPayloadSchema } from "../panel-member-values";
-import { productObjectAccessSchema } from "../object-policy-access";
+import { objectPermissionDetailShape } from "../object-policy-access";
 import { productComponentDefinitionSchema } from "../apps-sdk";
 import { sdkGenericPanelReadResultShapes as sdkResults } from "../panel-operations";
 import {
   AGENT_SESSION, APPLICATION, APPLICATION_CREATE_DRAFT, APPLICATION_DELETE_DRAFT, APPLICATION_PANEL_USE,
   APPLICATION_PUBLISH_BUILDER_SOURCE, APPLICATION_RESTORE_SOURCE_COMMIT,
   APPLICATION_ROLLBACK_BUILDER_RELEASE, APPLICATION_SYNC_BUILDER_SOURCE, APPLICATION_UPDATE_BUILDER_META,
-  ONTOLOGY_TYPE, PRODUCT_PANEL, PRODUCT_PROJECTION, RENEW_TRIGGER_CREDENTIAL, RESET_HOME_PANEL,
+  ONTOLOGY_TYPE, PRODUCT_PANEL, PRODUCT_PROJECTION, RESET_HOME_PANEL,
   SDK_COMPONENT, SET_HOME_PANEL,
 } from "../platform-object-identifiers";
 import {
@@ -23,10 +23,10 @@ const catalogueQuery = {
   params: { search: "keyword", scope: "productScope", sort: "productSort", cursor: "cursor", size: "size" },
 } as const;
 
-const productCatalogueFormReads = { form: modelReads.form, createForm: modelReads.createForm };
+const productCatalogueFormReads = { form: modelReads.form };
 
 const productCatalogueOperations = (type: string, collection: string) => [
-  `${type}.save`, `${collection}.copy`, `${collection}.delete`, `${collection}.grant`, `${collection}.revoke`, `${collection}.share`,
+  `${type}.save`, `${collection}.copy`, `${collection}.delete`,
 ];
 
 const applicationCatalogueMenuShape = {
@@ -54,11 +54,6 @@ const productPanelMembersShape = {
   meaning: "The product panel owner's member manifest indexed by member name, preserving member positions and placement facts.",
 } as const;
 
-const productAuthorizationObjectAccessShape = {
-  id: "platform:ProductAuthorization/ObjectAccess", schema: productObjectAccessSchema, replaces: ["productObjectAccess"],
-  meaning: "The product authorization owner's access facts for one product object: shared state and each policy's USE or EDIT grant.",
-} as const;
-
 const sDKComponentDefinitionShape = {
   id: "platform:SDKComponent/Definition", schema: productComponentDefinitionSchema, replaces: ["sdkComponentDefinition"],
   meaning: "The SDK component owner's complete component definition: declared data ports, inputs, outputs, config and authoring metadata.",
@@ -72,6 +67,7 @@ export const productCatalogueTypes: Readonly<Record<string, OwnerObjectDeclarati
       catalogue: { source: "type", parameterMode: "fixed", params: { search: "keyword" }, result: sdkResults.panelRecordList },
       definition: { source: "object", parameterMode: "fixed", params: {}, result: sDKComponentDefinitionShape },
       record: { source: "object", parameterMode: "fixed", params: {}, result: sdkResults.panelRecord },
+      objectPermissions: { source: "object", parameterMode: "fixed", params: {}, result: objectPermissionDetailShape },
       dataRows: { source: "object", parameterMode: "fixed", params: {}, result: sdkResults.panelRecordList },
       configRows: { source: "object", parameterMode: "fixed", params: {}, result: sdkResults.panelRecordList },
       inputRows: { source: "object", parameterMode: "fixed", params: {}, result: sdkResults.panelRecordList },
@@ -89,6 +85,7 @@ export const productCatalogueTypes: Readonly<Record<string, OwnerObjectDeclarati
           ...catalogueQuery.params,
           componentId: "productProjectionComponent",
           objectType: "productProjectionObjectType",
+          standaloneOnly: "productProjectionStandalone",
         },
         result: sdkResults.panelRecordQuery,
       },
@@ -99,7 +96,7 @@ export const productCatalogueTypes: Readonly<Record<string, OwnerObjectDeclarati
         result: sdkResults.panelRecord,
         outputs: {
           canEdit: { kind: "scalar", type: "boolean" },
-          canGrant: { kind: "scalar", type: "boolean" },
+          canViewPermissions: { kind: "scalar", type: "boolean" },
           canDelete: { kind: "scalar", type: "boolean" },
           canCopy: { kind: "scalar", type: "boolean" },
           isBuiltin: { kind: "scalar", type: "boolean" },
@@ -113,8 +110,7 @@ export const productCatalogueTypes: Readonly<Record<string, OwnerObjectDeclarati
       usedBy: { ...catalogueRecord, result: productProjectionUsedByShape },
       usedByRows: { ...catalogueRecord, result: sdkResults.panelRecordList, rowType: PRODUCT_PANEL },
       referenceGraph: { ...catalogueRecord, result: sdkResults.panelRecord },
-      grants: { ...catalogueRecord, result: productAuthorizationObjectAccessShape },
-      grantRows: { ...catalogueRecord, result: sdkResults.panelRecordList },
+      objectPermissions: { ...catalogueRecord, result: objectPermissionDetailShape },
       dataRows: { ...catalogueRecord, result: sdkResults.panelRecordList },
       configRows: { ...catalogueRecord, result: sdkResults.panelRecordList },
       inputRows: { ...catalogueRecord, result: sdkResults.panelRecordList },
@@ -135,7 +131,7 @@ export const productCatalogueTypes: Readonly<Record<string, OwnerObjectDeclarati
         result: sdkResults.panelRecord,
         outputs: {
           canEdit: { kind: "scalar", type: "boolean" },
-          canGrant: { kind: "scalar", type: "boolean" },
+          canViewPermissions: { kind: "scalar", type: "boolean" },
           canDelete: { kind: "scalar", type: "boolean" },
           isBuiltin: { kind: "scalar", type: "boolean" },
           isTemplate: { kind: "scalar", type: "boolean" },
@@ -149,8 +145,7 @@ export const productCatalogueTypes: Readonly<Record<string, OwnerObjectDeclarati
       usedBy: { ...catalogueRecord, result: productPanelUsedByShape },
       usedByRows: { ...catalogueRecord, result: sdkResults.panelRecordList },
       referenceGraph: { ...catalogueRecord, result: sdkResults.panelRecord },
-      grants: { ...catalogueRecord, result: productAuthorizationObjectAccessShape },
-      grantRows: { ...catalogueRecord, result: sdkResults.panelRecordList },
+      objectPermissions: { ...catalogueRecord, result: objectPermissionDetailShape },
       members: { ...catalogueRecord, result: productPanelMembersShape },
       memberRows: { ...catalogueRecord, result: sdkResults.panelRecordList },
       sourceFiles: { ...catalogueRecord, result: sdkResults.panelRecordList },
@@ -192,6 +187,7 @@ export const productCatalogueTypes: Readonly<Record<string, OwnerObjectDeclarati
         outputs: {
           canMaintain: { kind: "scalar", type: "boolean" },
           canEditEntries: { kind: "scalar", type: "boolean" },
+          canCopy: { kind: "scalar", type: "boolean" },
           openPath: { kind: "scalar", type: "string" },
         },
       },
@@ -199,12 +195,12 @@ export const productCatalogueTypes: Readonly<Record<string, OwnerObjectDeclarati
       entryRows: { ...catalogueRecord, result: sdkResults.panelRecordList },
       usedPanels: { ...catalogueRecord, result: sdkResults.panelRecordList, rowType: PRODUCT_PANEL },
       referenceGraph: { ...catalogueRecord, result: sdkResults.panelRecord },
+      objectPermissions: { ...catalogueRecord, result: objectPermissionDetailShape },
       form: {
         ...modelReads.form,
         params: { ...definitionFormParams, section: "applicationFormSection", entryId: "applicationEntryId" },
         requiredParams: ["section"],
       },
-      createForm: modelReads.createForm,
       builderProjects: {
         source: "type",
         parameterMode: "fixed",
@@ -214,7 +210,8 @@ export const productCatalogueTypes: Readonly<Record<string, OwnerObjectDeclarati
       builderProject: {
         source: "object",
         parameterMode: "fixed",
-        params: {},
+        // The viewer's own conversation, left out of otherActiveRunCount.
+        params: { session: "agentSessionId" },
         result: sdkResults.panelRecord,
         outputs: {
           appId: { kind: "scalar", type: "string" },
@@ -235,7 +232,8 @@ export const productCatalogueTypes: Readonly<Record<string, OwnerObjectDeclarati
           conflictCount: { kind: "scalar", type: "number" },
           canEditEntries: { kind: "scalar", type: "boolean" },
           currentReleaseId: { kind: "scalar", type: "string" },
-          activeRunId: { kind: "scalar", type: "string" },
+          activeRunCount: { kind: "scalar", type: "number" },
+          otherActiveRunCount: { kind: "scalar", type: "number" },
           driftItemsJson: { kind: "scalar", type: "string" },
           conflictFilesJson: { kind: "scalar", type: "string" },
           previewEntriesJson: { kind: "scalar", type: "string" },
@@ -293,9 +291,10 @@ export const productCatalogueTypes: Readonly<Record<string, OwnerObjectDeclarati
         result: sdkResults.panelFormDescription,
       },
       builderPublishForm: {
-        source: "object",
+        source: "type",
         parameterMode: "fixed",
-        params: { ...definitionFormParams, defaultCommit: "workspaceCommit" },
+        params: { ...definitionFormParams, appId: "keyword" },
+        requiredParams: ["appId"],
         result: sdkResults.panelFormDescription,
       },
     },
@@ -305,7 +304,6 @@ export const productCatalogueTypes: Readonly<Record<string, OwnerObjectDeclarati
       APPLICATION_CREATE_DRAFT, APPLICATION_UPDATE_BUILDER_META, APPLICATION_DELETE_DRAFT,
       APPLICATION_RESTORE_SOURCE_COMMIT, APPLICATION_SYNC_BUILDER_SOURCE,
       APPLICATION_PUBLISH_BUILDER_SOURCE, APPLICATION_ROLLBACK_BUILDER_RELEASE,
-      RENEW_TRIGGER_CREDENTIAL,
     ],
   },
   [APPLICATION_PANEL_USE]: {

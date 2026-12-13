@@ -2,7 +2,7 @@ import { z } from "zod";
 import { agentRunIntentSchema } from "@ontomato/contracts/agent-channel";
 import { runtimeMessageSchema } from "@ontomato/contracts/agent-runtime-messages";
 import { runtimeSessionHistorySchema, type SessionHistoryQuery } from "@ontomato/contracts/session-history";
-import { chatModelSelectionCheckResponseSchema, type ChatModelSelectionInput } from "@ontomato/contracts/model-settings";
+import { chatModelSelectionCheckResponseSchema, modelOptionsSchema, type ChatModelSelectionInput } from "@ontomato/contracts/model-settings";
 import { correlationId as normalizeCorrelationId, getServiceLogContext, logHeaders, withServiceLogContext } from "@ontomato/service-logging";
 import { createLogger } from "../../logging/logger";
 const logger = createLogger("runtime-client");
@@ -15,6 +15,7 @@ import {
   runtimeCancelResponseSchema,
   runtimeSessionStatusesResponseSchema,
   runtimeRunMessagesResponseSchema,
+  runtimeRunMessageSearchResponseSchema,
   type RuntimeStartRunRequest,
 } from "@ontomato/contracts/agent-runtime";
 import {
@@ -156,6 +157,16 @@ export class RuntimeClient {
       throw new HttpError(response.status, "Runtime output read failed");
     return Buffer.from(await response.arrayBuffer());
   }
+  /** A stored file's bytes with the media type the runtime serves it as. */
+  async file(path: string) {
+    const response = await fetch(environment.agentRuntime().url.replace(/\/$/, "") + path, { headers: this.headers() });
+    if (!response.ok)
+      throw new HttpError(response.status, "Runtime file read failed");
+    return { bytes: Buffer.from(await response.arrayBuffer()), mediaType: response.headers.get("content-type")! };
+  }
+  async modelOptions() {
+    return modelOptionsSchema.parse(await this.request("/v1/models/options"));
+  }
   async createSession(id: string, workspaceId?: string) {
     return runtimeCreateSessionResponseSchema.parse(
       await this.request("/v1/sessions", "POST", { workspaceId }, id),
@@ -184,6 +195,11 @@ export class RuntimeClient {
     return runtimeRunMessagesResponseSchema.parse(
       await this.request("/v1/runs/messages", "POST", { runIds: ids }),
     ).runs;
+  }
+  async searchRunMessages(runIds: string[], text: string) {
+    return runtimeRunMessageSearchResponseSchema.parse(
+      await this.request("/v1/runs/messages/search", "POST", { runIds, text }),
+    );
   }
   async channelIntent(id: string) {
     return agentRunIntentSchema.parse(
@@ -232,6 +248,9 @@ export class RuntimeClient {
   }
   async deleteSession(id: string) {
     await this.request(`/v1/sessions/${encodeURIComponent(id)}`, "DELETE");
+  }
+  async deleteDomain(domainId: string) {
+    await this.request(`/v1/domains/${encodeURIComponent(domainId)}`, "DELETE");
   }
   async channelStream(path: string, signal: AbortSignal) {
     const response = await fetch(environment.agentRuntime().url.replace(/\/$/, "") + path, { headers: this.headers(), signal });

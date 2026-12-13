@@ -1,18 +1,14 @@
+import { applicationOperationText } from "../application-operation-text";
 import { APPLICATION, APPLICATION_PANEL_USE, OBJECT_TYPE, PRODUCT_PANEL, PRODUCT_PROJECTION } from "@ontomato/contracts/platform-object-types";
 import { panelOperationImpactSchema } from "@ontomato/contracts/panel-operations";
 import type { PanelFormField } from "@ontomato/contracts/panel-projection";
 import { productProjectionSchema } from "@ontomato/contracts/product-panels";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { applicationCatalogueClient } from "../application-catalogue";
-
-type CreateApplication = ReturnType<typeof applicationCatalogueClient>["create"];
-
+vi.mock("../../../config/environment", async importOriginal => {
+  const { environment } = await importOriginal<typeof import("../../../config/environment")>();
+  return { environment: { ...environment, agentRuntime: () => ({ ...environment.agentRuntime(), queryServiceToken: "fixture-service-token" }) } };
+});
 const applicationRecord = vi.hoisted(() => vi.fn());
-const applicationCreate = vi.hoisted(() => vi.fn<Parameters<CreateApplication>, ReturnType<CreateApplication>>(
-  async () => ({ granted: ["Orders panel"], pending: ["Borrowed metric"] }),
-));
-const applicationForm = vi.hoisted(() => vi.fn());
-const applicationSaveEntries = vi.hoisted(() => vi.fn());
 const javaReads = vi.hoisted(() => ({ answer: (() => ({})) as () => object, items: [] as unknown[] }));
 vi.mock("../java-panel-reads", async importOriginal => ({
   ...await importOriginal<typeof import("../java-panel-reads")>(),
@@ -28,49 +24,49 @@ vi.mock("../application-catalogue", async importOriginal => {
     applicationCatalogueClient: (viewer: never) => ({
       ...actual.applicationCatalogueClient(viewer),
       record: applicationRecord,
-      create: applicationCreate,
-      form: applicationForm,
-      saveEntries: applicationSaveEntries,
     }),
   };
 });
 
+const applicationProducts = vi.hoisted(() => ({ only: vi.fn(), delete: vi.fn() }));
+vi.mock("../application-products", async importOriginal => ({
+  ...await importOriginal<typeof import("../application-products")>(),
+  applicationOnlyProducts: applicationProducts.only,
+  deleteApplicationProducts: applicationProducts.delete,
+}));
+const deletePublishedApplication = vi.hoisted(() => vi.fn());
+vi.mock("../../app-builder/project-service", () => ({ deletePublishedApplication }));
+vi.mock("../../app-builder/project-store", () => ({ appBuilderProjectStore: { findByAppId: async () => undefined } }));
+
+vi.mock("../component-catalogue", async importOriginal => ({
+  ...await importOriginal<typeof import("../component-catalogue")>(),
+  readAuthorComponentCatalogue: async () => new Map(),
+}));
 vi.mock("../catalog", async importOriginal => ({
   ...await importOriginal<typeof import("../catalog")>(),
   currentProductUsedBy: vi.fn(),
 }));
 vi.mock("../current", async importOriginal => ({
   ...await importOriginal<typeof import("../current")>(),
+  readCurrentPanel: vi.fn(),
   readCurrentPanelLabel: vi.fn(),
   readCurrentProjection: vi.fn(),
   saveCurrentPanel: vi.fn(),
   saveCurrentProjection: vi.fn(),
 }));
 
-import { fieldPatterns, productCatalogServerOperations } from "../catalog-operations";
+import { fieldPatterns } from "../catalog-form-input";
+import { panelServerOperation } from "../server-operations";
 import { currentProductUsedBy } from "../catalog";
-import { readCurrentPanelLabel, readCurrentProjection } from "../current";
+import { readCurrentPanel, readCurrentPanelLabel, readCurrentProjection, saveCurrentPanel } from "../current";
 import type { PanelOperationHost } from "../server-operations";
-import { installContentLayout } from "../../../content/layout";
-import { configureI18n } from "../../../i18n";
-import { en, enLocaleMeta } from "../../../i18n/locales/en";
+import { HttpError } from "../../../utils/errors";
 
-installContentLayout({ runtimeRoot: process.cwd(), skillsRoot: process.cwd(), prompts: [], knowledgeRoot: process.cwd(), runtimeResources: [] });
-configureI18n({
-  defaultLocale: "en", appTextLocale: "en", languageSwitchEnabled: true,
-  packs: {
-    en: { ...enLocaleMeta, messages: en },
-    fr: { ...enLocaleMeta, messages: { "panels.productCatalog.save": "Enregistrer" } },
-  },
-});
 
 const { readRegisteredProjectionOperations } = await import("./registered-operations-fixture");
 
 beforeEach(() => {
   applicationRecord.mockReset();
-  applicationCreate.mockClear();
-  applicationForm.mockReset();
-  applicationSaveEntries.mockReset();
 });
 
 const impactReader = { owner: { domainId: "domain", userId: "reader" }, credentials: { locale: "en" } };
@@ -81,7 +77,8 @@ const impactHost: PanelOperationHost = {
 const targetInfo = (objectType: string, primaryKey: string, label: string) => ({ target: { objectType, primaryKey }, label });
 
 async function inspectDelete(collection: string, objectType: string, primaryKey: string) {
-  const handler = productCatalogServerOperations.find(op => op.handlerRef === `${collection}.delete`)!;
+  const handler = panelServerOperation(`${collection}.delete`);
+  if (handler.effect !== "write") throw new Error("Expected a write");
   const result = await handler.inspectImpact!.inspect(impactHost, [{
     target: { kind: "object", objectType, primaryKey }, input: { revision: 2 },
   }]);
@@ -93,24 +90,26 @@ it("names all visible panel users and counts hidden references in the delete imp
   vi.mocked(currentProductUsedBy).mockResolvedValueOnce({
     panels: [{ id: "home", name: "Operations Home" }],
     applicationEntries: [{ entryId: "orders-entry", applicationId: "app-orders", applicationName: "Orders", path: "/applications/app-orders/list" }],
+    applicationFrames: [{ applicationId: "app-framed", applicationName: "Framed" }],
     classNames: ["Order"], hiddenCount: 2,
   });
 
   const impact = await inspectDelete("productPanels", PRODUCT_PANEL, "orders");
-  expect(impact.total).toBe(5);
+  expect(impact.total).toBe(6);
   expect(impact.objects).toEqual(expect.arrayContaining([
     targetInfo(PRODUCT_PANEL, "home", "Operations Home"),
     targetInfo(APPLICATION_PANEL_USE, "orders-entry", "Orders (/applications/app-orders/list)"),
+    targetInfo(APPLICATION, "app-framed", "the frame of application “Framed”"),
     targetInfo(OBJECT_TYPE, "Order", "Order"),
   ]));
-  expect(impact.objects).toHaveLength(3);
+  expect(impact.objects).toHaveLength(4);
   expect(impact.summary).toContain("Orders dashboard");
   expect(impact.summary).toContain("2");
 });
 
 it("always supplies a confirmation for an unreferenced healthy panel", async () => {
   vi.mocked(readCurrentPanelLabel).mockResolvedValue("Orders dashboard");
-  vi.mocked(currentProductUsedBy).mockResolvedValueOnce({ panels: [], applicationEntries: [], classNames: [], hiddenCount: 0 });
+  vi.mocked(currentProductUsedBy).mockResolvedValueOnce({ panels: [], applicationEntries: [], applicationFrames: [], classNames: [], hiddenCount: 0 });
   expect(await inspectDelete("productPanels", PRODUCT_PANEL, "orders")).toMatchObject({
     total: 1, objects: [targetInfo(PRODUCT_PANEL, "orders", "Orders dashboard")],
   });
@@ -134,25 +133,26 @@ it.each([
   if (hiddenCount) expect(impact.summary).toContain(String(hiddenCount));
 });
 
-const definition = { name: "Orders", description: "", visibility: "private" };
-it.each([
-  [PRODUCT_PANEL, { ...definition, content: { html: "<main></main>" }, manifest: { state: {}, members: {} } }],
-  [PRODUCT_PROJECTION, { ...definition, componentId: "@ontomato/sdk:ObjectList", inputs: {}, outputs: {}, config: {}, data: {} }],
-  [APPLICATION, {
+it("reports the created identity when saving a draft platform:Application", async () => {
+  const save = panelServerOperation(`${APPLICATION}.save`);
+  if (save.kind !== "form.save") throw new Error("Expected a form save");
+  const primaryKey = "app-orders";
+  const values = {
     entry: { path: "/applications/app-orders", renderer: "panels" }, panelUses: [], initialOpenEntryIds: [],
     declaration: { names: { en: "Orders" }, descriptions: {}, icon: "app", groups: [] },
-  }],
-] as const)("reports the created identity when saving a draft %s", async (objectType, values) => {
-  const save = productCatalogServerOperations.find(op => op.handlerRef === `${objectType}.save`)!;
-  if (save.kind !== "form.save") throw new Error("Expected a form save");
-  const primaryKey = objectType === APPLICATION ? "app-orders" : "orders";
-  const outcome = await save.execute(impactHost, { kind: "draft", id: primaryKey }, { values }, "intent-1");
+  };
+  const host = { ...impactHost, request: async () => Response.json({
+    kind: "completed",
+    receipt: { kind: "success", data: { id: primaryKey, createdId: primaryKey }, message: "Orders panel. Borrowed metric." },
+  }) };
+  const outcome = await save.execute(host, { kind: "draft", id: primaryKey }, { values }, "intent-1");
 
-  expect(outcome).toMatchObject({ kind: "success", created: { objectType, primaryKey } });
-  if (objectType === APPLICATION) {
-    expect(outcome).toMatchObject({ message: expect.stringContaining("Orders panel") });
-    expect(outcome).toMatchObject({ message: expect.stringContaining("Borrowed metric") });
-  }
+  expect(outcome).toMatchObject({
+    kind: "success",
+    created: { objectType: APPLICATION, primaryKey },
+    message: expect.stringContaining("Orders panel"),
+  });
+  expect(outcome).toMatchObject({ message: expect.stringContaining("Borrowed metric") });
 });
 
 it.each([PRODUCT_PROJECTION, PRODUCT_PANEL, APPLICATION])("describes %s save in the reader's language", async type => {
@@ -161,14 +161,41 @@ it.each([PRODUCT_PROJECTION, PRODUCT_PANEL, APPLICATION])("describes %s save in 
     id: "editor", domainId: owner.domainId, ownerId: owner.userId, editable: true,
     revision: 1, createdAt: "2026-11-21T00:00:00.000Z", updatedAt: "2026-11-21T00:00:00.000Z",
     name: "Catalogue editor", description: "", visibility: "private", componentId: "@ontomato/sdk:ObjectForm",
-    inputs: {}, outputs: {}, config: {},
-    data: { createForm: { source: { type: { kind: "PlatformObjectType", id: type } }, read: "createForm", params: {} } },
-    operations: { save: { operation: { kind: "PlatformOperation", id: `${type}.save` } } },
+    inputs: { target: { kind: "object", objectType: type } }, outputs: {}, config: {},
+    data: {
+      form: {
+        source: { object: { input: "target" } },
+        read: "form",
+        params: type === APPLICATION ? { section: { literal: "identity" } } : {},
+      },
+    },
+    operations: { save: { operation: { kind: "PlatformOperation", id: `${type}.save` }, target: { input: "target" } } },
   });
-  const member = { target: { projectionId: projection.id } };
-  const placement = { projection, member, slot: "form", panel: { manifest: { members: { form: member }, state: {} } } };
+  const member = { target: { projectionId: projection.id }, inputs: { target: { state: "selected" } } };
+  const placement = {
+    projection,
+    member,
+    slot: "form",
+    panel: {
+      manifest: {
+        members: { form: member },
+        state: {
+          selected: {
+            type: { kind: "object" as const, objectType: type },
+            personal: false,
+            deepLink: false,
+            external: false,
+          },
+        },
+      },
+    },
+  };
 
-  const describe = (locale: string) => readRegisteredProjectionOperations({ owner, credentials: { locale } }, placement, {});
+  const describe = (locale: string) => readRegisteredProjectionOperations(
+    { owner, credentials: { locale } },
+    placement,
+    { target: { className: type, primaryKey: type === APPLICATION ? "app-demo" : "demo" } },
+  );
   expect(await describe("en")).toMatchObject({ save: { label: "Save" } });
   expect(await describe("fr")).toMatchObject({ save: { label: "Enregistrer" } });
 });
@@ -273,7 +300,7 @@ it.each([
     return;
   }
   const described = await admitted;
-  expect(described.delete?.unavailable).toEqual({ reason: en["panels.productCatalog.application.availabilityUnavailable"] });
+  expect(described.delete?.unavailable).toEqual({ reason: applicationOperationText("en", "panels.productCatalog.application.availabilityUnavailable") });
   expect(described.addEntry).toBeDefined();
   expect(described.addEntry?.unavailable).toBeUndefined();
 });
@@ -316,7 +343,7 @@ it("marks applications.delete unavailable for read-only applications and availab
   );
 
   javaReads.answer = () => ({ status: "ready", payload: { canMaintain: false } });
-  expect((await readOps()).delete?.unavailable).toEqual({ reason: en["panels.productCatalog.application.readOnly"] });
+  expect((await readOps()).delete?.unavailable).toEqual({ reason: applicationOperationText("en", "panels.productCatalog.application.readOnly") });
 
   javaReads.answer = () => ({ status: "ready", payload: { canMaintain: true } });
   expect((await readOps()).delete?.unavailable).toBeUndefined();
@@ -325,80 +352,163 @@ it("marks applications.delete unavailable for read-only applications and availab
     call: { type: APPLICATION, name: "deleteAvailability", parameters: { primaryKey: "app-1" } } }]);
 });
 
-it("preserves existing entry icons when saving entries from a form that does not submit icon", async () => {
-  const save = productCatalogServerOperations.find(op => op.handlerRef === `${APPLICATION}.save`)!;
-  if (save.kind !== "form.save") throw new Error("Expected a form save");
-  const existingEntry = {
-    id: "entry-roles",
-    pageKey: "roles",
-    panelId: "panel-roles",
-    path: "/applications/app-1/roles",
-    names: { en: "Roles" },
-    icon: "user-cog",
-  };
-  applicationForm.mockResolvedValue({
+it("returns localized constraint messages for overlong panel fields and missing projection componentId", async () => {
+  const zhHost = { ...impactHost, locale: "zh-CN", executor: { ...impactHost.executor, credentials: { locale: "zh-CN" } } };
+
+  vi.mocked(readCurrentPanel).mockResolvedValueOnce({
+    id: "p-long", domainId: "domain", ownerId: "reader", editable: true, revision: 1,
+    createdAt: "2026-11-21T00:00:00.000Z", updatedAt: "2026-11-21T00:00:00.000Z",
+    name: "Panel", description: "", visibility: "private",
+    content: { html: "<div></div>", module: 'import { mountPanel } from "@ontomato/sdk/panel"; await mountPanel({});' },
+    manifest: { state: {}, members: {} },
+  } as never);
+  const panelSave = panelServerOperation(`${PRODUCT_PANEL}.save`);
+  if (panelSave.kind !== "form.save") throw new Error("Expected a form save");
+  const overlongPanel = await panelSave.execute(zhHost, { kind: "object", objectType: PRODUCT_PANEL, primaryKey: "p-long" }, {
+    revision: 1,
     values: {
-      entry: { path: "/applications/app-1", renderer: "panels" },
-      panelUses: [existingEntry],
+      name: "a".repeat(201),
+      description: "b".repeat(2001),
+      visibility: "private",
+      content: { html: "<div></div>" },
+      manifest: { state: {}, members: {} },
     },
-    fields: [],
+  }, "intent-long-panel");
+  expect(overlongPanel).toMatchObject({
+    kind: "refusal",
+    code: "INVALID_REQUEST",
+    errors: [
+      { field: "/name", code: "value_too_long", message: "最多 200 个字符。" },
+      { field: "/description", code: "value_too_long", message: "最多 2000 个字符。" },
+    ],
   });
-  applicationSaveEntries.mockResolvedValue(undefined);
 
-  await save.execute(
-    impactHost,
-    { kind: "object", objectType: APPLICATION, primaryKey: "app-1" },
-    {
-      values: {
-        id: "entry-roles",
-        pageKey: "roles",
-        panelId: "panel-roles",
-        path: "/applications/app-1/roles",
-        names: { en: "Roles updated" },
-      },
-    },
-    "intent-icon-single",
-  );
-  expect(applicationSaveEntries).toHaveBeenCalledWith("app-1", expect.objectContaining({
-    panelUses: [expect.objectContaining({ id: "entry-roles", icon: "user-cog", names: { en: "Roles updated" } })],
+  vi.mocked(readCurrentProjection).mockResolvedValueOnce(productProjectionSchema.parse({
+    id: "pr-no-comp", domainId: "domain", ownerId: "reader", editable: true, revision: 1,
+    createdAt: "2026-11-21T00:00:00.000Z", updatedAt: "2026-11-21T00:00:00.000Z",
+    name: "Demo", description: "", visibility: "private", componentId: "@ontomato/sdk:ObjectList",
+    inputs: {}, outputs: {}, config: {}, data: {},
   }));
-
-  applicationSaveEntries.mockClear();
-  await save.execute(
-    impactHost,
-    { kind: "object", objectType: APPLICATION, primaryKey: "app-1" },
-    {
-      values: {
-        entry: { path: "/applications/app-1", renderer: "panels" },
-        panelUses: [{
-          id: "entry-roles",
-          pageKey: "roles",
-          panelId: "panel-roles",
-          path: "/applications/app-1/roles",
-          names: { en: "Roles bulk" },
-        }],
-      },
-      submittedFields: ["/entry", "/panelUses"],
+  const projSave = panelServerOperation(`${PRODUCT_PROJECTION}.save`);
+  if (projSave.kind !== "form.save") throw new Error("Expected a form save");
+  const missingComponent = await projSave.execute(zhHost, { kind: "object", objectType: PRODUCT_PROJECTION, primaryKey: "pr-no-comp" }, {
+    revision: 1,
+    values: {
+      name: "Demo",
+      description: "",
+      visibility: "private",
+      componentId: "",
+      inputs: {},
+      outputs: {},
+      config: {},
+      data: {},
     },
-    "intent-icon-bulk",
-  );
-  expect(applicationSaveEntries).toHaveBeenCalledWith("app-1", expect.objectContaining({
-    panelUses: [expect.objectContaining({ id: "entry-roles", icon: "user-cog", names: { en: "Roles bulk" } })],
-  }));
+  }, "intent-no-comp");
+  expect(missingComponent).toMatchObject({
+    kind: "refusal",
+    code: "INVALID_REQUEST",
+    errors: [{ field: "/componentId", code: "required", message: "此项必填。" }],
+  });
 });
 
-it("saves a new entry from submitted fields using the registration DTO", async () => {
-  const save = productCatalogServerOperations.find(op => op.handlerRef === `${APPLICATION}.save`)!;
+it("exposes a form field lookup failure while refusing invalid values without writing", async () => {
+  const save = panelServerOperation(`${PRODUCT_PANEL}.save`);
   if (save.kind !== "form.save") throw new Error("Expected a form save");
-  const entry = { path: "/applications/app-1", renderer: "panels" };
-  const use = { id: "roles", names: { en: "roles" }, pageKey: "roles-view", panelId: "panel-roles", path: `${entry.path}/roles` };
-  applicationForm.mockResolvedValue({ values: { entry, panelUses: [] }, fields: [] });
-  applicationSaveEntries.mockResolvedValue(undefined);
+  const error = new HttpError(503, "Panel form facts are unavailable", "PRODUCT_GOVERNANCE_UNAVAILABLE");
+  vi.mocked(readCurrentPanel).mockRejectedValueOnce(error);
+  vi.mocked(saveCurrentPanel).mockClear();
 
-  await save.execute(impactHost, { kind: "object", objectType: APPLICATION, primaryKey: "app-1" }, {
-    values: use,
-    submittedFields: ["/id", "/pageKey", "/panelId", "/path", "/names"],
-  }, "intent-new-entry");
+  await expect(save.execute(impactHost, { kind: "object", objectType: PRODUCT_PANEL, primaryKey: "orders" }, {
+    values: {
+      name: "x".repeat(201), description: "", visibility: "private",
+      content: { html: "<main></main>" }, manifest: { state: {}, members: {} },
+    },
+    revision: 7,
+  }, "intent-invalid-edit")).rejects.toBe(error);
+  expect(saveCurrentPanel).not.toHaveBeenCalled();
+});
 
-  expect(applicationSaveEntries).toHaveBeenCalledWith("app-1", { entry, panelUses: [use] });
+const appDelete = () => {
+  const handler = panelServerOperation("applications.delete");
+  if (handler.effect !== "write") throw new Error("Expected a write operation");
+  return handler;
+};
+const appTarget = { kind: "object", objectType: APPLICATION, primaryKey: "app-orders" } as const;
+const onlyThisApplication = [
+  { kind: "panel", id: "orders-list", name: "Orders list" },
+  { kind: "projection", id: "orders-table", name: "Orders table" },
+] as const;
+
+function deleteApplication(basis: unknown, option?: boolean) {
+  const operation = appDelete();
+  if (operation.kind !== "action" || operation.targetInput === undefined) throw new Error("Expected a targeted action");
+  return option === undefined
+    ? operation.execute(impactHost, appTarget, {}, "delete-app")
+    : operation.execute(impactHost, appTarget, {}, "delete-app", basis as never, option);
+}
+
+it("lists the panels and projections only the application uses and offers to delete them, checked", async () => {
+  applicationRecord.mockResolvedValue({ id: "app-orders", names: { en: "Orders" }, canMaintain: true, panelUses: [] });
+  applicationProducts.only.mockResolvedValueOnce([...onlyThisApplication]);
+  const impact = await appDelete().inspectImpact!.inspect(impactHost, [{ target: appTarget, input: {} }]);
+  expect(impact).toEqual({
+    summary: "Deleting “Orders” takes the published application offline. Only this application uses the panels and projections below (2).",
+    total: 3,
+    objects: [
+      targetInfo(APPLICATION, "app-orders", "Orders"),
+      targetInfo(PRODUCT_PANEL, "orders-list", "Panel: Orders list"),
+      targetInfo(PRODUCT_PROJECTION, "orders-table", "Projection: Orders table"),
+    ],
+    option: { label: "Also delete these panels and projections", checked: true },
+    basis: { products: onlyThisApplication },
+  });
+  const { basis: _basis, ...shown } = impact!;
+  expect(panelOperationImpactSchema.parse(shown)).toEqual(shown);
+
+  // With nothing only it uses, the confirmation names the application alone and offers no option.
+  applicationProducts.only.mockResolvedValueOnce([]);
+  expect(await appDelete().inspectImpact!.inspect(impactHost, [{ target: appTarget, input: {} }])).toEqual({
+    summary: "Deleting “Orders” takes the published application offline.", total: 1,
+    objects: [targetInfo(APPLICATION, "app-orders", "Orders")],
+  });
+});
+
+it("deletes the application first, then the listed items when the option stays checked, naming what it kept", async () => {
+  deletePublishedApplication.mockReset().mockResolvedValue(undefined);
+  applicationProducts.delete.mockReset().mockResolvedValueOnce({
+    deleted: [onlyThisApplication[1]],
+    kept: [{ ...onlyThisApplication[0], reason: "you do not have edit permission" }],
+  });
+  await expect(deleteApplication({ products: onlyThisApplication }, true)).resolves.toEqual({
+    kind: "success", data: {},
+    message: "The application was deleted, but these were not: Panel: Orders list (you do not have edit permission).",
+    affected: {
+      objects: [{ objectType: APPLICATION, primaryKey: "app-orders" }, { objectType: PRODUCT_PROJECTION, primaryKey: "orders-table" }],
+      objectTypes: [APPLICATION, PRODUCT_PROJECTION],
+      removed: [{ objectType: PRODUCT_PROJECTION, primaryKey: "orders-table" }],
+    },
+  });
+  expect(deletePublishedApplication.mock.invocationCallOrder[0])
+    .toBeLessThan(applicationProducts.delete.mock.invocationCallOrder[0]!);
+  expect(applicationProducts.delete).toHaveBeenCalledWith(impactHost.executor.owner, impactHost.executor.credentials, onlyThisApplication);
+});
+
+it("deletes only the application when the option is unchecked or none was offered", async () => {
+  deletePublishedApplication.mockReset().mockResolvedValue(undefined);
+  applicationProducts.delete.mockReset();
+  const onlyTheApplication = {
+    kind: "success", data: {},
+    affected: { objects: [{ objectType: APPLICATION, primaryKey: "app-orders" }], objectTypes: [APPLICATION] },
+  };
+  await expect(deleteApplication({ products: onlyThisApplication }, false)).resolves.toEqual(onlyTheApplication);
+  await expect(deleteApplication(undefined)).resolves.toEqual(onlyTheApplication);
+  expect(deletePublishedApplication).toHaveBeenCalledTimes(2);
+  expect(applicationProducts.delete).not.toHaveBeenCalled();
+});
+
+it("deletes nothing else when the application's delete is refused, as while a conversation runs", async () => {
+  deletePublishedApplication.mockReset().mockRejectedValue(new HttpError(409, "A conversation is changing this application", "WORKSPACE_BUSY"));
+  applicationProducts.delete.mockReset();
+  await expect(deleteApplication({ products: onlyThisApplication }, true)).resolves.toMatchObject({ kind: "refusal", code: "WORKSPACE_BUSY" });
+  expect(applicationProducts.delete).not.toHaveBeenCalled();
 });

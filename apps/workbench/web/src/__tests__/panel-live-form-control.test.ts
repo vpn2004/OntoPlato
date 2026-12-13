@@ -2,15 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp, h, nextTick, ref } from "vue";
 import { createI18n } from "vue-i18n";
 import ElementPlus from "element-plus";
-import publicEn from "@ontomato/workbench-ui/locales/en";
+import publicEn from "@ontomato/platform-core/locales/en";
 import type { DirectPanelManifest } from "@ontomato/contracts/panel-manifest";
 import type { DirectProjection } from "@ontomato/contracts/product-panels";
 import type { ProductPanelReadResponse } from "@ontomato/contracts/panel-host";
 import type { PanelHumanOperationPreparation } from "@ontomato/contracts/panel-agent";
 import { TRIGGER } from "@ontomato/contracts/panel-client-requests";
-import { createDirectPanelInstance, type PanelMemberReadRequest } from "../../../../../packages/apps-sdk/src/panel/direct";
-import PanelMember from "../../../../../packages/apps-sdk/src/panel/PanelMember.vue";
-import { createPanelText } from "../../../../../packages/apps-sdk/src/panel/text";
+import { createDirectPanelInstance, type PanelMemberReadRequest } from "@ontomato/panel-runtime/core/direct";
+import PanelMember from "@ontomato/panel-runtime/core/PanelMember.vue";
+import { createPanelText } from "@ontomato/panel-runtime/core/text";
 import { noOperations } from "./panel-frame";
 
 /*
@@ -342,6 +342,38 @@ describe("live form fillForm and executeAction confirmation lifecycle", () => {
       expect(targeted).toMatchObject({ ok: true, member: "secondForm", filledFields: ["/note"] });
       expect(harness.instance.forms.dirty("form")).toBe(false);
       expect(harness.instance.forms.dirty("secondForm")).toBe(true);
+    } finally {
+      harness.unmount();
+    }
+  });
+
+  it("advances formRevisions on mounted ObjectForm edits, agent fills, and discards", async () => {
+    const harness = mountLiveForm({ autoMode: true });
+    try {
+      await vi.waitFor(() => expect(harness.element.querySelector('[data-field="/name"] input')).not.toBeNull());
+      const rev0 = harness.instance.formRevisions().form;
+      expect(rev0).toBeTruthy();
+
+      // Simulate manual user edit on /name input.
+      const input = harness.element.querySelector('[data-field="/name"] input') as HTMLInputElement;
+      input.value = "Edited by user";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await nextTick();
+      const revAfterUser = harness.instance.formRevisions().form;
+      expect(revAfterUser).toBeTruthy();
+      expect(revAfterUser).not.toBe(rev0);
+
+      // Agent fills a non-conflicting field /note -> revision advances again.
+      const filled = await harness.instance.fillForm({ member: "form", values: { "/note": "Agent note" } });
+      expect(filled).toMatchObject({ ok: true, filledFields: ["/note"] });
+      const revAfterFill = harness.instance.formRevisions().form;
+      expect(revAfterFill).not.toBe(revAfterUser);
+
+      // Discarding form edits advances revision again so external resets are detected.
+      await harness.instance.forms.reset("form");
+      await nextTick();
+      const revAfterReset = harness.instance.formRevisions().form;
+      expect(revAfterReset).not.toBe(revAfterFill);
     } finally {
       harness.unmount();
     }

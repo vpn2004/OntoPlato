@@ -1,8 +1,12 @@
 package io.ontomato.dataengine.applications;
 
+import io.ontomato.dataengine.service.identity.SaTokenIdentityService;
+import io.ontomato.dataengine.service.sys.impl.MemberPrincipalDirectory;
+
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -28,8 +32,9 @@ class PanelApplicationsTest {
     private final JdbcTemplate db = mock(JdbcTemplate.class);
     private final TransactionTemplate tx = mock(TransactionTemplate.class);
     private final ApplicationAccess access = mock(ApplicationAccess.class);
-    private final PanelResources panels = mock(PanelResources.class);
-    private final IdentityPrincipalDirectory grants = mock(IdentityPrincipalDirectory.class);
+    private final ApplicationIconCatalog icons = mock(ApplicationIconCatalog.class);
+    private final SaTokenIdentityService registrant = mock(SaTokenIdentityService.class);
+    private final MemberPrincipalDirectory grants = mock(MemberPrincipalDirectory.class);
     private final User user = mock(User.class);
     private final ApplicationCatalog catalog;
     private final io.ontomato.dataengine.service.authorization.AuthorizationService authorization =
@@ -37,12 +42,28 @@ class PanelApplicationsTest {
 
     PanelApplicationsTest() {
         when(user.getId()).thenReturn("author"); when(user.getDomainId()).thenReturn("domain");
+        when(user.isEnable()).thenReturn(true);
+        when(registrant.getCurrentUser()).thenReturn(user);
         when(tx.execute(any())).thenAnswer(call -> ((TransactionCallback<?>)call.getArgument(0)).doInTransaction(null));
 
 
-        catalog = spy(new ApplicationCatalog(db, tx, access, "{}", panels, grants, authorization));
+        catalog = spy(new ApplicationCatalog(db, tx, access, "{}", icons, registrant, grants, authorization));
         doReturn(List.of()).when(catalog).all();
     }
+    private JSONObject publish(String id, ApplicationController.PanelRegistration registration, User user) {
+        var request = new org.springframework.mock.web.MockHttpServletRequest();
+        org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
+            new org.springframework.web.context.request.ServletRequestAttributes(request));
+        try {
+            var prepared = catalog.preparePanelSource(id, registration, user, false);
+            var references = (ApplicationPanelReferences.References) prepared.get("references");
+            return catalog.publishValidatedPanelSource(id, registration, user, false,
+                new ApplicationPanelReferences.ValidatedReferences(references, List.of()));
+        } finally {
+            org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes();
+        }
+    }
+
     private static ApplicationPanelUse use(String page, String permission) {
         return use("app-panel-a", page, permission);
     }
@@ -52,6 +73,92 @@ class PanelApplicationsTest {
     private static ApplicationCatalog.Declaration metadata() {
         return new ApplicationCatalog.Declaration(Map.of("en", "Example"), Map.of(), "calendar", List.of(), List.of());
     }
+
+    @Test void sourcePublicationRechecksThePreparedReferencesBeforePersisting() throws Exception {
+        var id = "app-panel-a";
+        var path = "/internal/platform/applications/" + id + "/source-publication?create=true";
+        var identity = mock(SaTokenIdentityService.class);
+        when(identity.getCurrentUser()).thenReturn(user);
+        var mvc = MockMvcBuilders.standaloneSetup(new ApplicationController(catalog, identity,
+            new WorkbenchServiceAuthentication("test-service"))).build();
+        var registration = JSONObject.parseObject("""
+            {"entry":{"path":"/applications/app-panel-a","renderer":"panels"},"initialOpenEntryIds":["use-main"],
+             "declaration":{"names":{"en":"Example"},"descriptions":{},"icon":"calendar","groups":[]},
+             "panelUses":[{"id":"use-main","pageKey":"main","panelId":"panel-p","path":"/applications/app-panel-a/main",
+                 "inputs":{"record":{"literal":["sku",42]}},"names":{"en":"Main"}}]}
+            """);
+        var prepare = mvc.perform(post(path).header(WorkbenchServiceAuthentication.HEADER, "test-service")
+            .contentType(MediaType.APPLICATION_JSON).content(registration.toJSONString()))
+            .andExpect(status().isOk()).andReturn();
+        var references = JSONObject.parseObject(prepare.getResponse().getContentAsString())
+            .getJSONObject("data").getJSONObject("references");
+        assertEquals("app-panel-a/use-main", references.getJSONArray("initialOpenEntries").getJSONObject(0).getString("entryId"));
+
+        var payload = JSONObject.of("registration", registration, "validation", JSONObject.of("references", references, "candidates", List.of()));
+        mvc.perform(put(path).contentType(MediaType.APPLICATION_JSON).content(payload.toJSONString()))
+            .andExpect(status().isForbidden());
+        references.put("applicationId", "app-other");
+        mvc.perform(put(path).header(WorkbenchServiceAuthentication.HEADER, "test-service")
+            .contentType(MediaType.APPLICATION_JSON).content(payload.toJSONString())).andExpect(status().isConflict());
+        verify(db, never()).update(anyString(), any(Object[].class));
+
+        references.put("applicationId", id);
+        doReturn(app(id, "panels", List.of(use("main", null)))).when(catalog).require(id);
+        mvc.perform(put(path).header(WorkbenchServiceAuthentication.HEADER, "test-service")
+            .contentType(MediaType.APPLICATION_JSON).content(payload.toJSONString())).andExpect(status().isOk());
+        verify(access).initialOpenEntries(any(), eq(Set.of("app-panel-a/use-main")), eq(List.of()));
+    }
+    @Test void sourcePublicationRejectsARestrictedCredentialBeforeReadingApplications() throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(new ApplicationController(catalog, registrant,
+            new WorkbenchServiceAuthentication("test-service"))).build();
+        var path = "/internal/platform/applications/app-panel-a/source-publication";
+        mvc.perform(post(path).header(WorkbenchServiceAuthentication.HEADER, "test-service")
+                .requestAttr(io.ontomato.dataengine.service.QueryGrantService.ATTRIBUTE, new Object())
+                .contentType(MediaType.APPLICATION_JSON).content("{}"))
+            .andExpect(status().isForbidden());
+        verifyNoInteractions(db);
+    }
+
+    @Test void candidateEntryResolutionAppliesCatalogueRulesWithoutPersisting() throws Exception {
+        var id = "app-panel-a";
+        var identity = mock(SaTokenIdentityService.class);
+        when(identity.getCurrentUser()).thenReturn(user);
+        var mvc = MockMvcBuilders.standaloneSetup(new ApplicationController(catalog, identity,
+            new WorkbenchServiceAuthentication("test-service"))).build();
+        var registration = JSONObject.parseObject("""
+            {"entry":{"path":"/applications/app-panel-a","renderer":"panels"},
+             "declaration":{"names":{"en":"Example"},"descriptions":{},"icon":"calendar",
+               "groups":[{"key":"main","names":{"en":"Main"},"sort":0},{"key":"unused","names":{"en":"Unused"},"sort":1}]},
+             "theme":{"light":{"--color-text-primary":"#223344"}},
+             "panelUses":[
+               {"id":"use-main","pageKey":"main","panelId":"panel-p","path":"/applications/app-panel-a/main","groupKey":"main","names":{"en":"Main"}},
+               {"id":"use-second","pageKey":"second","panelId":"panel-q","path":"/applications/app-panel-a/second","names":{"en":"Second"}},
+               {"id":"use-detail","pageKey":"detail","panelId":"panel-r","path":"/applications/app-panel-a/detail","names":{"en":"Detail"},"inMenu":false}
+             ]}
+            """);
+        var path = "/internal/platform/applications/" + id + "/entry-resolution?entryId=use-main";
+
+        mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(registration.toJSONString()))
+            .andExpect(status().isForbidden());
+        mvc.perform(post(path).header(WorkbenchServiceAuthentication.HEADER, "test-service")
+            .contentType(MediaType.APPLICATION_JSON).content(registration.toJSONString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.applicationId").value(id))
+            .andExpect(jsonPath("$.data.use.id").value("use-main"))
+            .andExpect(jsonPath("$.data.framePanelId").value("builtin-product-platform-frame"))
+            .andExpect(jsonPath("$.data.theme.light['--color-text-primary']").value("#223344"))
+            .andExpect(jsonPath("$.data.menu.singleEntry").value(false))
+            .andExpect(jsonPath("$.data.menu.groups.length()").value(1))
+            .andExpect(jsonPath("$.data.menu.panelUses.length()").value(2))
+            .andExpect(jsonPath("$.data.uses.length()").value(3));
+        mvc.perform(post("/internal/platform/applications/" + id + "/entry-resolution")
+            .header(WorkbenchServiceAuthentication.HEADER, "test-service")
+            .contentType(MediaType.APPLICATION_JSON).content(registration.toJSONString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.use.id").value("use-main"));
+        verify(db, never()).update(anyString(), any(Object[].class));
+    }
+
     private static JSONObject app(String id, String renderer, List<ApplicationPanelUse> uses) {
         return JSONObject.of("id", id, "domainId", "domain", "ownerUserId", "author",
             "entry", JSONObject.of("renderer", renderer, "path", renderer.equals("panels") ? "/applications/" + id : "/" + id, "entryKey", "main"), "panelUses", uses,
@@ -133,7 +240,7 @@ class PanelApplicationsTest {
         when(db.query(anyString(), any(RowMapper.class))).thenAnswer(call ->
             List.of(call.getArgument(1, RowMapper.class).mapRow(row, 0)));
 
-        var rows = new ApplicationCatalog(db, tx, access, "{}", panels, grants, authorization);
+        var rows = new ApplicationCatalog(db, tx, access, "{}", icons, registrant, grants, authorization);
         assertFalse(rows.all().getFirst().getBooleanValue("includePlatformAgentsInChat"));
     }
 
@@ -180,14 +287,14 @@ class PanelApplicationsTest {
         for (var path : List.of("/ontology/agents", "/applications/app-panel-b/tasks", "/applications/app-panel-ab/tasks",
             "/applications/app-panel-a/%2e%2e/app-panel-b/tasks", "/applications/app-panel-a/%2Ftasks",
             "/applications/app-panel-a/tasks?selected=task-1")) {
-            assertThrows(ResponseStatusException.class, () -> catalog.putPanelUses("app-panel-a", body(List.of(at("tasks", path)), true), user));
+            assertThrows(ResponseStatusException.class, () -> publish("app-panel-a", body(List.of(at("tasks", path)), true), user));
         }
         var widened = new ApplicationController.PanelRegistration(new ApplicationController.PanelEntry("/ontology", "panels"),
             List.of(at("agents", "/ontology/agents")), metadata(), List.of());
-        assertThrows(ResponseStatusException.class, () -> catalog.putPanelUses("app-panel-a", widened, user));
+        assertThrows(ResponseStatusException.class, () -> publish("app-panel-a", widened, user));
         var aliases = List.of(at("tasks", "/applications/app-panel-a/tasks"), at("alias", "/applications/app-panel-a/%74asks/"));
-        assertThrows(ResponseStatusException.class, () -> catalog.putPanelUses("app-panel-a", body(aliases, true), user));
-        verifyNoInteractions(db, panels, grants, access);
+        assertThrows(ResponseStatusException.class, () -> publish("app-panel-a", body(aliases, true), user));
+        verifyNoInteractions(db, grants, access);
     }
 
     @Test void onlyTrustedDeclarationsCanUseAnExplicitBuiltinPathAndItCannotBeClaimedTwice() {
@@ -212,7 +319,7 @@ class PanelApplicationsTest {
         builtinWithDomainStyleId.put("domainId", null);
         doReturn(List.of(builtinWithDomainStyleId)).when(catalog).all();
         var refusal = assertThrows(ResponseStatusException.class, () ->
-            catalog.putPanelUses("app-panel-a", body(List.of(use("tasks", null)), false), user));
+            publish("app-panel-a", body(List.of(use("tasks", null)), false), user));
         assertEquals(403, refusal.getStatusCode().value());
     }
 
@@ -235,7 +342,7 @@ class PanelApplicationsTest {
         var trial = app("app-panel-a", "panels", List.of());
         doReturn(List.of(gallery, trial)).when(catalog).all();
         EntryAuthorizationFixture.allowEdit(authorization, user, trial);
-        var response = catalog.putPanelUses("app-panel-a", body(List.of(use("tasks", null)), false), user);
+        var response = publish("app-panel-a", body(List.of(use("tasks", null)), false), user);
         assertEquals("/applications/app-panel-a/tasks", response.getList("panelUses", ApplicationPanelUse.class).getFirst().path());
     }
 
@@ -244,7 +351,7 @@ class PanelApplicationsTest {
         var trialB = app("app-panel-b", "panels", List.of(at("b", "/summary")));
         doReturn(List.of(trialA, trialB)).when(catalog).all();
         EntryAuthorizationFixture.allowEdit(authorization, user, trialA);
-        var identity = mock(IdentityService.class);
+        var identity = mock(SaTokenIdentityService.class);
         when(identity.getCurrentUser()).thenReturn(user);
         var mvc = MockMvcBuilders.standaloneSetup(new ApplicationController(catalog, identity, mock(WorkbenchServiceAuthentication.class)))
             .setControllerAdvice(new ApplicationErrors()).build();
@@ -253,31 +360,28 @@ class PanelApplicationsTest {
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("app-panel-a")));
         assertTrue(catalog.visible(user).isEmpty());
-        var response = catalog.putPanelUses("app-panel-a", body(List.of(use("a", null)), false), user);
+        var response = publish("app-panel-a", body(List.of(use("a", null)), false), user);
         assertEquals("/applications/app-panel-a/a", response.getList("panelUses", ApplicationPanelUse.class).getFirst().path());
     }
 
     @Test void createsANewPanelsApplicationThroughTheRealJacksonHttpBoundaryWithoutPersistingPageSkills() throws Exception {
         var application = app("app-panel-a", "panels", List.of(use("schedules-a", null)));
         doReturn(application).when(catalog).require("app-panel-a");
-        var identity = mock(IdentityService.class); when(identity.getCurrentUser()).thenReturn(user);
+        var identity = mock(SaTokenIdentityService.class); when(identity.getCurrentUser()).thenReturn(user);
         var mvc = MockMvcBuilders.standaloneSetup(new ApplicationController(catalog, identity, mock(WorkbenchServiceAuthentication.class))).build();
-        var result = mvc.perform(put("/platform/applications/app-panel-a/panel-uses").contentType(MediaType.APPLICATION_JSON).content("""
+        var result = PanelSourceRequests.publish(mvc, "app-panel-a", false, """
             {"entry":{"path":"/applications/app-panel-a/","renderer":"panels"},"initialOpenEntryIds":["use-a"],
              "declaration":{"names":{"en":"Example"},"descriptions":{},"icon":"calendar","groups":[],"includePlatformAgentsInChat":false},
              "panelUses":[{"id":"use-a","pageKey":"schedules-a","panelId":"panel-p","path":"/applications/app-panel-a/%73chedules-a/","defaultAgent":{"kind":"id","id":"preferred-agent"},"names":{"en":"Tasks","zh-CN":"任务"}}]}
-            """)).andExpect(status().isOk()).andReturn();
+            """).andExpect(status().isOk()).andReturn();
         assertEquals("panels", JSONObject.parseObject(result.getResponse().getContentAsString()).getJSONObject("data").getJSONObject("entry").getString("renderer"));
         var savedUse = JSONObject.parseObject(result.getResponse().getContentAsString()).getJSONObject("data").getJSONArray("panelUses").getJSONObject(0);
         assertFalse(savedUse.containsKey("skill"));
         assertFalse(savedUse.containsKey("access"));
-        verify(access).initialOpenEntries(any(), eq(Set.of("app-panel-a/use-a")), anyList(), any());
+        verify(access).initialOpenEntries(any(), eq(Set.of("app-panel-a/use-a")), anyList());
         assertEquals("/applications/app-panel-a/schedules-a", savedUse.getString("path"));
         assertEquals("preferred-agent", savedUse.getJSONObject("defaultAgent").getString("id"));
         assertEquals("任务", savedUse.getJSONObject("names").getString("zh-CN"));
-        verify(panels).requireUsableRegistration(eq("domain"), eq("app-panel-a"), isNull(),
-            argThat(usesPassed -> usesPassed.stream().map(ApplicationPanelUse::panelId).toList().equals(List.of("panel-p"))),
-            isNull(), isNull(), eq("calendar"), any(java.util.Locale.class), anyList());
         var declaration = ArgumentCaptor.forClass(ApplicationCatalog.Declaration.class);
         verify(access).declare(any(), declaration.capture(), eq(true));
         assertEquals(false, declaration.getValue().includePlatformAgentsInChat());
@@ -288,65 +392,26 @@ class PanelApplicationsTest {
         assertEquals(false, args.getValue()[args.getValue().length - 1]);
     }
 
-    @Test void domainOpeningChecksMaintenanceAndTheActualEntryThroughHttp() throws Exception {
-        doAnswer(call -> {
-            call.<java.util.function.Consumer<org.springframework.transaction.TransactionStatus>>getArgument(0).accept(null);
-            return null;
-        }).when(tx).executeWithoutResult(any());
-        var application = app("app-panel-a", "panels", List.of(use("tasks", null)));
-        doReturn(List.of(application)).when(catalog).all();
-        var identity = mock(IdentityService.class);
-        when(identity.getCurrentUser()).thenReturn(user);
-        var http = MockMvcBuilders.standaloneSetup(new ApplicationController(catalog, identity,
-            mock(WorkbenchServiceAuthentication.class))).setControllerAdvice(new ApplicationErrors()).build();
-        var base = "/platform/applications/app-panel-a/entries/";
-
-        http.perform(put(base + "use-tasks/domain-opening").contentType(MediaType.APPLICATION_JSON)
-            .content("""
-                {"open":true}
-                """)).andExpect(status().isForbidden());
-        EntryAuthorizationFixture.allowEdit(authorization, user, application);
-        http.perform(put(base + "other/domain-opening").contentType(MediaType.APPLICATION_JSON)
-            .content("""
-                {"open":true}
-                """)).andExpect(status().isNotFound());
-        http.perform(put(base + "use-tasks/domain-opening").contentType(MediaType.APPLICATION_JSON)
-            .content("""
-                {"open":"true"}
-                """)).andExpect(status().isBadRequest());
-        http.perform(put(base + "use-tasks/domain-opening").contentType(MediaType.APPLICATION_JSON)
-            .content("""
-                {"open":true}
-                """)).andExpect(status().isNoContent());
-        verify(access).requestDomainEntryOpening(user, "app-panel-a/use-tasks", true);
-    }
-
     @Test void refusesAnExistingLegacyApplicationBeforeReferenceOrPermissionSideEffects() throws Exception {
         doReturn(List.of(app("app-existing", "native", List.of()))).when(catalog).all();
-        var identity = mock(IdentityService.class); when(identity.getCurrentUser()).thenReturn(user);
+        var identity = mock(SaTokenIdentityService.class); when(identity.getCurrentUser()).thenReturn(user);
         var mvc = MockMvcBuilders.standaloneSetup(new ApplicationController(catalog, identity, mock(WorkbenchServiceAuthentication.class))).build();
-        mvc.perform(put("/platform/applications/app-existing/panel-uses").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/internal/platform/applications/app-existing/source-publication").contentType(MediaType.APPLICATION_JSON)
             .content("{\"entry\":{\"path\":\"/existing\",\"renderer\":\"panels\"},\"panelUses\":[]}"))
             .andExpect(status().isBadRequest());
-        verifyNoInteractions(db, panels, grants, access);
-    }
-
-    @Test void rejectsReferencesThatAreNotInTheCurrentPanelCollectionBeforeSaving() {
-        doThrow(new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST)).when(panels).requireUsableRegistration(eq("domain"), eq("app-panel-a"), isNull(), eq(List.of(use("schedules-a", null))), isNull(), isNull(), eq("calendar"), isNull(), anyList());
-        assertThrows(ResponseStatusException.class, () -> catalog.putPanelUses("app-panel-a", body(List.of(use("schedules-a", null)), true), user));
-        verify(db, never()).update(anyString(), any(Object[].class));
+        verifyNoInteractions(db, grants, access);
     }
 
     @Test void requiresTheExistingPanelsApplicationMaintainerAndKeepsMetadataOnRelationOnlyUpdates() {
         var existing = app("app-panel-a", "panels", List.of()); doReturn(List.of(existing)).when(catalog).all();
-        assertThrows(ResponseStatusException.class, () -> catalog.putPanelUses("app-panel-a", body(List.of(use("schedules-a", null)), false), user));
+        assertThrows(ResponseStatusException.class, () -> publish("app-panel-a", body(List.of(use("schedules-a", null)), false), user));
         verify(db, never()).update(anyString(), any(Object[].class));
         EntryAuthorizationFixture.allowEdit(authorization, user, existing);
-        catalog.putPanelUses("app-panel-a", body(List.of(use("schedules-a", null)), false), user);
+        publish("app-panel-a", body(List.of(use("schedules-a", null)), false), user);
         verify(db).update(argThat((String sql) -> sql.startsWith("UPDATE sys_application SET entry=")
             && !sql.contains("include_platform_agents_in_chat")), any(Object[].class));
         verify(access, never()).declare(any(), any(), anyBoolean());
-        verify(access, never()).initialOpenEntries(any(), anySet(), anyList(), any());
+        verify(access, never()).initialOpenEntries(any(), anySet(), anyList());
     }
 
     @Test void rejectsAnUnnamedEntryAndIdentifiesIt() {
@@ -365,7 +430,7 @@ class PanelApplicationsTest {
 
     @Test void keepsMemberLocatorsUniqueAcrossApplications() {
         doReturn(List.of(app("app-existing", "panels", List.of(use("app-existing", "schedules-a", null))))).when(catalog).all();
-        assertThrows(ResponseStatusException.class, () -> catalog.putPanelUses("app-panel-a", body(List.of(use("schedules-a", null)), true), user));
+        assertThrows(ResponseStatusException.class, () -> publish("app-panel-a", body(List.of(use("schedules-a", null)), true), user));
         verify(db, never()).update(anyString(), any(Object[].class));
     }
 
@@ -381,7 +446,7 @@ class PanelApplicationsTest {
         var application = app("app-panel-a", "panels", declared);
         application.put("panelSettings", JSONObject.of("framePanelId", "panel-frame"));
         doReturn(List.of(application)).when(catalog).all();
-        var identity = mock(IdentityService.class); when(identity.getCurrentUser()).thenReturn(user);
+        var identity = mock(SaTokenIdentityService.class); when(identity.getCurrentUser()).thenReturn(user);
         var mvc = MockMvcBuilders.standaloneSetup(new ApplicationController(catalog, identity, mock(WorkbenchServiceAuthentication.class))).build();
 
         mvc.perform(get("/platform/applications").param("purpose", "navigation"))
@@ -439,7 +504,6 @@ class PanelApplicationsTest {
 
         assertEquals(uses, catalog.panelUses("app-panel-a", user)
                 .getList("panelUses", ApplicationPanelUse.class));
-        verifyNoInteractions(panels);
     }
 
     @Test void proxyAndServiceRegistrationRetainTheirCredentialBoundaries() throws Exception {
@@ -450,7 +514,7 @@ class PanelApplicationsTest {
         var declared = app("app-panel-a", "panels", List.of(use("denied", null)));
         doReturn(List.of(connected, declared)).when(catalog).all();
         when(access.entryUser("verified-user")).thenReturn(user);
-        var identity = mock(IdentityService.class);
+        var identity = mock(SaTokenIdentityService.class);
         when(identity.getCurrentUser()).thenReturn(user);
         var http = MockMvcBuilders.standaloneSetup(new AppEntryController(catalog, access),
             new ApplicationController(catalog, identity, new WorkbenchServiceAuthentication("service-fixture")))
@@ -489,20 +553,21 @@ class PanelApplicationsTest {
         builtin.put("domainId", null);
         builtin.put("names", JSONObject.of("en", "Ontology"));
         doReturn(List.of(local, foreign, builtin)).when(catalog).all();
-        var mvc = MockMvcBuilders.standaloneSetup(new ApplicationController(catalog, mock(IdentityService.class),
+        var mvc = MockMvcBuilders.standaloneSetup(new ApplicationController(catalog, mock(SaTokenIdentityService.class),
             new WorkbenchServiceAuthentication("service-fixture"))).build();
 
         mvc.perform(get(ApplicationController.PANEL_USES_BY_PANEL).param("domainId", "domain").param("panelId", "panel-p"))
             .andExpect(status().isForbidden());
         mvc.perform(get(ApplicationController.PANEL_USES_BY_PANEL).header(WorkbenchServiceAuthentication.HEADER, "service-fixture")
             .param("domainId", "domain").param("panelId", "panel-p"))
-            .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(2))
-            .andExpect(jsonPath("$.data[0].applicationId").value("app-panel-a"))
-            .andExpect(jsonPath("$.data[0].names.en").value("Local app"))
-            .andExpect(jsonPath("$.data[0].names['zh-CN']").value("域内应用"))
-            .andExpect(jsonPath("$.data[0].useId").value("use-tasks"))
-            .andExpect(jsonPath("$.data[0].path").value("/applications/app-panel-a/tasks"))
-            .andExpect(jsonPath("$.data[1].applicationId").value("ontology"));
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.entries.length()").value(2))
+            .andExpect(jsonPath("$.data.entries[0].applicationId").value("app-panel-a"))
+            .andExpect(jsonPath("$.data.entries[0].names.en").value("Local app"))
+            .andExpect(jsonPath("$.data.entries[0].names['zh-CN']").value("域内应用"))
+            .andExpect(jsonPath("$.data.entries[0].useId").value("use-tasks"))
+            .andExpect(jsonPath("$.data.entries[0].path").value("/applications/app-panel-a/tasks"))
+            .andExpect(jsonPath("$.data.entries[1].applicationId").value("ontology"))
+            .andExpect(jsonPath("$.data.frames.length()").value(0));
     }
 
     @Test void deleteRespectsDomainMaintenanceAndRemovesTheApplicationWithItsPanelUses() throws Exception {
@@ -522,7 +587,7 @@ class PanelApplicationsTest {
                 applications.set(List.of(builtin));
                 return 1;
             });
-        var identity = mock(IdentityService.class);
+        var identity = mock(SaTokenIdentityService.class);
         when(identity.getCurrentUser()).thenReturn(user);
         var mvc = MockMvcBuilders.standaloneSetup(new ApplicationController(catalog, identity,
             new WorkbenchServiceAuthentication("service-fixture"))).build();
@@ -539,8 +604,8 @@ class PanelApplicationsTest {
         retirement.verify(db).update("DELETE FROM sys_application WHERE id=? AND domain_id=?", "app-panel-a", "domain");
         mvc.perform(get(ApplicationController.PANEL_USES_BY_PANEL).header(WorkbenchServiceAuthentication.HEADER, "service-fixture")
             .param("domainId", "domain").param("panelId", "panel-p"))
-            .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
-            .andExpect(jsonPath("$.data[0].applicationId").value("ontology"));
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.entries.length()").value(1))
+            .andExpect(jsonPath("$.data.entries[0].applicationId").value("ontology"));
     }
 
     @Test void preservesEntryIconAndRejectsBlankEntryIcon() {
@@ -613,5 +678,31 @@ class PanelApplicationsTest {
             Map.of("en", "Bad"), null, null, "records", "activity", ApplicationPanelUse.NATIVE_KIND,
             ApplicationPanelUse.PAGE_COMPOSER_NONE);
         assertThrows(ResponseStatusException.class, () -> ApplicationPanelUse.validate(List.of(nativeWithComposer), true));
+    }
+
+    @Test void catalogueDomainWideCountsAllActualEntriesWhileDrilldownFiltersByViewerAccess() {
+        var existing = app("app-panel-a", "panels", List.of(use("alpha", null), use("beta", null)));
+        existing.put("names", JSONObject.of("en", "Panel app"));
+        existing.put("descriptions", new JSONObject());
+        existing.put("icon", "pages");
+        existing.put("groups", List.of());
+        // Viewer can enter ONLY use-alpha, cannot maintain the app.
+        var limitedAuth = EntryAuthorizationFixture.entries((actor, entryId) -> "app-panel-a/use-alpha".equals(entryId));
+        var limitedCatalog = spy(new ApplicationCatalog(db, tx, access, "{}", icons, registrant, grants, limitedAuth));
+        doReturn(List.of(existing)).when(limitedCatalog).loadApplications(true);
+        when(access.domainOpenEntryIds("domain")).thenReturn(Set.of("app-panel-a/use-alpha"));
+        when(grants.principalNames(any(), anyList())).thenReturn(Map.of());
+
+        var page = limitedCatalog.catalogue(user, "", "visible", null, 1, 20, "id", java.util.Locale.ENGLISH);
+        var row = page.getJSONArray("rows").getJSONObject(0);
+        assertEquals("None", row.getString("myPermissionLabel"));
+        var domainWide = row.getJSONObject("domainWide");
+        // State is computed over ALL 2 actual entries (1/2 = partial), NOT just the 1 visible entry!
+        assertEquals("partial", domainWide.getString("state"));
+        assertEquals(1, domainWide.getIntValue("openCount"));
+        assertEquals(2, domainWide.getIntValue("totalCount"));
+        // Drill-down entries list still filters by viewer access (only use-alpha).
+        assertEquals(1, domainWide.getJSONArray("entries").size());
+        assertEquals("use-alpha", domainWide.getJSONArray("entries").getJSONObject(0).getString("id"));
     }
 }

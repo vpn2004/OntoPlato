@@ -16,17 +16,17 @@ import java.util.regex.Pattern;
 public final class OnnSqlDialect {
 
     private static final Pattern PG_CAST = Pattern.compile(
-            "::(?:jsonb|json|uuid|text|varchar|boolean|bool|timestamptz|timestamp|bigint|integer|int|numeric|double\\s+precision|bytea)(?:\\[\\])?",
+            "::(?:jsonb|json|uuid|text|varchar|boolean|bool|timestamptz|timestamp|bigint|integer|int|numeric|double\\s+precision|bytea|vector|tsvector)(?:\\[\\])?",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern FOR_UPDATE = Pattern.compile(
-            "\\bFOR\\s+UPDATE(?:\\s+OF\\s+[a-zA-Z0-9_,\\s]+?)?(?:\\s+NOWAIT|\\s+SKIP\\s+LOCKED)?(?=\\s*(?:;|$|\\)))",
+            "\\bFOR\\s+(?:UPDATE|SHARE)(?:\\s+OF\\s+[a-zA-Z0-9_,\\s]+?)?(?:\\s+NOWAIT|\\s+SKIP\\s+LOCKED)?(?=\\s*(?:;|$|\\)))",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern ANY_PARAM = Pattern.compile(
             "([a-zA-Z0-9_.\"]+)\\s*=\\s*ANY\\s*\\(\\s*\\?\\s*\\)",
             Pattern.CASE_INSENSITIVE);
 
     private static final Pattern PG_ONLY_ALTER = Pattern.compile(
-            "^ALTER\\s+TABLE\\s+.+\\b(?:DROP\\s+COLUMN|DROP\\s+CONSTRAINT|ADD\\s+CONSTRAINT|ALTER\\s+COLUMN)\\b",
+            "^ALTER\\s+TABLE\\s+.+\\b(?:DROP\\s+COLUMN|DROP\\s+CONSTRAINT|ADD\\s+CONSTRAINT|ADD\\s+PRIMARY\\s+KEY|ALTER\\s+COLUMN)\\b",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Pattern INDEX_USING = Pattern.compile(
             "\\bUSING\\s+(?:gin|btree|gist|hash|brin|spgist)\\b",
@@ -249,6 +249,8 @@ public final class OnnSqlDialect {
         }
 
         String sql = expandedSql.toString();
+        // Rewrite PostgreSQL JSON path extraction `col#>>'{a,b}'` into SQLite `json_extract(col, '$.a.b')`
+        sql = rewriteJsonPathExtract(sql);
         // Rewrite PostgreSQL JSONB object merge (`col || '{...}'::jsonb` or `col || ?::jsonb`) into SQLite json_patch()
         sql = sql.replaceAll(
                 "([a-zA-Z0-9_.\"]+)\\s*\\|\\|\\s*('\\{[^']*\\}'::jsonb|\\?::jsonb)",
@@ -256,6 +258,8 @@ public final class OnnSqlDialect {
         sql = PG_CAST.matcher(sql).replaceAll("");
         sql = FOR_UPDATE.matcher(sql).replaceAll("");
         sql = sql.replaceAll("(?i)\\bILIKE\\b", "LIKE");
+        sql = sql.replaceAll("(?i)\\b(?:[a-zA-Z0-9_]+\\.)?xmin\\b", "1");
+        sql = sql.replaceAll("(?i)\\b(?:[a-zA-Z0-9_]+\\.)?xmax\\b", "0");
         sql = sql.replaceAll("(?i)\\bchar_length\\s*\\(", "length(");
         sql = sql.replaceAll("(?i)\\bjsonb_typeof\\s*\\(", "json_type(");
         sql = sql.replaceAll("(?i)\\bjsonb_array_length\\s*\\(", "json_array_length(");
@@ -282,6 +286,7 @@ public final class OnnSqlDialect {
         // SQLite does not support `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` in older syntax;
         // SQLite 3.49 handles standard ADD COLUMN (duplicate column errors are swallowed on startup DDL).
         sql = sql.replaceAll("(?i)\\bADD\\s+COLUMN\\s+IF\\s+NOT\\s+EXISTS\\b", "ADD COLUMN");
+        sql = sql.replaceAll("(?i)\\bNULLS\\s+(?:NOT\\s+)?DISTINCT\\b", "");
         sql = INDEX_USING.matcher(sql).replaceAll("");
         sql = sql.replaceAll("(?i)\\bCHECK\\s*\\(\\s*[a-zA-Z0-9_]+\\s*~\\s*'[^']+'\\s*\\)", "");
         // SQLite UPDATE ... FROM requires AS before the target table alias (bare `UPDATE tbl alias SET` fails).
@@ -294,6 +299,24 @@ public final class OnnSqlDialect {
                 || upper.contains(" RETURNING ");
 
         return new TranslatedSql(false, sql, expandedParams.toArray(), returnsRows);
+    }
+
+    private static final Pattern PG_JSON_PATH_EXTRACT = Pattern.compile(
+            "([a-zA-Z0-9_.\"]+)\\s*#>>\\s*'\\{([^}]+)\\}'");
+
+    private static String rewriteJsonPathExtract(String sql) {
+        if (!sql.contains("#>>")) {
+            return sql;
+        }
+        Matcher m = PG_JSON_PATH_EXTRACT.matcher(sql);
+        StringBuilder sb = new StringBuilder();
+        while (m.find()) {
+            String col = m.group(1);
+            String path = m.group(2).replaceAll("\\s*,\\s*", ".").trim();
+            m.appendReplacement(sb, Matcher.quoteReplacement("json_extract(" + col + ", '$." + path + "')"));
+        }
+        m.appendTail(sb);
+        return sb.toString();
     }
 
     public static Object encodeParam(Object val) {

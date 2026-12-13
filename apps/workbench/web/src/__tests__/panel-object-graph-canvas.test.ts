@@ -2,15 +2,15 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { createApp, defineComponent, h, nextTick, ref } from "vue";
 import { createI18n } from "vue-i18n";
 import ElementPlus from "element-plus";
-import publicEn from "@ontomato/workbench-ui/locales/en";
+import publicEn from "@ontomato/platform-core/locales/en";
 import type { DirectPanelManifest } from "@ontomato/contracts/panel-manifest";
 import type { DirectProjection } from "@ontomato/contracts/product-panels";
 import type { ProductPanelReadResponse } from "@ontomato/contracts/panel-host";
 import { OBJECT_TYPE, RELATIONSHIP } from "@ontomato/contracts/platform-object-types";
 import { type GraphCanvasEdge, type GraphCanvasNode, type GraphCanvasPoint } from "@ontomato/foundation-ui/graph/g6";
-import { createDirectPanelInstance } from "../../../../../packages/apps-sdk/src/panel/direct";
-import PanelMember from "../../../../../packages/apps-sdk/src/panel/PanelMember.vue";
-import { createPanelText } from "../../../../../packages/apps-sdk/src/panel/text";
+import { createDirectPanelInstance } from "@ontomato/panel-runtime/core/direct";
+import PanelMember from "@ontomato/panel-runtime/core/PanelMember.vue";
+import { createPanelText } from "@ontomato/panel-runtime/core/text";
 import { noOperations, warmPanelComponents } from "./panel-frame";
 
 beforeAll(() => warmPanelComponents("RecordGraph"));
@@ -675,8 +675,12 @@ it("keeps unrelated nodes undimmed on editable canvases and supports force layou
     ["person", "default"],
   ]);
 
-  // Hint renders cleanly and the canvas keeps its relayout action.
-  expect(element.querySelector('[data-graph-action="relayout"]')).not.toBeNull();
+  // The shared restore-layout action starts disabled while no personal position has been saved, and enables after a drag.
+  const relayout = element.querySelector<HTMLButtonElement>('[data-graph-action="relayout"]');
+  expect(relayout).not.toBeNull();
+  expect(relayout!.disabled).toBe(true);
+  canvas.emit!("move", "person", { x: 10, y: 20 } satisfies GraphCanvasPoint);
+  await vi.waitFor(() => expect(relayout!.disabled).toBe(false));
   expect(element.querySelector("[data-graph-op-hint]")?.textContent?.trim()).toBe("Click a node to inspect");
 
   // Path highlights report to pageContext.

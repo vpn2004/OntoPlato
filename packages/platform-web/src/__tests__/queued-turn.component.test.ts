@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registeredContent } from "./builtin-panel-fixture";
 import { createI18n } from "vue-i18n";
-import en from "../../../workbench-ui/src/locales/en";
+import en from "@ontomato/platform-core/locales/en";
 import { computed, createApp, defineComponent, h, onScopeDispose, shallowRef, type App } from "vue";
 import type { AgentSessionHistoryValue, AgentSessionMessageRecord, AgentSessionReplyItem, AgentSessionRunValue } from "@ontomato/contracts/agent-session-read-values";
 import { encodeAgentSessionRunPosition } from "@ontomato/contracts/agent-session-read-values";
@@ -10,10 +10,10 @@ import { AGENT_SESSION } from "@ontomato/contracts/platform-object-identifiers";
 import { randomId } from "@ontomato/contracts/random-id";
 import type { RuntimeJsonValue } from "@ontomato/contracts/agent-runtime-values";
 import { usePanelAgentConversation } from "../../../apps-sdk/src/chat/usePanelAgentConversation";
-import { panelContextKey, type PanelContext } from "../../../apps-sdk/src/panel/context";
-import type { MemberData, MemberDataAppendConsume } from "../../../apps-sdk/src/panel/direct";
-import { panelMemberKey, type PanelMemberContext } from "../../../apps-sdk/src/panel/member";
-import type { MemberDataState } from "../../../apps-sdk/src/panel/member-data-state";
+import { panelContextKey, type PanelContext } from "@ontomato/panel-runtime/core/context";
+import type { MemberData, MemberDataAppendConsume } from "@ontomato/panel-runtime/core/direct";
+import { panelMemberKey, type PanelMemberContext } from "@ontomato/panel-runtime/core/member";
+import type { MemberDataState } from "@ontomato/panel-runtime/core/member-data-state";
 import AgentChat from "../../../agent-shell-ui/src/components/AgentChat.vue";
 import type { RegisteredConversationActions, ShellLabels } from "../../../agent-shell-ui/src/types";
 
@@ -71,8 +71,7 @@ const input = (id: string, text: string, messageSeq: number): AgentSessionMessag
 });
 const running: AgentSessionRunValue = {
   id: queuedRunId, status: "running",
-  stopReason: null, errorMessage: null, answerMessageId: null, workspaceCommit: null,
-  createdAt: time, finishedAt: null, process: [],
+  stopReason: null, errorMessage: null, answerMessageId: null,  createdAt: time, finishedAt: null, process: [],
 };
 const position = (seq: number) => ({ runId: queuedRunId, streamId, seq });
 
@@ -101,6 +100,7 @@ function mountMember(initial: AgentSessionHistoryValue) {
   const observed = new Map<string, MemberDataAppendConsume>();
   const send = vi.fn<[string], Promise<RuntimeJsonValue>>();
   const data: MemberData = {
+    follow: () => {},
     use(name) {
       expect(name).toBe("taskSnapshot");
       const token = Symbol();
@@ -154,7 +154,7 @@ function mountMember(initial: AgentSessionHistoryValue) {
       };
       return () => h(AgentChat, {
         conversation: chat.conversation.value, actions, agent: null, labels: labels as ShellLabels,
-        artifacts: { resolveArtifact: async () => null, readArtifact: async () => new Blob() },
+        artifacts: { resolveArtifact: async () => null, readArtifact: async () => new Blob(), uploadInput: async () => { throw new Error("No upload here"); } },
       });
     },
   }));
@@ -200,8 +200,7 @@ it("shows a queued waiting indicator on delivery status 'starting' and transitio
   member.history.value = page(consumed, { ...running, status: "stopped", stopReason: "stop", finishedAt: time }, 4);
   const end: AgentSessionReplyItem = {
     type: "event", envelope: { sessionId, cursor: position(4), timestamp: time, event: {
-      type: "agent_end", status: "stopped", stopReason: "stop", errorMessage: null, answerMessageId: null, workspaceCommit: null,
-    } },
+      type: "agent_end", status: "stopped", stopReason: "stop", errorMessage: null, answerMessageId: null,    } },
   };
   member.observed.get("reply")!([end], { position: encodeAgentSessionRunPosition(position(4)) });
   await vi.waitFor(() => expect(member.chat.conversation.value.busy).toBe(false));

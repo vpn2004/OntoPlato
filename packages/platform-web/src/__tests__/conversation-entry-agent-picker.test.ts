@@ -4,10 +4,10 @@ import { createI18n } from "vue-i18n";
 import { describe, expect, it, vi } from "vitest";
 import { pageCounterKey, servePageComposerKey, type AgentHostAgent, type PageComposerExpand, type PageCounter } from "@ontomato/agent-shell-ui";
 import type { ProductProjection } from "@ontomato/contracts/product-panels";
-import type { PanelContext } from "../../../apps-sdk/src/panel/context";
-import { panelContextKey, projectionKey } from "../../../apps-sdk/src/panel/context";
+import type { PanelContext } from "@ontomato/panel-runtime/core/context";
+import { panelContextKey, projectionKey } from "@ontomato/panel-runtime/core/context";
 import ConversationEntry from "../../../apps-sdk/src/base/ConversationEntry.vue";
-import en from "../../../workbench-ui/src/locales/en";
+import en from "@ontomato/platform-core/locales/en";
 
 /*
  * The inline conversation entry's agent picker: the generic entry draws the standard pill picker, and a page whose own
@@ -19,8 +19,8 @@ import en from "../../../workbench-ui/src/locales/en";
  */
 
 const i18n = createI18n({ legacy: false, locale: "en", messages: { en } });
-const regular: AgentHostAgent = { id: "agent-regular", name: "Regular assistant", description: "", icon: null, enabled: true, applicationId: "agents" };
-const governor: AgentHostAgent = { id: "agent-governance", name: "Governance", description: "", icon: null, enabled: true, applicationId: "agents" };
+const regular: AgentHostAgent = { id: "agent-regular", name: "Regular assistant", description: "", icon: null, enabled: true, applicationId: "agents", attachments: { files: true, images: true } };
+const governor: AgentHostAgent = { id: "agent-governance", name: "Governance", description: "", icon: null, enabled: true, applicationId: "agents", attachments: { files: true, images: true } };
 
 const projection: ProductProjection = {
   id: "proj-composer",

@@ -7,12 +7,13 @@ import type {
   PanelFieldTone,
   PanelRecordFieldValue,
 } from "@ontomato/contracts/panel-projection";
-import { hasAppIcon } from "@ontomato/platform-shell";
-import { formatListTime } from "@ontomato/workbench-ui/utils/relative-time";
-import type { MemberDataState } from "../panel/direct";
-import { readerDataState, type PanelMemberContext } from "../panel/member";
-import type { PlatformObjectRecord } from "../panel/platform-objects";
-import type { PanelText } from "../panel/text";
+import { hasAppIcon } from "@ontomato/foundation-ui/icons";
+import { formatReaderDateTime } from "@ontomato/foundation-ui/time";
+import { formatListTime } from "@ontomato/platform-core/utils/relative-time";
+import type { MemberDataState } from "@ontomato/panel-runtime/core/direct";
+import { readerDataState, type PanelMemberContext } from "@ontomato/panel-runtime/core/member";
+import type { PlatformObjectRecord } from "@ontomato/panel-runtime/core/platform-objects";
+import type { PanelText } from "@ontomato/panel-runtime/core/text";
 import { resolveLocalizedText } from "./localized-text";
 import { isRecordChildReference, isRecordFiles, isRecordReference, isRecordTag } from "./record-field";
 
@@ -331,7 +332,7 @@ export function formatTypedNumber(
 /** Formats an ISO string or epoch millisecond timestamp as date, datetime, or relative time. */
 export function formatTypedTime(
   value: unknown,
-  kind: "date" | "datetime" | "relative-time",
+  kind: "date" | "datetime" | "relative-time" | "relative",
   locale: string,
 ): { readonly text: string; readonly title?: string } {
   if (value === null || value === undefined || value === "") return { text: "" };
@@ -356,14 +357,7 @@ export function formatTypedTime(
   }
   if (kind === "datetime") {
     return {
-      text: parsed.toLocaleString(locale || undefined, {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      }),
+      text: formatReaderDateTime(parsed, locale),
       title: fullTitle,
     };
   }

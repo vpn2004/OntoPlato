@@ -1,9 +1,10 @@
+import { applicationOperationText } from "./application-operation-text";
 import { z } from "zod";
-import { initialEntryOpeningResultSchema } from "@ontomato/contracts/entry-dependencies";
+import { initialEntryCandidatesSchema, initialEntryOpeningResultSchema } from "@ontomato/contracts/entry-dependencies";
 import { runtimeJsonObjectSchema } from "@ontomato/contracts/agent-runtime-values";
 import {
   applicationCatalogueCreateSchema, applicationCatalogueFormRequestSchema, applicationCatalogueQueryResultSchema,
-  applicationCatalogueRecordSchema, applicationEntriesUpdateSchema, applicationIdentityUpdateSchema,
+  applicationCatalogueRecordSchema, applicationEntriesUpdateSchema, applicationEntryAdmissionSchema, applicationIdentityUpdateSchema,
   type ApplicationCatalogueFormRequest,
 } from "@ontomato/contracts/application-catalogue";
 import type { PanelFormOption } from "@ontomato/contracts/form-fields";
@@ -11,7 +12,11 @@ import { panelFormDescriptionSchema, panelReadParameterSchemas, panelRecordField
 import { APPLICATION, APPLICATION_PANEL_USE, PRODUCT_PANEL } from "@ontomato/contracts/platform-object-types";
 import { applicationCatalogSchema, applicationRootPath, isPlatformCatalogApplication } from "@ontomato/contracts/platform-identity";
 import { localizedApplicationText } from "@ontomato/contracts/application-metadata";
-import { applicationPanelUseSchema, isApplicationPanelUse, registerApplicationPanelUsesRequestSchema, type ApplicationPanelUse } from "@ontomato/contracts/product-panels";
+import {
+  applicationCandidateEntryResolutionSchema, applicationPanelUseSchema, isApplicationPanelUse,
+  panelApplicationEntrySchema, panelApplicationEntryUseSchema,
+  registerApplicationPanelUsesRequestSchema, type ApplicationPanelUse,
+} from "@ontomato/contracts/product-panels";
 import { applicationCatalogueSortSchema } from "@ontomato/contracts/product-catalog-query";
 import { config } from "../../config/application";
 import { resolveLocale, tForLocale } from "../../i18n";
@@ -19,6 +24,7 @@ import type { AssistantCredentials } from "../../platform/agent-runtime/runtime"
 import { backendDelete, backendGet, backendPost, backendPut, buildBackendHeaders } from "../../utils/backend-client";
 import { HttpError } from "../../utils/errors";
 import { listDefaultAgentOptions } from "../assistant/default-agents";
+import { productDefinitionOwnerHeaders } from "../product-governance/service-authentication";
 import { readScopedPanelNames, readScopedPanels, readScopedProjectionNames } from "./catalog";
 import { definitionVisibleInRange, type DefinitionVisibilityRange } from "./access";
 import { assetGraphNode, createAssetGraph, panelGraphMembers } from "./asset-graph";
@@ -30,10 +36,10 @@ export function formatApplicationOpeningAccess(
 ): string | undefined {
   const paragraphs = [];
   if (access.granted.length) {
-    paragraphs.push(tForLocale(locale, "panels.appBuilder.openingGranted", { objects: access.granted.join(", ") }));
+    paragraphs.push(applicationOperationText(locale, "panels.appBuilder.openingGranted", { objects: access.granted.join(", ") }));
   }
-  if (access.pending.length) {
-    paragraphs.push(tForLocale(locale, "panels.appBuilder.openingPending", { objects: access.pending.join(", ") }));
+  if (access.notGranted.length) {
+    paragraphs.push(applicationOperationText(locale, "panels.appBuilder.openingNotGranted", { objects: access.notGranted.join(", ") }));
   }
   return paragraphs.length ? paragraphs.join(" ") : undefined;
 }
@@ -66,6 +72,12 @@ const querySchema = z.object({
   size: z.number().int().min(1).max(100).optional(),
 }).strict();
 const catalogueCountSchema = z.object({ total: z.number().int().nonnegative() }).strict();
+const publishedPanelUsesSchema = z.object({
+  applicationId: z.string().min(1),
+  entry: panelApplicationEntrySchema,
+  panelUses: z.array(panelApplicationEntryUseSchema),
+  openingAccess: initialEntryOpeningResultSchema,
+});
 
 type ApplicationCataloguePage = z.infer<typeof applicationCatalogueQueryResultSchema>;
 type ApplicationCatalogueRow = ApplicationCataloguePage["rows"][number];
@@ -115,6 +127,22 @@ export function toApplicationPanelRecord(
   const names = { kind: "localized", values: row.names } as const;
   const descriptions = { kind: "localized", values: row.descriptions } as const;
   const subtitle = panelRecordFieldText(descriptions, language, "en");
+  const domainWide = row.domainWide;
+  const domainWideLabel = domainWide
+    ? domainWide.state === "all"
+      ? word("domainWideAll")
+      : domainWide.state === "partial"
+        ? tForLocale(language, "panels.productCatalog.application.domainWidePartial", {
+            open: domainWide.openCount,
+            total: domainWide.totalCount,
+          })
+        : word("domainWideNone")
+    : undefined;
+  const domainWideTone: "success" | "warning" | "default" = domainWide?.state === "all"
+    ? "success"
+    : domainWide?.state === "partial"
+      ? "warning"
+      : "default";
   const fields: PanelRecord["fields"] = {
     id: row.id,
     names,
@@ -123,11 +151,14 @@ export function toApplicationPanelRecord(
     entryCount: row.entryCount,
     canMaintain: row.canMaintain,
     canEditEntries: row.canEditEntries,
+    canCopy: row.canCopy,
     allowStandalone: row.allowStandalone,
     sourceKind: row.source,
     source: word(row.source),
-    maintenance: word(row.canMaintain ? "maintainable" : "readOnly"),
+    myPermission: row.myPermissionLabel ?? "",
     owner: row.ownerName ?? (row.source === "builtin" ? word("platformOwner") : ""),
+    ...(domainWideLabel !== undefined && { domainWide: domainWideLabel }),
+    ...(domainWide !== undefined && { domainWideDetail: { kind: "json", value: domainWide } }),
     ...(row.updatedAt !== undefined && { updatedAt: row.updatedAt }),
   };
   const fieldLabels: NonNullable<PanelRecord["fieldLabels"]> = {
@@ -137,9 +168,10 @@ export function toApplicationPanelRecord(
     icon: word("icon"),
     allowStandalone: word("allowStandalone"),
     source: word("source"),
-    maintenance: word("maintenance"),
+    myPermission: tForLocale(language, "panels.productCatalog.myPermission"),
     entryCount: word("entryCount"),
     owner: word("owner"),
+    ...(domainWideLabel !== undefined && { domainWide: tForLocale(language, "panels.productCatalog.domainWide") }),
     ...(row.updatedAt !== undefined && { updatedAt: word("updatedAt") }),
   };
   if ("entry" in row) {
@@ -194,7 +226,10 @@ export function toApplicationPanelRecord(
     ? {
         canMaintain: row.canMaintain,
         canEditEntries: row.canEditEntries,
+        canCopy: row.canCopy,
         openPath: row.entry.home ?? row.entry.path,
+        canReadPolicies: row.canReadPolicies ?? false,
+        ...(row.domainPolicyId !== undefined && { domainPolicyId: row.domainPolicyId }),
       }
     : undefined;
   return {
@@ -204,7 +239,11 @@ export function toApplicationPanelRecord(
     ...(subtitle && { subtitle }),
     fields,
     fieldLabels,
-    tones: { source: row.source === "builtin" ? "info" : "default", maintenance: row.canMaintain ? "success" : "info" },
+    tones: {
+      source: row.source === "builtin" ? "info" : "default",
+      myPermission: row.canMaintain ? "success" : "default",
+      ...(domainWideLabel !== undefined && { domainWide: domainWideTone }),
+    },
     ...(outputs !== undefined && { outputs }),
   };
 }
@@ -229,6 +268,8 @@ export async function presentRegisteredApplicationRecord(
 
 const applicationEntryRowsFactsSchema = applicationCatalogueRecordSchema.pick({
   panelUses: true, groups: true, canEditEntries: true,
+}).extend({
+  entryAdmissions: z.record(z.string(), applicationEntryAdmissionSchema),
 });
 
 export async function presentRegisteredApplicationEntryRows(
@@ -260,6 +301,15 @@ export async function presentRegisteredApplicationEntryRows(
   return detail.panelUses.map((use): PanelRecord => {
     const displayName = panelRecordFieldText({ kind: "localized", values: use.names }, language, "en");
     const panelEntry = isApplicationPanelUse(use);
+    const admission = detail.entryAdmissions[use.id];
+    if (!admission) {
+      throw new HttpError(502, `Missing entry admission for '${use.id}' from application owner.`, "OWNER_RESPONSE_INVALID");
+    }
+    const accessTone: "success" | "info" | "default" = admission.state === "domain"
+      ? "success"
+      : admission.state === "policy"
+        ? "info"
+        : "default";
     return {
       primaryKey: use.id,
       className: APPLICATION_PANEL_USE,
@@ -271,6 +321,9 @@ export async function presentRegisteredApplicationEntryRows(
           ? { kind: "reference", className: PRODUCT_PANEL, primaryKey: use.panelId, label: panels.get(use.panelId) ?? use.panelId }
           : "—",
         group: groupName(use.groupKey),
+        access: admission.label,
+        accessState: admission.state,
+        accessPolicies: admission.policyNames.join(", "),
         defaultAgent: panelEntry ? agentLabel(use.defaultAgent) : "—",
         canEdit: detail.canEditEntries,
       },
@@ -278,8 +331,10 @@ export async function presentRegisteredApplicationEntryRows(
         path: word("entryPath"),
         panel: word("entryPanel"),
         group: word("entryGroup"),
+        access: word("entryAccess"),
         defaultAgent: word("entryAgent"),
       },
+      ...(admission && { tones: { access: accessTone } }),
     };
   });
 }
@@ -377,6 +432,9 @@ export function applicationCatalogueClient(viewer: AssistantCredentials) {
   });
   const url = (path: string) => config.dataQuery.baseUrl + path;
   const entryPath = (id: string) => `${applicationPath}/${encodeURIComponent(id)}`;
+  const sourcePath = (id: string, create: boolean) =>
+    url(`/internal${entryPath(id)}/source-publication?create=${create}`);
+  const sourceOptions = () => ({ headers: productDefinitionOwnerHeaders(viewer), retries: 1 });
 
   return {
     async navigation() {
@@ -400,30 +458,44 @@ export function applicationCatalogueClient(viewer: AssistantCredentials) {
       const response = await backendGet("application-catalogue-record", url(`${cataloguePath}/${encodeURIComponent(primaryKey)}`), options());
       return ownerData(response.text, applicationCatalogueRecordSchema);
     },
-    async form(input: ApplicationCatalogueFormRequest) {
-      const response = await backendPost("application-catalogue-form", url(`${cataloguePath}/form`),
-        applicationCatalogueFormRequestSchema.parse(input), options());
-      return ownerData(response.text, panelFormDescriptionSchema);
-    },
-    async create(id: string, values: unknown) {
-      const response = await backendPut("application-catalogue-create", url(`${entryPath(id)}/panel-uses?create=true`),
-        applicationCatalogueCreateSchema.parse(values), options());
-      return ownerData(response.text, z.object({ openingAccess: initialEntryOpeningResultSchema })).openingAccess;
-    },
     async saveIdentity(id: string, values: unknown) {
       const response = await backendPut("application-catalogue-identity", url(`${entryPath(id)}/identity`),
         applicationIdentityUpdateSchema.parse(values), options());
       ownerSuccessSchema.parse(JSON.parse(response.text));
     },
-    async saveEntries(id: string, values: unknown) {
-      const response = await backendPut("application-catalogue-entries", url(`${entryPath(id)}/panel-uses`),
-        applicationEntriesUpdateSchema.parse(values), options());
-      ownerSuccessSchema.parse(JSON.parse(response.text));
+    async candidateEntryResolution(id: string, values: unknown, entryId?: string) {
+      const registration = registerApplicationPanelUsesRequestSchema.parse(values);
+      const query = new URLSearchParams();
+      if (entryId) query.set("entryId", entryId);
+      const response = await backendPost(
+        "application-candidate-entry-resolution",
+        url(`/internal${entryPath(id)}/entry-resolution?${query}`),
+        registration,
+        sourceOptions(),
+      );
+      return ownerData(response.text, applicationCandidateEntryResolutionSchema);
     },
-    async publishSource(id: string, values: unknown) {
-      const response = await backendPut("application-catalogue-publish-source", url(`${entryPath(id)}/panel-uses`),
-        registerApplicationPanelUsesRequestSchema.parse(values), options());
-      ownerSuccessSchema.parse(JSON.parse(response.text));
+    async prepareSourcePublication(id: string, values: unknown, create: boolean) {
+      const registration = (create ? applicationCatalogueCreateSchema : registerApplicationPanelUsesRequestSchema).parse(values);
+      const response = await backendPost("application-catalogue-prepare-source", sourcePath(id, create), registration, sourceOptions());
+      const { references } = ownerData(response.text, z.object({ references: z.record(z.unknown()) }));
+      return { registration, references, create };
+    },
+    async publishPanelUses(id: string, prepared: { registration: unknown; references: unknown; create: boolean },
+      candidates: z.infer<typeof initialEntryCandidatesSchema>,
+    ) {
+      const { registration, references, create } = prepared;
+      const response = await backendPut("application-catalogue-publish-source", sourcePath(id, create),
+        { registration, validation: { references, candidates } }, sourceOptions());
+      return ownerData(response.text, publishedPanelUsesSchema);
+    },
+    async publishSource(id: string, prepared: { registration: unknown; references: unknown; create: boolean },
+      candidates: z.infer<typeof initialEntryCandidatesSchema>,
+    ) {
+      const { registration, references, create } = prepared;
+      const response = await backendPut("application-catalogue-publish-source", sourcePath(id, create),
+        { registration, validation: { references, candidates } }, sourceOptions());
+      return ownerData(response.text, z.object({ openingAccess: initialEntryOpeningResultSchema })).openingAccess;
     },
     async remove(id: string) {
       await backendDelete("application-catalogue-delete", url(entryPath(id)), options());
@@ -467,14 +539,14 @@ type CatalogueFormRead = {
 
 function prepareCatalogueDraftForm(
   { values, changedField = null }: FormParams,
-  source?: Extract<ApplicationCatalogueFormRequest["target"], { kind: "object" }>,
+  source: Extract<ApplicationCatalogueFormRequest["target"], { kind: "object" }>,
 ): CatalogueFormRead {
   const { id, ...formValues } = values ?? {};
   const draftId = applicationDraftIdSchema.optional().parse(id);
   return {
     input: {
       section: "create",
-      target: source ?? { kind: "draft", ...(draftId !== undefined && { id: draftId }) },
+      target: source,
       ...(values !== undefined && { values: formValues }),
       changedField,
     },
@@ -514,11 +586,11 @@ function presentCatalogueForm(
 }
 
 function applicationFormRead(
-  name: "form" | "createForm", read: CatalogueFormRead, domainId: string, locale?: string,
+  read: CatalogueFormRead, domainId: string, locale?: string,
 ) {
   return {
     call: {
-      type: APPLICATION, name,
+      type: APPLICATION, name: "form",
       parameters: runtimeJsonObjectSchema.parse({
         ...applicationCatalogueFormRequestSchema.parse(read.input), mergeCurrentValues: read.mergeCurrentValues,
       }),
@@ -550,13 +622,11 @@ export const applicationCatalogueDataReadRegistrations: RegisteredDataReadRegist
   defaultReadRegistration(APPLICATION, "entries"),
   defaultReadRegistration(APPLICATION_PANEL_USE, "visible"),
   ownerReadRegistration(APPLICATION, "form", ({ selection, params, owner, credentials }) =>
-    applicationFormRead("form", prepareCatalogueEditForm(selection.primaryKey!, {
+    applicationFormRead(prepareCatalogueEditForm(selection.primaryKey!, {
       ...formParams(params),
       section: panelReadParameterSchemas.applicationFormSection.parse(params.section),
       entryId: panelReadParameterSchemas.applicationEntryId.optional().parse(params.entryId),
     }), owner.domainId, credentials.locale)),
-  ownerReadRegistration(APPLICATION, "createForm", ({ params, owner, credentials }) =>
-    applicationFormRead("createForm", prepareCatalogueDraftForm(formParams(params)), owner.domainId, credentials.locale)),
   {
     typeId: APPLICATION, method: "query",
     plan: context => ({

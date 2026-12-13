@@ -1,0 +1,1030 @@
+{
+  "manifest": {
+    "state": {
+      "dataSource": {
+        "type": {
+          "kind": "scalar",
+          "type": "string"
+        },
+        "external": true,
+        "deepLink": false,
+        "default": "business"
+      },
+      "objectType": {
+        "type": {
+          "kind": "object-union",
+          "objectTypes": [
+            "platform:ObjectType",
+            "platform:OntologyType"
+          ]
+        },
+        "external": true,
+        "deepLink": true
+      },
+      "relation": {
+        "type": {
+          "kind": "object-union",
+          "objectTypes": [
+            "platform:Relationship",
+            "platform:OntologyRelationKind"
+          ]
+        },
+        "external": true,
+        "deepLink": true
+      },
+      "exploreTypeRequest": {
+        "type": {
+          "kind": "object-union",
+          "objectTypes": [
+            "platform:ObjectType",
+            "platform:OntologyType"
+          ]
+        },
+        "external": true,
+        "deepLink": false
+      },
+      "search": {
+        "type": {
+          "kind": "scalar",
+          "type": "string"
+        },
+        "deepLink": true,
+        "default": ""
+      },
+      "filter": {
+        "type": {
+          "kind": "scalar",
+          "type": "string"
+        },
+        "deepLink": true,
+        "default": "all"
+      },
+      "positions": {
+        "type": {
+          "kind": "json"
+        },
+        "personal": true
+      },
+      "highlightedNodes": {
+        "type": {
+          "kind": "list",
+          "items": {
+            "kind": "object-union",
+            "objectTypes": [
+              "platform:ObjectType",
+              "platform:OntologyType"
+            ]
+          }
+        }
+      },
+      "highlightedEdges": {
+        "type": {
+          "kind": "list",
+          "items": {
+            "kind": "object-union",
+            "objectTypes": [
+              "platform:Relationship",
+              "platform:OntologyRelationKind"
+            ]
+          }
+        }
+      },
+      "draftPathFrom": {
+        "type": {
+          "kind": "object-union",
+          "objectTypes": [
+            "platform:ObjectType",
+            "platform:OntologyType"
+          ]
+        }
+      },
+      "draftPathTo": {
+        "type": {
+          "kind": "object-union",
+          "objectTypes": [
+            "platform:ObjectType",
+            "platform:OntologyType"
+          ]
+        }
+      },
+      "pathFrom": {
+        "type": {
+          "kind": "object-union",
+          "objectTypes": [
+            "platform:ObjectType",
+            "platform:OntologyType"
+          ]
+        }
+      },
+      "pathTo": {
+        "type": {
+          "kind": "object-union",
+          "objectTypes": [
+            "platform:ObjectType",
+            "platform:OntologyType"
+          ]
+        }
+      },
+      "objectStatsSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "attributeStatsSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "relationStatsSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "objectListSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "relationListSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "relationEdgesSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "graphSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "pathFromPickerSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "pathToPickerSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "objectHeaderSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "objectDescSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "objectSummaryExtraSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "objectAttributesSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "objectRelationsSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "objectReadsSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "objectOperationsSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "relationHeaderSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "relationFromSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "relationNameSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "relationToSource": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:ProductProjection"
+        }
+      },
+      "platformObjectType": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:OntologyType"
+        }
+      }
+    },
+    "members": {
+      "objectStats": {
+        "target": {
+          "fromState": "objectStatsSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-7040c92e-9a3b-49ad-87a4-5ef4582abf2a",
+              "builtin-product-og-capability-type-count"
+            ]
+          }
+        }
+      },
+      "attributeStats": {
+        "target": {
+          "fromState": "attributeStatsSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-7040c92e-9a3b-49ad-87a4-5ef4582abf2b"
+            ]
+          }
+        }
+      },
+      "relationStats": {
+        "target": {
+          "fromState": "relationStatsSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-cd13e0f3-ab1f-497f-87bd-be1733fadb2a",
+              "builtin-product-og-capability-relation-count"
+            ]
+          }
+        }
+      },
+      "objectList": {
+        "target": {
+          "fromState": "objectListSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-26d935eb-01ee-44ba-a389-b5c4f9277740",
+              "builtin-product-og-capability-type-list"
+            ]
+          }
+        },
+        "outputs": {
+          "selected": {
+            "state": "objectType"
+          },
+          "search": {
+            "state": "search"
+          }
+        }
+      },
+      "relationList": {
+        "target": {
+          "fromState": "relationListSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-9dc2abcb-1a64-4e1a-b919-0b8f69a02b65",
+              "builtin-product-og-capability-relation-list"
+            ]
+          }
+        },
+        "outputs": {
+          "selected": {
+            "state": "relation"
+          },
+          "search": {
+            "state": "search"
+          }
+        }
+      },
+      "relationEdges": {
+        "target": {
+          "fromState": "relationEdgesSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-og-business-relation-edges",
+              "builtin-product-og-capability-relation-edges"
+            ]
+          }
+        }
+      },
+      "graph": {
+        "target": {
+          "fromState": "graphSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-b24e84c6-ca27-4ed9-8479-79b076b0f378",
+              "builtin-product-og-capability-graph"
+            ]
+          }
+        },
+        "inputs": {
+          "highlightedNodes": {
+            "state": "highlightedNodes"
+          },
+          "highlightedEdges": {
+            "state": "highlightedEdges"
+          },
+          "pathFrom": {
+            "state": "pathFrom"
+          },
+          "pathTo": {
+            "state": "pathTo"
+          }
+        },
+        "outputs": {
+          "selectedNode": {
+            "state": "objectType"
+          },
+          "selectedEdge": {
+            "state": "relation"
+          },
+          "positions": {
+            "state": "positions"
+          }
+        }
+      },
+      "productGraph": {
+        "target": {
+          "projectionId": "builtin-product-og-business-product-graph"
+        }
+      },
+      "pathFromPicker": {
+        "target": {
+          "fromState": "pathFromPickerSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-2e8cd535-4d3c-4851-88a4-840db0692aef",
+              "builtin-product-og-capability-path-from"
+            ]
+          }
+        },
+        "outputs": {
+          "selected": {
+            "state": "draftPathFrom"
+          }
+        }
+      },
+      "pathToPicker": {
+        "target": {
+          "fromState": "pathToPickerSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-bcac70a2-e318-41b5-8d33-63014541076e",
+              "builtin-product-og-capability-path-to"
+            ]
+          }
+        },
+        "outputs": {
+          "selected": {
+            "state": "draftPathTo"
+          }
+        }
+      },
+      "objectHeader": {
+        "target": {
+          "fromState": "objectHeaderSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-d900ed11-4e30-4d7c-821a-4d08e964e39d",
+              "builtin-product-og-capability-object-header"
+            ]
+          }
+        },
+        "inputs": {
+          "target": {
+            "state": "objectType"
+          }
+        }
+      },
+      "objectDesc": {
+        "target": {
+          "fromState": "objectDescSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-ce68a32e-2c46-4b9a-a5ad-dd009a90594f",
+              "builtin-product-og-capability-object-description"
+            ]
+          }
+        },
+        "inputs": {
+          "target": {
+            "state": "objectType"
+          }
+        }
+      },
+      "objectSummaryExtra": {
+        "target": {
+          "fromState": "objectSummaryExtraSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-og-capability-object-summary"
+            ]
+          }
+        },
+        "inputs": {
+          "target": {
+            "state": "platformObjectType"
+          }
+        }
+      },
+      "objectAttributes": {
+        "target": {
+          "fromState": "objectAttributesSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-0e433496-05dc-41a6-8d22-696811abb84d",
+              "builtin-product-og-capability-object-properties"
+            ]
+          }
+        },
+        "inputs": {
+          "className": {
+            "state": "objectType",
+            "field": "primaryKey"
+          },
+          "type": {
+            "state": "platformObjectType",
+            "field": "primaryKey"
+          }
+        }
+      },
+      "objectRelations": {
+        "target": {
+          "fromState": "objectRelationsSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-47e75f93-efeb-4227-9079-b312605fbc00",
+              "builtin-product-og-capability-object-relations"
+            ]
+          }
+        },
+        "inputs": {
+          "className": {
+            "state": "objectType",
+            "field": "primaryKey"
+          },
+          "type": {
+            "state": "platformObjectType",
+            "field": "primaryKey"
+          }
+        },
+        "outputs": {
+          "selected": {
+            "state": "relation"
+          }
+        }
+      },
+      "objectReads": {
+        "target": {
+          "fromState": "objectReadsSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-og-capability-object-reads"
+            ]
+          }
+        },
+        "inputs": {
+          "type": {
+            "state": "platformObjectType",
+            "field": "primaryKey"
+          }
+        }
+      },
+      "objectOperations": {
+        "target": {
+          "fromState": "objectOperationsSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-og-capability-object-operations"
+            ]
+          }
+        },
+        "inputs": {
+          "type": {
+            "state": "platformObjectType",
+            "field": "primaryKey"
+          }
+        }
+      },
+      "relationHeader": {
+        "target": {
+          "fromState": "relationHeaderSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-a19a8a6e-cc18-41b7-bc42-a32cf61b3b6c",
+              "builtin-product-og-capability-relation-header"
+            ]
+          }
+        },
+        "inputs": {
+          "target": {
+            "state": "relation"
+          }
+        }
+      },
+      "relationFrom": {
+        "target": {
+          "fromState": "relationFromSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-e8bef137-dffe-47a0-a9f6-ed8645b8a2ad",
+              "builtin-product-og-capability-relation-source"
+            ]
+          }
+        },
+        "inputs": {
+          "target": {
+            "state": "relation"
+          }
+        }
+      },
+      "relationName": {
+        "target": {
+          "fromState": "relationNameSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-cc69b26b-9bc4-49e0-9400-66c5584e7606",
+              "builtin-product-og-capability-relation-name"
+            ]
+          }
+        },
+        "inputs": {
+          "target": {
+            "state": "relation"
+          }
+        }
+      },
+      "relationTo": {
+        "target": {
+          "fromState": "relationToSource",
+          "candidates": {
+            "projectionIds": [
+              "builtin-product-9067cae3-cf39-4263-bbea-61f92c6af4f9",
+              "builtin-product-og-capability-relation-targets"
+            ]
+          }
+        },
+        "inputs": {
+          "target": {
+            "state": "relation"
+          }
+        }
+      }
+    }
+  },
+  "content": {
+    "messages": {
+      "zh-CN": {
+        "panel.name": "本体图谱",
+        "ontologyGraph.description": "探索本体中对象类型、属性与关系的结构",
+        "ontologyGraph.statsLabel": "本体资源统计",
+        "ontologyGraph.refresh": "刷新",
+        "ontologyGraph.searchPlaceholder": "搜索 本体模型",
+        "ontologyGraph.filterByType": "按类型筛选",
+        "ontologyGraph.filterAll": "全部",
+        "ontologyGraph.objectTypes": "对象类型",
+        "ontologyGraph.attributes": "属性",
+        "ontologyGraph.relationTypes": "关系类型",
+        "ontologyGraph.relatedRelations": "关联关系",
+        "ontologyGraph.noMatchingResources": "未找到匹配资源",
+        "ontologyGraph.noObjects": "暂无对象类型",
+        "ontologyGraph.createObjectsFirst": "请先在对象类型页面创建对象类型",
+        "ontologyGraph.graphHint": "单击节点查看详情，拖动可调整布局",
+        "ontologyGraph.pathFinder": "路径查找",
+        "ontologyGraph.pathFinderDesc": "沿着关系方向，在两个对象类型之间查找最短路径",
+        "ontologyGraph.sourceObject": "来源对象",
+        "ontologyGraph.targetObject": "目标对象",
+        "ontologyGraph.findPath": "查找路径",
+        "ontologyGraph.pathFound": "已找到 {count} 跳路径",
+        "ontologyGraph.pathNotFound": "在当前可见范围内未找到可达路径",
+        "ontologyGraph.goModeling": "去建模",
+        "ontologyGraph.viewInstances": "浏览该类实例",
+        "ontologyGraph.viewDirectory": "查看实例目录",
+        "ontologyGraph.noAttributes": "暂无属性",
+        "ontologyGraph.noRelations": "暂无关联关系",
+        "ontologyGraph.noReads": "该类型没有登记具名读法",
+        "ontologyGraph.noOperations": "该类型没有登记可发起的操作",
+        "ontologyGraph.reads": "具名读法",
+        "ontologyGraph.operations": "可发起的操作",
+        "ontologyGraph.noneDash": "—",
+        "ontologyGraph.optionalYes": "可选",
+        "ontologyGraph.optionalNo": "必填",
+        "ontologyGraph.selectGraphElement": "选择一个图谱元素",
+        "ontologyGraph.inspectorEmptyDesc": "对象属性、业务描述和关联关系将在这里展示。",
+        "ontologyGraph.objectMissing": "对象类型不存在或已删除",
+        "ontologyGraph.relationMissing": "关系类型不存在或已删除",
+        "ontologyGraph.objectForbiddenTitle": "无权限查看该对象类型",
+        "ontologyGraph.relationForbiddenTitle": "无权限查看该关系类型",
+        "ontologyGraph.forbiddenDesc": "当前账号缺少读取该元素的权限。",
+        "ontologyGraph.graphReadFailedTitle": "读取本体图谱失败",
+        "ontologyGraph.graphReadFailedDesc": "暂时无法读取本体图谱数据，请稍后重试。",
+        "ontologyGraph.objectReadFailedTitle": "读取对象类型失败",
+        "ontologyGraph.relationReadFailedTitle": "读取关系类型失败",
+        "ontologyGraph.readFailedFallback": "暂时无法读取该元素的最新内容，请重试。",
+        "ontologyGraph.navigationFailed": "暂时无法打开目标页面，请稍后重试。",
+        "ontologyGraph.retry": "重试",
+        "ontologyGraph.clearSelection": "清除选择",
+        "ontologyGraph.productRelationGraph": "产品关系图谱",
+        "ontologyGraph.productGraphTitle": "产品资产关系图谱"
+      },
+      "en": {
+        "panel.name": "Ontology graph",
+        "ontologyGraph.description": "Explore object types, attributes, and relationships in the ontology",
+        "ontologyGraph.statsLabel": "Ontology summary",
+        "ontologyGraph.refresh": "Refresh",
+        "ontologyGraph.searchPlaceholder": "Search ontology model",
+        "ontologyGraph.filterByType": "Filter by type",
+        "ontologyGraph.filterAll": "All",
+        "ontologyGraph.objectTypes": "Object types",
+        "ontologyGraph.attributes": "Attributes",
+        "ontologyGraph.relationTypes": "Relation types",
+        "ontologyGraph.relatedRelations": "Relations",
+        "ontologyGraph.noMatchingResources": "No matching resources found",
+        "ontologyGraph.noObjects": "No object types yet",
+        "ontologyGraph.createObjectsFirst": "Create object types in the Object Types page first.",
+        "ontologyGraph.graphHint": "Click a node to inspect details, drag to adjust the layout",
+        "ontologyGraph.pathFinder": "Path finder",
+        "ontologyGraph.pathFinderDesc": "Find the shortest path along relation direction between two object types",
+        "ontologyGraph.sourceObject": "Source object",
+        "ontologyGraph.targetObject": "Target object",
+        "ontologyGraph.findPath": "Find path",
+        "ontologyGraph.pathFound": "Found a {count}-hop path",
+        "ontologyGraph.pathNotFound": "No reachable path found in the current visible graph",
+        "ontologyGraph.goModeling": "Open modeling",
+        "ontologyGraph.viewInstances": "Browse instances",
+        "ontologyGraph.viewDirectory": "Open instance directory",
+        "ontologyGraph.noAttributes": "No attributes",
+        "ontologyGraph.noRelations": "No related relations",
+        "ontologyGraph.noReads": "This type registers no named read",
+        "ontologyGraph.noOperations": "This type registers no operation",
+        "ontologyGraph.reads": "Named reads",
+        "ontologyGraph.operations": "Operations",
+        "ontologyGraph.noneDash": "—",
+        "ontologyGraph.optionalYes": "Optional",
+        "ontologyGraph.optionalNo": "Required",
+        "ontologyGraph.selectGraphElement": "Select a graph element",
+        "ontologyGraph.inspectorEmptyDesc": "Object attributes, business description, and relations will appear here.",
+        "ontologyGraph.objectMissing": "Object type does not exist or has been deleted",
+        "ontologyGraph.relationMissing": "Relation type does not exist or has been deleted",
+        "ontologyGraph.objectForbiddenTitle": "No permission to view this object type",
+        "ontologyGraph.relationForbiddenTitle": "No permission to view this relation type",
+        "ontologyGraph.forbiddenDesc": "Your account does not have permission to read this element.",
+        "ontologyGraph.graphReadFailedTitle": "Failed to load ontology graph",
+        "ontologyGraph.graphReadFailedDesc": "Unable to read the ontology graph right now. Please try again.",
+        "ontologyGraph.objectReadFailedTitle": "Failed to load object type",
+        "ontologyGraph.relationReadFailedTitle": "Failed to load relation type",
+        "ontologyGraph.readFailedFallback": "Unable to read the latest details for this element. Please retry.",
+        "ontologyGraph.navigationFailed": "Unable to open the target page right now. Please try again.",
+        "ontologyGraph.retry": "Retry",
+        "ontologyGraph.clearSelection": "Clear selection",
+        "ontologyGraph.productRelationGraph": "Product relation graph",
+        "ontologyGraph.productGraphTitle": "Product asset relationship graph"
+      },
+      "zh-TW": {
+        "panel.name": "本體圖譜",
+        "ontologyGraph.description": "探索本體中物件類型、屬性與關係的結構",
+        "ontologyGraph.statsLabel": "本體資源統計",
+        "ontologyGraph.refresh": "重新整理",
+        "ontologyGraph.searchPlaceholder": "搜尋本體模型",
+        "ontologyGraph.filterByType": "依類型篩選",
+        "ontologyGraph.filterAll": "全部",
+        "ontologyGraph.objectTypes": "物件類型",
+        "ontologyGraph.attributes": "屬性",
+        "ontologyGraph.relationTypes": "關係類型",
+        "ontologyGraph.relatedRelations": "關聯關係",
+        "ontologyGraph.noMatchingResources": "找不到符合的資源",
+        "ontologyGraph.noObjects": "暫無物件類型",
+        "ontologyGraph.createObjectsFirst": "請先在物件類型頁面建立物件類型",
+        "ontologyGraph.graphHint": "點擊節點檢視詳情，拖曳可調整版面配置",
+        "ontologyGraph.pathFinder": "路徑查找",
+        "ontologyGraph.pathFinderDesc": "沿著關係方向，在兩個物件類型之間查找最短路徑",
+        "ontologyGraph.sourceObject": "來源物件",
+        "ontologyGraph.targetObject": "目標物件",
+        "ontologyGraph.findPath": "查找路徑",
+        "ontologyGraph.pathFound": "已找到 {count} 跳路徑",
+        "ontologyGraph.pathNotFound": "在目前可見範圍內找不到可達路徑",
+        "ontologyGraph.goModeling": "前往建模",
+        "ontologyGraph.viewInstances": "瀏覽該類實例",
+        "ontologyGraph.viewDirectory": "查看實例目錄",
+        "ontologyGraph.noAttributes": "暫無屬性",
+        "ontologyGraph.noRelations": "暫無關聯關係",
+        "ontologyGraph.noReads": "該類型沒有登記具名讀法",
+        "ontologyGraph.noOperations": "該類型沒有登記可發起的操作",
+        "ontologyGraph.reads": "具名讀法",
+        "ontologyGraph.operations": "可發起的操作",
+        "ontologyGraph.noneDash": "—",
+        "ontologyGraph.optionalYes": "選填",
+        "ontologyGraph.optionalNo": "必填",
+        "ontologyGraph.selectGraphElement": "選擇一個圖譜元素",
+        "ontologyGraph.inspectorEmptyDesc": "物件屬性、業務描述與關聯關係將在此顯示。",
+        "ontologyGraph.objectMissing": "物件類型不存在或已刪除",
+        "ontologyGraph.relationMissing": "關係類型不存在或已刪除",
+        "ontologyGraph.objectForbiddenTitle": "無權檢視該物件類型",
+        "ontologyGraph.relationForbiddenTitle": "無權檢視該關係類型",
+        "ontologyGraph.forbiddenDesc": "目前帳號缺少讀取該元素的權限。",
+        "ontologyGraph.graphReadFailedTitle": "讀取本體圖譜失敗",
+        "ontologyGraph.graphReadFailedDesc": "暫時無法讀取本體圖譜資料，請稍後重試。",
+        "ontologyGraph.objectReadFailedTitle": "讀取物件類型失敗",
+        "ontologyGraph.relationReadFailedTitle": "讀取關係類型失敗",
+        "ontologyGraph.readFailedFallback": "暫時無法讀取該元素的最新內容，請重試。",
+        "ontologyGraph.navigationFailed": "暫時無法開啟目標頁面，請稍後重試。",
+        "ontologyGraph.retry": "重試",
+        "ontologyGraph.clearSelection": "清除選取",
+        "ontologyGraph.productRelationGraph": "產品關係圖譜",
+        "ontologyGraph.productGraphTitle": "產品資產關係圖譜"
+      },
+      "ja": {
+        "panel.name": "オントロジーグラフ",
+        "ontologyGraph.description": "オントロジー内のオブジェクトタイプ、属性、関係の構造を探索します",
+        "ontologyGraph.statsLabel": "オントロジーの概要",
+        "ontologyGraph.refresh": "更新",
+        "ontologyGraph.searchPlaceholder": "オントロジーモデルを検索",
+        "ontologyGraph.filterByType": "タイプで絞り込み",
+        "ontologyGraph.filterAll": "すべて",
+        "ontologyGraph.objectTypes": "オブジェクトタイプ",
+        "ontologyGraph.attributes": "属性",
+        "ontologyGraph.relationTypes": "関係タイプ",
+        "ontologyGraph.relatedRelations": "関係",
+        "ontologyGraph.noMatchingResources": "一致するリソースが見つかりません",
+        "ontologyGraph.noObjects": "オブジェクトタイプはまだありません",
+        "ontologyGraph.createObjectsFirst": "先にオブジェクトタイプのページでオブジェクトタイプを作成してください。",
+        "ontologyGraph.graphHint": "ノードをクリックすると詳細を表示し、ドラッグでレイアウトを調整できます",
+        "ontologyGraph.pathFinder": "経路検索",
+        "ontologyGraph.pathFinderDesc": "関係の方向に沿って、2 つのオブジェクトタイプ間の最短経路を探します",
+        "ontologyGraph.sourceObject": "起点オブジェクト",
+        "ontologyGraph.targetObject": "終点オブジェクト",
+        "ontologyGraph.findPath": "経路を検索",
+        "ontologyGraph.pathFound": "{count} ホップの経路が見つかりました",
+        "ontologyGraph.pathNotFound": "表示中の範囲では到達可能な経路が見つかりません",
+        "ontologyGraph.goModeling": "モデリングを開く",
+        "ontologyGraph.viewInstances": "インスタンスを閲覧",
+        "ontologyGraph.viewDirectory": "インスタンス一覧を開く",
+        "ontologyGraph.noAttributes": "属性はありません",
+        "ontologyGraph.noRelations": "関係はありません",
+        "ontologyGraph.noReads": "このタイプには名前付き読み取りが登録されていません",
+        "ontologyGraph.noOperations": "このタイプには実行可能な操作が登録されていません",
+        "ontologyGraph.reads": "名前付き読み取り",
+        "ontologyGraph.operations": "実行可能な操作",
+        "ontologyGraph.noneDash": "—",
+        "ontologyGraph.optionalYes": "任意",
+        "ontologyGraph.optionalNo": "必須",
+        "ontologyGraph.selectGraphElement": "グラフ要素を選択",
+        "ontologyGraph.inspectorEmptyDesc": "オブジェクトの属性、業務説明、関係がここに表示されます。",
+        "ontologyGraph.objectMissing": "オブジェクトタイプが存在しないか、削除されています",
+        "ontologyGraph.relationMissing": "関係タイプが存在しないか、削除されています",
+        "ontologyGraph.objectForbiddenTitle": "このオブジェクトタイプを表示する権限がありません",
+        "ontologyGraph.relationForbiddenTitle": "この関係タイプを表示する権限がありません",
+        "ontologyGraph.forbiddenDesc": "このアカウントにはこの要素を読み取る権限がありません。",
+        "ontologyGraph.graphReadFailedTitle": "オントロジーグラフの読み込みに失敗しました",
+        "ontologyGraph.graphReadFailedDesc": "現在オントロジーグラフのデータを読み取れません。しばらくしてから再試行してください。",
+        "ontologyGraph.objectReadFailedTitle": "オブジェクトタイプの読み込みに失敗しました",
+        "ontologyGraph.relationReadFailedTitle": "関係タイプの読み込みに失敗しました",
+        "ontologyGraph.readFailedFallback": "この要素の最新内容を読み取れません。再試行してください。",
+        "ontologyGraph.navigationFailed": "現在対象ページを開けません。しばらくしてから再試行してください。",
+        "ontologyGraph.retry": "再試行",
+        "ontologyGraph.clearSelection": "選択を解除",
+        "ontologyGraph.productRelationGraph": "プロダクト関係グラフ",
+        "ontologyGraph.productGraphTitle": "プロダクトアセット関係グラフ"
+      },
+      "ar": {
+        "panel.name": "مخطط الأنطولوجيا",
+        "ontologyGraph.description": "استكشاف بنية أنواع الكائنات والسمات والعلاقات في الأنطولوجيا",
+        "ontologyGraph.statsLabel": "ملخص الأنطولوجيا",
+        "ontologyGraph.refresh": "تحديث",
+        "ontologyGraph.searchPlaceholder": "البحث في نموذج الأنطولوجيا",
+        "ontologyGraph.filterByType": "التصفية حسب النوع",
+        "ontologyGraph.filterAll": "الكل",
+        "ontologyGraph.objectTypes": "أنواع الكائنات",
+        "ontologyGraph.attributes": "السمات",
+        "ontologyGraph.relationTypes": "أنواع العلاقات",
+        "ontologyGraph.relatedRelations": "العلاقات",
+        "ontologyGraph.noMatchingResources": "لم يتم العثور على موارد مطابقة",
+        "ontologyGraph.noObjects": "لا توجد أنواع كائنات بعد",
+        "ontologyGraph.createObjectsFirst": "أنشئ أنواع الكائنات أولًا في صفحة أنواع الكائنات.",
+        "ontologyGraph.graphHint": "انقر على عقدة لمعاينة التفاصيل، واسحب لضبط التخطيط",
+        "ontologyGraph.pathFinder": "البحث عن مسار",
+        "ontologyGraph.pathFinderDesc": "البحث عن أقصر مسار باتجاه العلاقات بين نوعي كائنات",
+        "ontologyGraph.sourceObject": "الكائن المصدر",
+        "ontologyGraph.targetObject": "الكائن الهدف",
+        "ontologyGraph.findPath": "البحث عن المسار",
+        "ontologyGraph.pathFound": "تم العثور على مسار من {count} قفزات",
+        "ontologyGraph.pathNotFound": "لم يُعثر على مسار قابل للوصول في النطاق المرئي الحالي",
+        "ontologyGraph.goModeling": "فتح النمذجة",
+        "ontologyGraph.viewInstances": "استعراض المثيلات",
+        "ontologyGraph.viewDirectory": "فتح دليل المثيلات",
+        "ontologyGraph.noAttributes": "لا توجد سمات",
+        "ontologyGraph.noRelations": "لا توجد علاقات مرتبطة",
+        "ontologyGraph.noReads": "لا يسجّل هذا النوع أي قراءة مسمّاة",
+        "ontologyGraph.noOperations": "لا يسجّل هذا النوع أي عملية",
+        "ontologyGraph.reads": "القراءات المسمّاة",
+        "ontologyGraph.operations": "العمليات",
+        "ontologyGraph.noneDash": "—",
+        "ontologyGraph.optionalYes": "اختياري",
+        "ontologyGraph.optionalNo": "مطلوب",
+        "ontologyGraph.selectGraphElement": "اختر عنصرًا من المخطط",
+        "ontologyGraph.inspectorEmptyDesc": "ستظهر هنا سمات الكائن ووصفه التجاري وعلاقاته.",
+        "ontologyGraph.objectMissing": "نوع الكائن غير موجود أو تم حذفه",
+        "ontologyGraph.relationMissing": "نوع العلاقة غير موجود أو تم حذفه",
+        "ontologyGraph.objectForbiddenTitle": "لا توجد صلاحية لعرض نوع الكائن هذا",
+        "ontologyGraph.relationForbiddenTitle": "لا توجد صلاحية لعرض نوع العلاقة هذا",
+        "ontologyGraph.forbiddenDesc": "لا يملك حسابك صلاحية قراءة هذا العنصر.",
+        "ontologyGraph.graphReadFailedTitle": "تعذر تحميل مخطط الأنطولوجيا",
+        "ontologyGraph.graphReadFailedDesc": "تعذرت قراءة بيانات مخطط الأنطولوجيا حاليًا. يرجى المحاولة لاحقًا.",
+        "ontologyGraph.objectReadFailedTitle": "تعذر تحميل نوع الكائن",
+        "ontologyGraph.relationReadFailedTitle": "تعذر تحميل نوع العلاقة",
+        "ontologyGraph.readFailedFallback": "تعذرت قراءة أحدث تفاصيل هذا العنصر. يرجى إعادة المحاولة.",
+        "ontologyGraph.navigationFailed": "تعذر فتح الصفحة المستهدفة حاليًا. يرجى المحاولة لاحقًا.",
+        "ontologyGraph.retry": "إعادة المحاولة",
+        "ontologyGraph.clearSelection": "مسح التحديد",
+        "ontologyGraph.productRelationGraph": "مخطط علاقات المنتج",
+        "ontologyGraph.productGraphTitle": "مخطط علاقات أصول المنتج"
+      },
+      "fr": {
+        "panel.name": "Graphe d'ontologie",
+        "ontologyGraph.description": "Explorer la structure des types d'objets, attributs et relations de l'ontologie",
+        "ontologyGraph.statsLabel": "Résumé de l'ontologie",
+        "ontologyGraph.refresh": "Actualiser",
+        "ontologyGraph.searchPlaceholder": "Rechercher dans le modèle d'ontologie",
+        "ontologyGraph.filterByType": "Filtrer par type",
+        "ontologyGraph.filterAll": "Tout",
+        "ontologyGraph.objectTypes": "Types d'objets",
+        "ontologyGraph.attributes": "Attributs",
+        "ontologyGraph.relationTypes": "Types de relations",
+        "ontologyGraph.relatedRelations": "Relations",
+        "ontologyGraph.noMatchingResources": "Aucune ressource correspondante",
+        "ontologyGraph.noObjects": "Aucun type d'objet pour le moment",
+        "ontologyGraph.createObjectsFirst": "Créez d'abord des types d'objets dans la page Types d'objets.",
+        "ontologyGraph.graphHint": "Cliquez sur un nœud pour voir ses détails, faites glisser pour ajuster la disposition",
+        "ontologyGraph.pathFinder": "Recherche de chemin",
+        "ontologyGraph.pathFinderDesc": "Trouver le chemin le plus court entre deux types d'objets en suivant le sens des relations",
+        "ontologyGraph.sourceObject": "Objet source",
+        "ontologyGraph.targetObject": "Objet cible",
+        "ontologyGraph.findPath": "Trouver le chemin",
+        "ontologyGraph.pathFound": "Chemin de {count} saut(s) trouvé",
+        "ontologyGraph.pathNotFound": "Aucun chemin accessible trouvé dans la partie visible du graphe",
+        "ontologyGraph.goModeling": "Ouvrir la modélisation",
+        "ontologyGraph.viewInstances": "Parcourir les instances",
+        "ontologyGraph.viewDirectory": "Ouvrir le répertoire des instances",
+        "ontologyGraph.noAttributes": "Aucun attribut",
+        "ontologyGraph.noRelations": "Aucune relation associée",
+        "ontologyGraph.noReads": "Ce type n'enregistre aucune lecture nommée",
+        "ontologyGraph.noOperations": "Ce type n'enregistre aucune opération",
+        "ontologyGraph.reads": "Lectures nommées",
+        "ontologyGraph.operations": "Opérations",
+        "ontologyGraph.noneDash": "—",
+        "ontologyGraph.optionalYes": "Facultatif",
+        "ontologyGraph.optionalNo": "Obligatoire",
+        "ontologyGraph.selectGraphElement": "Sélectionnez un élément du graphe",
+        "ontologyGraph.inspectorEmptyDesc": "Les attributs de l'objet, sa description métier et ses relations s'afficheront ici.",
+        "ontologyGraph.objectMissing": "Le type d'objet n'existe pas ou a été supprimé",
+        "ontologyGraph.relationMissing": "Le type de relation n'existe pas ou a été supprimé",
+        "ontologyGraph.objectForbiddenTitle": "Aucune autorisation pour consulter ce type d'objet",
+        "ontologyGraph.relationForbiddenTitle": "Aucune autorisation pour consulter ce type de relation",
+        "ontologyGraph.forbiddenDesc": "Votre compte n'a pas l'autorisation de lire cet élément.",
+        "ontologyGraph.graphReadFailedTitle": "Échec du chargement du graphe d'ontologie",
+        "ontologyGraph.graphReadFailedDesc": "Impossible de lire le graphe d'ontologie pour le moment. Veuillez réessayer.",
+        "ontologyGraph.objectReadFailedTitle": "Échec du chargement du type d'objet",
+        "ontologyGraph.relationReadFailedTitle": "Échec du chargement du type de relation",
+        "ontologyGraph.readFailedFallback": "Impossible de lire les derniers détails de cet élément. Veuillez réessayer.",
+        "ontologyGraph.navigationFailed": "Impossible d'ouvrir la page cible pour le moment. Veuillez réessayer.",
+        "ontologyGraph.retry": "Réessayer",
+        "ontologyGraph.clearSelection": "Effacer la sélection",
+        "ontologyGraph.productRelationGraph": "Graphe des relations produit",
+        "ontologyGraph.productGraphTitle": "Graphe des relations des actifs produit"
+      },
+      "de": {
+        "panel.name": "Ontologie-Graph",
+        "ontologyGraph.description": "Struktur von Objekttypen, Attributen und Beziehungen in der Ontologie erkunden",
+        "ontologyGraph.statsLabel": "Ontologie-Übersicht",
+        "ontologyGraph.refresh": "Aktualisieren",
+        "ontologyGraph.searchPlaceholder": "Ontologiemodell durchsuchen",
+        "ontologyGraph.filterByType": "Nach Typ filtern",
+        "ontologyGraph.filterAll": "Alle",
+        "ontologyGraph.objectTypes": "Objekttypen",
+        "ontologyGraph.attributes": "Attribute",
+        "ontologyGraph.relationTypes": "Beziehungstypen",
+        "ontologyGraph.relatedRelations": "Beziehungen",
+        "ontologyGraph.noMatchingResources": "Keine passenden Ressourcen gefunden",
+        "ontologyGraph.noObjects": "Noch keine Objekttypen",
+        "ontologyGraph.createObjectsFirst": "Erstellen Sie zuerst Objekttypen auf der Seite „Objekttypen“.",
+        "ontologyGraph.graphHint": "Klicken Sie auf einen Knoten, um Details zu prüfen; ziehen Sie, um das Layout anzupassen",
+        "ontologyGraph.pathFinder": "Pfadsuche",
+        "ontologyGraph.pathFinderDesc": "Kürzesten Pfad zwischen zwei Objekttypen entlang der Beziehungsrichtung finden",
+        "ontologyGraph.sourceObject": "Quellobjekt",
+        "ontologyGraph.targetObject": "Zielobjekt",
+        "ontologyGraph.findPath": "Pfad suchen",
+        "ontologyGraph.pathFound": "Pfad mit {count} Schritt(en) gefunden",
+        "ontologyGraph.pathNotFound": "Im sichtbaren Graphen wurde kein erreichbarer Pfad gefunden",
+        "ontologyGraph.goModeling": "Modellierung öffnen",
+        "ontologyGraph.viewInstances": "Instanzen durchsuchen",
+        "ontologyGraph.viewDirectory": "Instanzverzeichnis öffnen",
+        "ontologyGraph.noAttributes": "Keine Attribute",
+        "ontologyGraph.noRelations": "Keine zugehörigen Beziehungen",
+        "ontologyGraph.noReads": "Dieser Typ registriert keine benannten Lesevorgänge",
+        "ontologyGraph.noOperations": "Dieser Typ registriert keine Operationen",
+        "ontologyGraph.reads": "Benannte Lesevorgänge",
+        "ontologyGraph.operations": "Operationen",
+        "ontologyGraph.noneDash": "—",
+        "ontologyGraph.optionalYes": "Optional",
+        "ontologyGraph.optionalNo": "Erforderlich",
+        "ontologyGraph.selectGraphElement": "Ein Graphelement auswählen",
+        "ontologyGraph.inspectorEmptyDesc": "Objektattribute, Geschäftsbeschreibung und Beziehungen werden hier angezeigt.",
+        "ontologyGraph.objectMissing": "Der Objekttyp existiert nicht oder wurde gelöscht",
+        "ontologyGraph.relationMissing": "Der Beziehungstyp existiert nicht oder wurde gelöscht",
+        "ontologyGraph.objectForbiddenTitle": "Keine Berechtigung zum Anzeigen dieses Objekttyps",
+        "ontologyGraph.relationForbiddenTitle": "Keine Berechtigung zum Anzeigen dieses Beziehungstyps",
+        "ontologyGraph.forbiddenDesc": "Ihr Konto hat keine Berechtigung zum Lesen dieses Elements.",
+        "ontologyGraph.graphReadFailedTitle": "Ontologie-Graph konnte nicht geladen werden",
+        "ontologyGraph.graphReadFailedDesc": "Der Ontologie-Graph kann derzeit nicht gelesen werden. Bitte versuchen Sie es erneut.",
+        "ontologyGraph.objectReadFailedTitle": "Objekttyp konnte nicht geladen werden",
+        "ontologyGraph.relationReadFailedTitle": "Beziehungstyp konnte nicht geladen werden",
+        "ontologyGraph.readFailedFallback": "Die aktuellen Details dieses Elements können nicht gelesen werden. Bitte erneut versuchen.",
+        "ontologyGraph.navigationFailed": "Die Zielseite kann derzeit nicht geöffnet werden. Bitte versuchen Sie es erneut.",
+        "ontologyGraph.retry": "Erneut versuchen",
+        "ontologyGraph.clearSelection": "Auswahl aufheben",
+        "ontologyGraph.productRelationGraph": "Produkt-Beziehungsgraph",
+        "ontologyGraph.productGraphTitle": "Beziehungsgraph der Produkt-Assets"
+      },
+      "it": {
+        "panel.name": "Grafo dell'ontologia",
+        "ontologyGraph.description": "Esplora la struttura di tipi di oggetto, attributi e relazioni nell'ontologia",
+        "ontologyGraph.statsLabel": "Riepilogo dell'ontologia",
+        "ontologyGraph.refresh": "Aggiorna",
+        "ontologyGraph.searchPlaceholder": "Cerca nel modello di ontologia",
+        "ontologyGraph.filterByType": "Filtra per tipo",
+        "ontologyGraph.filterAll": "Tutti",
+        "ontologyGraph.objectTypes": "Tipi di oggetto",
+        "ontologyGraph.attributes": "Attributi",
+        "ontologyGraph.relationTypes": "Tipi di relazione",
+        "ontologyGraph.relatedRelations": "Relazioni",
+        "ontologyGraph.noMatchingResources": "Nessuna risorsa corrispondente",
+        "ontologyGraph.noObjects": "Nessun tipo di oggetto",
+        "ontologyGraph.createObjectsFirst": "Crea prima i tipi di oggetto nella pagina Tipi di oggetto.",
+        "ontologyGraph.graphHint": "Fai clic su un nodo per visualizzarne i dettagli, trascina per regolare il layout",
+        "ontologyGraph.pathFinder": "Ricerca percorso",
+        "ontologyGraph.pathFinderDesc": "Trova il percorso più breve tra due tipi di oggetto seguendo la direzione delle relazioni",
+        "ontologyGraph.sourceObject": "Oggetto di origine",
+        "ontologyGraph.targetObject": "Oggetto di destinazione",
+        "ontologyGraph.findPath": "Trova percorso",
+        "ontologyGraph.pathFound": "Trovato un percorso di {count} salti",
+        "ontologyGraph.pathNotFound": "Nessun percorso raggiungibile trovato nel grafo visibile",
+        "ontologyGraph.goModeling": "Apri modellazione",
+        "ontologyGraph.viewInstances": "Sfoglia istanze",
+        "ontologyGraph.viewDirectory": "Apri directory delle istanze",
+        "ontologyGraph.noAttributes": "Nessun attributo",
+        "ontologyGraph.noRelations": "Nessuna relazione associata",
+        "ontologyGraph.noReads": "Questo tipo non registra letture con nome",
+        "ontologyGraph.noOperations": "Questo tipo non registra operazioni",
+        "ontologyGraph.reads": "Letture con nome",
+        "ontologyGraph.operations": "Operazioni",
+        "ontologyGraph.noneDash": "—",
+        "ontologyGraph.optionalYes": "Facoltativo",
+        "ontologyGraph.optionalNo": "Obbligatorio",
+        "ontologyGraph.selectGraphElement": "Seleziona un elemento del grafo",
+        "ontologyGraph.inspectorEmptyDesc": "Gli attributi dell'oggetto, la descrizione di business e le relazioni verranno mostrati qui.",
+        "ontologyGraph.objectMissing": "Il tipo di oggetto non esiste o è stato eliminato",
+        "ontologyGraph.relationMissing": "Il tipo di relazione non esiste o è stato eliminato",
+        "ontologyGraph.objectForbiddenTitle": "Nessuna autorizzazione per visualizzare questo tipo di oggetto",
+        "ontologyGraph.relationForbiddenTitle": "Nessuna autorizzazione per visualizzare questo tipo di relazione",
+        "ontologyGraph.forbiddenDesc": "Il tuo account non dispone dell'autorizzazione per leggere questo elemento.",
+        "ontologyGraph.graphReadFailedTitle": "Impossibile caricare il grafo dell'ontologia",
+        "ontologyGraph.graphReadFailedDesc": "Impossibile leggere il grafo dell'ontologia in questo momento. Riprova.",
+        "ontologyGraph.objectReadFailedTitle": "Impossibile caricare il tipo di oggetto",
+        "ontologyGraph.relationReadFailedTitle": "Impossibile caricare il tipo di relazione",
+        "ontologyGraph.readFailedFallback": "Impossibile leggere i dettagli più recenti di questo elemento. Riprova.",
+        "ontologyGraph.navigationFailed": "Impossibile aprire la pagina di destinazione in questo momento. Riprova.",
+        "ontologyGraph.retry": "Riprova",
+        "ontologyGraph.clearSelection": "Cancella selezione",
+        "ontologyGraph.productRelationGraph": "Grafo delle relazioni di prodotto",
+        "ontologyGraph.productGraphTitle": "Grafo delle relazioni degli asset di prodotto"
+      }
+    }
+  }
+}

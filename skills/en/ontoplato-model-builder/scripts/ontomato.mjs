@@ -45,7 +45,7 @@ var CHANNEL_CALLBACK_ENV = {
   workbench: "ONTOMATO_WORKBENCH_URL",
   ontology: "ONTOMATO_ONTOLOGY_URL",
   praxis: "ONTOMATO_PRAXIS_URL",
-  "diagnosis-evidence": "ONTOMATO_WORKBENCH_URL",
+  "diagnosis-evidence": "ONTOMATO_DIAGNOSIS_EVIDENCE_URL",
   agent: "ONTOMATO_AGENT_COMMAND_URL",
   retrieval: "ONTOMATO_RETRIEVAL_CALLBACK_URL",
   governance: "ONTOMATO_GOVERNANCE_WINDOW_URL",
@@ -880,8 +880,7 @@ async function main() {
         conn,
         "POST",
         entry.knowledgeID ? "/admin/editBussinessKnowledge" : "/admin/addBussinessKnowledge",
-        entry,
-        { "Accept-Language": "en" }
+        entry
       );
       console.log(`knowledge saved: ${entry.knowledgeTitle}`);
     }
@@ -893,8 +892,7 @@ async function main() {
       conn,
       "POST",
       "/admin/delBussinessKnowledge",
-      { knowledgeID: argv[1] },
-      { "Accept-Language": "en" }
+      { knowledgeID: argv[1] }
     );
     console.log("knowledge deleted");
     return;

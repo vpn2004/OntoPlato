@@ -12,8 +12,11 @@ import type {
   AgentSessionUsage,
 } from "@ontomato/contracts/agent-session-read-values";
 import type { AgentSessionTaskSnapshot } from "@ontomato/contracts/agent-session-task-snapshot";
+import type { PanelQuestionDispatchResponse } from "@ontomato/contracts/panel-agent";
 import type { PageSkillContext } from "@ontomato/contracts/page-context";
 import type { InlineMarkdownNode } from "./artifacts";
+import type { UserAttachment } from "@ontomato/contracts/user-attachments";
+import type { AttachmentRefusalReason, AttachmentTray } from "./composer-attachments";
 
 export type ArtifactPresentation = "inline" | "panel";
 
@@ -55,7 +58,8 @@ export type ObserveTaskProcess = (
 ) => () => void;
 
 export interface RegisteredConversationActions {
-  send(text: string): Promise<string | null>;
+  /** `attachments` holds the files the message carries; they are uploaded once the conversation exists, then cleared. */
+  send(text: string, attachments?: AttachmentTray): Promise<string | null>;
   cancel(): void | Promise<void>;
   retry(): void | Promise<void>;
   loadOlder(): void | Promise<void>;
@@ -63,9 +67,11 @@ export interface RegisteredConversationActions {
   observeTaskProcess: ObserveTaskProcess;
 }
 
+/** The conversation's files: what its agents delivered, and what the reader attached to its messages. */
 export interface ConversationArtifacts {
   resolveArtifact(sessionId: string, runId: string, path: string): Promise<RuntimeArtifact | null>;
   readArtifact(artifact: RuntimeArtifact): Promise<Blob>;
+  uploadInput(sessionId: string, file: Blob, name: string): Promise<UserAttachment>;
 }
 
 /** Scope of the host-provided business actions shown with an artifact. */
@@ -188,11 +194,8 @@ export interface ShellFeatureDeclaration {
    */
   withConversation?: boolean;
   /**
-   * The page fills the pane's height and scrolls inside itself (an app frame, an editor). Full, the composer floats over
-   * its foot and the pane leaves the page its whole height: the page marks where its content ends, with the shell's
-   * `shell-dock-room` class on a vertical scroll area or the `ShellDockRoom` component where a class cannot reach, and
-   * the shell keeps the covered room there (`--pane-dock-space`, `usePageDockSpace()`). Other pages scroll in the pane,
-   * which keeps that room for them.
+   * The page fills the pane's height and scrolls inside itself (an app frame, an editor); other pages scroll in the pane.
+   * Either way the composer floats over the page and the page keeps no room for it.
    */
   scrollsItself?: boolean;
   /**
@@ -254,11 +257,19 @@ export interface ShellPanelOperationsPort {
   read(sessionId: string): Promise<boolean | null>;
   /** Resolves to the value the host now holds. */
   write(sessionId: string, confirmBeforeExecute: boolean): Promise<boolean>;
-  /** Cancels a pending agent-page intent bound to a question when the original live page instance is gone. */
+  /** Dispatches the frozen server-side panel operation intent bound to an agent-page confirmation question. */
+  dispatchPendingQuestionIntent?(questionId: string): Promise<PanelQuestionDispatchResponse>;
+  /** Cancels a pending agent-page intent bound to a question (e.g. user declined or live page values changed). */
   cancelPendingQuestionIntent?(
     questionId: string,
     reason: { readonly code: string; readonly message: string },
-  ): Promise<{ readonly stale: boolean; readonly intentId?: string }>;
+  ): Promise<{
+    readonly stale: boolean;
+    readonly intentId?: string;
+    readonly kind?: "settled-notice" | "cancelled" | "already-settled";
+    readonly code?: string;
+    readonly message?: string;
+  }>;
 }
 
 /**
@@ -269,8 +280,6 @@ export interface ShellRunChange {
   sessionId: string;
   runId: string;
   status: RuntimeRunStatus;
-  /** The workspace commit a stopped run saved; null while it runs and for a run that changed no file. */
-  workspaceCommit: string | null;
 }
 
 /** Context passed to the host's message action slot. */
@@ -279,11 +288,28 @@ export interface MessageActionContext {
   runId: string;
   messageId: string;
   text: string;
-  workspaceCommit: string | null;
   workspaceId?: string | null;
 }
 
 /** Fixed shell text supplied by the host's i18n. */
+export interface AttachmentLabels {
+  /** The attach button, when the agent takes files and images. */
+  add: string;
+  /** The attach button, when the agent takes only images. */
+  addImages: string;
+  /** Why the attach button is off: the agent can use neither. */
+  unavailable: string;
+  /** On an image's card when the agent's model cannot see images. */
+  imageAsFile: string;
+  /** The base name a pasted image receives, given its filename-safe local time. */
+  pastedImageName: (time: string) => string;
+  remove: string;
+  uploading: string;
+  failed: string;
+  /** Why a picked file did not join the message, naming it. */
+  refused: Record<AttachmentRefusalReason, (name: string) => string>;
+}
+
 export interface ShellLabels {
   conversationTab?: string;
   fileTab?: string;
@@ -312,6 +338,7 @@ export interface ShellLabels {
   placeholder: string;
   send: string;
   stop: string;
+  shortcuts?: string;
   greeting: string;
   steps: (count: number) => string;
   thinking: string;
@@ -323,6 +350,8 @@ export interface ShellLabels {
    * default agent is gone. The page shows this rather than choosing another agent.
    */
   pageAgentUnavailable: string;
+  /** The files and images the reader attaches to a message. */
+  attachments: AttachmentLabels;
   /** A composer floating over a page folds into a round button, and opens again from it. */
   collapseComposer: string;
   expandComposer: string;
@@ -378,6 +407,7 @@ export interface ShellLabels {
   failed: string;
   copy: string;
   copied: string;
+  copyFailedManual: string;
   like: string;
   dislike: string;
   feedbackReason: string;
@@ -398,6 +428,14 @@ export interface ShellLabels {
   collapse: string;
   loading: string;
   emptyFile: string;
+  /** A plain-text preview shows only the file's first `size` (already formatted). */
+  previewTruncatedText: (size: string) => string;
+  /** A workbook sheet's preview shows only its first `rows` rows and `columns` columns. */
+  previewTruncatedSheet: (rows: number, columns: number) => string;
+  /** Accessible name of a workbook's sheet tabs. */
+  previewSheets: string;
+  /** The legacy .xls format is not previewed; the reader downloads the file. */
+  previewXlsUnsupported: string;
   invalidChart: string;
   /** A timeline event whose date the metric does not give. */
   chartUndated: string;

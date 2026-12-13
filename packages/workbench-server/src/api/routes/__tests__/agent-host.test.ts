@@ -4,22 +4,20 @@ import { once } from "node:events";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { runtimeSessionRunFrameSchema } from "@ontomato/contracts/agent-runtime-events";
-import { agentHostSessionHistorySchema, agentHostSessionRunFrameSchema } from "@ontomato/contracts/agent-host";
+import { agentHostSessionRunFrameSchema } from "@ontomato/contracts/agent-host";
+import { USER_ATTACHMENT_MAX_BYTES } from "@ontomato/contracts/user-attachments";
 import { presentationFrameSchema, type PresentationResult } from "@ontomato/contracts/agent-presentation";
 import type {
   AgentHostService,
   AgentHostOwner,
 } from "../../../services/agent-host/types";
-import type { WorkbenchIdentity } from "../../../identity/types";
-import { installWorkbenchIdentity } from "../../../identity/installed";
 import type { AuthenticatedRequest } from "../../../utils/request-identity";
 import { HttpError } from "../../../utils/errors";
 import { createAgentHostRouter } from "../agent-host";
-import { installContentLayout } from "../../../content/layout";
 import { assistantStore } from "../../../services/assistant/store";
 import { browserEventsRouter } from "../browser-events";
 import { openBrowserEventConnection } from "../../../__tests__/fixtures/browser-events";
-import { callbackCredential, unwrapCallbackCredential } from "../../../services/agent-runtime/callback-credential";
+import { callbackCredential, requireActiveRuntimeCallback, unwrapCallbackCredential } from "../../../services/agent-runtime/callback-credential";
 
 const owner: AgentHostOwner = { domainId: "domain-a", userId: "alice" };
 const sessionId = "11111111-1111-4111-8111-111111111111";
@@ -35,14 +33,6 @@ const view = {
   updatedAt: "2026-10-30T00:00:00.000Z",
   latestRun: null,
 };
-
-/** A host without enterprise identity: a request is only authenticated when the fixture says so. */
-const identity = {
-  requireDomainId(value: { domainId?: string | null }) {
-    if (!value.domainId) throw new HttpError(401, "Domain required", "UNAUTHENTICATED");
-    return value.domainId;
-  },
-} as unknown as WorkbenchIdentity;
 
 /** Answers as the real service would: anything outside the owner set does not exist. */
 function fakeService() {
@@ -79,6 +69,14 @@ function fakeService() {
         own(caller), { session: { ...view, id }, messages: [], latestRun: null }
       ),
       rename: async (_id: string, title: string, caller: AgentHostOwner) => { own(caller); view.title = title; },
+      upload: async (_id: string, name: string, bytes: Buffer, caller: AgentHostOwner) => {
+        own(caller);
+        uploads.push({ name, bytes });
+        return { path: `inputs/${name}`, name, size: bytes.length, mediaType: "text/csv" };
+      },
+      input: async (_id: string, path: string, caller: AgentHostOwner) => (
+        own(caller), { bytes: Buffer.from(`<p>${path}</p>`), mediaType: path.endsWith(".html") ? "text/html" : "text/csv" }
+      ),
       create: async (id: string, caller: AgentHostOwner) => {
         own(caller);
         const replayed = created.has(id);
@@ -89,12 +87,14 @@ function fakeService() {
   };
 }
 
+const uploads: { name: string; bytes: Buffer }[] = [];
 let server: Server, base: string, url: string, fake: ReturnType<typeof fakeService>;
 let runtimeServer: Server;
 let runtimeHeaderCalls: Array<Record<string, string | string[] | undefined>> = [];
 let statusCalls: Array<{ sessionIds: string[] }> = [];
 let readableCalls: string[][] = [];
 let liveRunStreams = false;
+let activeRunStatus: "running" | "stopped" = "running";
 const upstreamStreams = new Set<ServerResponse>();
 let taskReadError = false;
 const missingTaskName = { code: "DELEGATED_TASK_NAME_MISSING", message: "Stored delegated task has no display name" };
@@ -103,8 +103,6 @@ const writeRuntimeFrame = (response: ServerResponse, frame: unknown) =>
   response.write(`data: ${JSON.stringify(frame)}\n\n`);
 
 beforeAll(async () => {
-  installWorkbenchIdentity(identity);
-  installContentLayout({ runtimeRoot: process.cwd(), skillsRoot: process.cwd(), prompts: [], knowledgeRoot: process.cwd(), runtimeResources: [] });
   const { default: assistantRouter } = await import("../assistant");
   fake = fakeService();
   runtimeServer = createServer(async (req, res) => {
@@ -160,6 +158,40 @@ beforeAll(async () => {
       res.end();
       return;
     }
+    if (req.url === `/v1/runs/${runId}`) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        run: {
+          id: runId,
+          sessionId,
+          domainId: owner.domainId,
+          status: activeRunStatus,
+          correlationId: "corr-1",
+          language: "en",
+          createdAt: "2026-10-30T00:00:00.000Z",
+          finishedAt: activeRunStatus === "running" ? null : "2026-10-30T00:01:00.000Z",
+          stopReason: activeRunStatus === "running" ? null : "stop",
+          errorMessage: null,
+          answerMessageId: null,
+          resolvedSkills: [],
+          definition: {
+            engine: "pi",
+            systemPrompt: "test",
+            modelId: "provider/model",
+            skills: [],
+            sandbox: { limits: { wallTimeMs: 600000, cpuSeconds: 600, memoryBytes: 1024 * 1024 * 512, processCount: 32, fileBytes: 32 * 1024 * 1024, outputBytes: 16 * 1024 * 1024 } },
+            externalMcp: [],
+          },
+        },
+        cursor: { runId, seq: 0, streamId: sessionId },
+        messages: [],
+        pendingQuestions: [],
+        pendingMessages: [],
+        toolExecutions: [],
+        artifacts: [],
+      }));
+      return;
+    }
     res.writeHead(404, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: { code: "NOT_FOUND", message: "fixture" } }));
   });
@@ -175,11 +207,15 @@ beforeAll(async () => {
     if (caller) Object.assign(req as AuthenticatedRequest, { domainId: req.header("fixture-domain") ?? owner.domainId, userId: caller });
     next();
   });
+  app.use(requireActiveRuntimeCallback);
   app.use("/api/browser-events", browserEventsRouter);
   app.use("/api/assistant", createAgentHostRouter(fake.service));
   app.use("/api/assistant-tasks-fixture", assistantRouter);
   const { default: observeRouter } = await import("../ops-diagnosis");
   app.use("/api/observe", observeRouter);
+  app.use((error: Error & { status?: number; code?: string }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    res.status(error.status ?? 500).json({ error: { code: error.code ?? "ERROR", message: error.message } });
+  });
   server = app.listen(0, "127.0.0.1");
   await new Promise<void>((resolve) => server.once("listening", resolve));
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -197,7 +233,7 @@ const auth = { "fixture-auth": owner.userId, "Content-Type": "application/json" 
 
 it("refuses a request that never passed authentication", async () => {
   const response = await fetch(url + `/sessions/${sessionId}`);
-  expect(response.status).toBe(401);
+  expect(response.status).toBe(403);
   expect(fake.seen()).toEqual([]);
 });
 
@@ -239,6 +275,51 @@ it("refuses a run's callback messaging an existing conversation as its user", as
   });
   expect(response.status).toBe(403);
   expect(await response.json()).toMatchObject({ error: { code: "FORBIDDEN", message: "A run starts agents through its own agent channel" } });
+});
+
+it("uploads raw file bytes only into the caller's own conversation and only for its user", async () => {
+  uploads.length = 0;
+  const upload = (headers: Record<string, string>) => fetch(url + `/sessions/${sessionId}/inputs`, {
+    method: "POST", headers: { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent("销售 表.csv"), ...headers }, body: "a,b\n1,2",
+  });
+  const accepted = await upload({ "fixture-auth": owner.userId });
+  expect(accepted.status).toBe(201);
+  expect(await accepted.json()).toEqual({ path: "inputs/销售 表.csv", name: "销售 表.csv", size: 7, mediaType: "text/csv" });
+  expect(uploads).toEqual([{ name: "销售 表.csv", bytes: Buffer.from("a,b\n1,2") }]);
+
+  expect((await upload({})).status).toBe(403);
+  expect((await upload({ "fixture-auth": "bob" })).status).toBe(404);
+  expect((await upload({ "fixture-auth": owner.userId, "X-Ontomato-Agent-Execution": runId })).status).toBe(403);
+  expect((await upload({ "fixture-auth": owner.userId, "X-File-Name": "" })).status).toBe(400);
+  expect(uploads).toHaveLength(1);
+});
+
+it("refuses a file over the attachment limit on the server", async () => {
+  uploads.length = 0;
+  const response = await fetch(url + `/sessions/${sessionId}/inputs`, {
+    method: "POST",
+    headers: { "fixture-auth": owner.userId, "Content-Type": "application/octet-stream", "X-File-Name": "big.bin" },
+    body: new Uint8Array(USER_ATTACHMENT_MAX_BYTES + 1),
+  });
+  expect(response.status).toBe(413);
+  expect(await response.json()).toMatchObject({ error: { code: "USER_ATTACHMENT_TOO_LARGE" } });
+  expect(uploads).toEqual([]);
+});
+
+it("serves an attached file only to the conversation's reader, never rendering html inline", async () => {
+  const read = (path: string, user = owner.userId) =>
+    fetch(url + `/sessions/${sessionId}/inputs/content?${new URLSearchParams({ path })}`, { headers: { "fixture-auth": user } });
+  const csv = await read("inputs/a.csv");
+  expect(csv.status).toBe(200);
+  expect(csv.headers.get("content-type")).toContain("text/csv");
+  expect(csv.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(csv.headers.get("cache-control")).toBe("private, no-cache");
+  expect(csv.headers.get("content-disposition")).toBeNull();
+  expect(await csv.text()).toBe("<p>inputs/a.csv</p>");
+  expect((await read("inputs/page.html")).headers.get("content-disposition")).toContain("attachment");
+  expect((await read("inputs/a.csv", "bob")).status).toBe(404);
+  expect((await read("outputs/a.csv")).status).toBe(400);
+  expect((await read("inputs/../secret")).status).toBe(400);
 });
 
 it("renames only the caller's conversation and rejects blank or oversized titles", async () => {
@@ -318,47 +399,19 @@ afterEach(() => {
   for (const connection of browserConnections.splice(0)) connection.close();
 });
 
-it("registers paged history and per-run events only at the released observe endpoint", async () => {
-  const { diagnosisService } = await import("../../../services/ops-diagnosis/service");
-  const { RuntimeClient } = await import("../../../infrastructure/agent-runtime/client");
-  const data = agentHostSessionHistorySchema.parse({
-    session: { ...view, applicationId: null }, messages: [], pendingQuestions: [], runs: [], latestRun: null,
-    page: { olderCursor: null, nextCursor: null, throughCursor: sessionId + ":0", messageSeq: 0 },
-  });
-  const history = vi.spyOn(diagnosisService, "history").mockResolvedValue(data);
-  const ownRun = vi.spyOn(diagnosisService, "ownRun").mockImplementation(fake.service.ownRun);
-  const frame = { type: "snapshot_required", runId, reason: "buffer_lost" } as const;
-  const stream = vi.spyOn(RuntimeClient.prototype, "stream").mockImplementation(async (_cursor, publish) => { await publish(frame); });
-  try {
-    const assistant = base + "/api/assistant-tasks-fixture";
-    const observe = base + "/api/observe/agent";
-    const historyPath = `/sessions/${sessionId}/history?before=previous-page`;
-    const streamId = randomUUID();
-    const eventPath = `/sessions/${sessionId}/runs/${runId}/events?afterSeq=7&streamId=${streamId}`;
-    const connection = await openConnection();
-    expect((await fetch(assistant + historyPath, { headers: auth })).status).toBe(404);
-    expect((await connection.subscribe(assistant + eventPath)).registration.status).toBe(404);
-    expect(history).not.toHaveBeenCalled();
-    expect(stream).not.toHaveBeenCalled();
-
-    const response = await fetch(observe + historyPath, { headers: auth });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual(data);
-    expect(history).toHaveBeenCalledWith(sessionId, owner, { before: "previous-page" });
-    const outsider = { ...auth, "fixture-auth": "bob" };
-    const denied = await (await openConnection(outsider)).subscribe(observe + eventPath);
-    expect(denied.registration.status).toBe(404);
-    expect(stream).not.toHaveBeenCalled();
-    const subscription = await connection.subscribe(observe + eventPath);
-    expect(subscription.registration.status).toBe(204);
-    expect(await subscription.reader.read()).toEqual({ done: false, value: frame });
-    expect(ownRun).toHaveBeenLastCalledWith(sessionId, runId, owner);
-    expect(stream).toHaveBeenCalledWith({ runId, streamId, seq: 7 }, expect.any(Function), expect.any(AbortSignal));
-  } finally {
-    history.mockRestore();
-    ownRun.mockRestore();
-    stream.mockRestore();
-  }
+it("keeps retired paged history, per-run event streams, and legacy /api/observe/agent endpoints absent", async () => {
+  const assistant = base + "/api/assistant-tasks-fixture";
+  const observe = base + "/api/observe/agent";
+  const historyPath = `/sessions/${sessionId}/history?before=previous-page`;
+  const streamId = randomUUID();
+  const eventPath = `/sessions/${sessionId}/runs/${runId}/events?afterSeq=7&streamId=${streamId}`;
+  const connection = await openConnection();
+  expect((await fetch(assistant + historyPath, { headers: auth })).status).toBe(404);
+  expect((await connection.subscribe(assistant + eventPath)).registration.status).toBe(404);
+  expect((await fetch(observe + "/agents", { headers: auth })).status).toBe(404);
+  expect((await fetch(observe + historyPath, { headers: auth })).status).toBe(404);
+  expect((await connection.subscribe(observe + eventPath)).registration.status).toBe(404);
+  expect((await fetch(base + "/api/observe/diagnoses", { method: "POST", headers: auth, body: "{}" })).status).toBe(404);
 });
 
 it("preserves the Runtime stored-task error through Workbench GET only for the session owner", async () => {
@@ -419,7 +472,7 @@ it("refuses unauthenticated and foreign subscriptions before opening the runtime
   runtimeHeaderCalls = [];
   const connection = await openConnection();
   for (const [headers, status] of [
-    [{}, 401],
+    [{}, 403],
     [{ ...auth, "fixture-auth": "bob" }, 404],
     [{ ...auth, "fixture-domain": "domain-b" }, 404],
   ] as const) {
@@ -458,7 +511,7 @@ function presentationCalls(viewId: string) {
   const runPath = `/sessions/${sessionId}/runs/${runId}`;
   const callbackPath = `${runPath}/presentation-call/${viewId}`;
   const credential = callbackCredential({
-    scope: { purpose: "presentation", host: "workbench", sessionId, viewId }, runId, expiresAt: Date.now() + 60_000,
+    scope: { purpose: "presentation", host: "workbench", sessionId, viewId }, runId,
     token: "fixture-initiator", apiKey: "",
   }).value;
   const callback = (toolCallId: string, input: unknown = { target: "/fixture/page" }) => fetch(url + callbackPath, {
@@ -594,5 +647,32 @@ it("drops offline calls and routes later calls of the same run only to the remou
   } finally {
     liveRunStreams = false;
     for (const stream of upstreamStreams) stream.end();
+  }
+});
+
+it("rejects presentation-call and diagnosis-evidence callbacks immediately once the run stops, even without a settle notification", async () => {
+  const { callback } = presentationCalls(randomUUID());
+  const evidenceCredential = callbackCredential({
+    scope: { purpose: "diagnosis-evidence" },
+    runId,
+    token: "fixture-initiator",
+    apiKey: "",
+  }).value;
+  try {
+    activeRunStatus = "stopped";
+    const presentationRes = await callback("after-stop");
+    expect(presentationRes.status).toBe(409);
+    expect(await presentationRes.json()).toMatchObject({ error: { code: "RUN_CLOSED" } });
+
+    const evidenceRes = await fetch(base + "/api/observe/evidence/knowledge", {
+      headers: {
+        "X-Ontomato-Callback-Credential": evidenceCredential,
+        "X-Ontomato-Run-Id": runId,
+      },
+    });
+    expect(evidenceRes.status).toBe(409);
+    expect(await evidenceRes.json()).toMatchObject({ error: { code: "RUN_CLOSED" } });
+  } finally {
+    activeRunStatus = "running";
   }
 });

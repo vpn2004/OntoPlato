@@ -5,8 +5,9 @@ import { ElButton } from "element-plus/es/components/button/index";
 import { ElDialog } from "element-plus/es/components/dialog/index";
 import { ElInput } from "element-plus/es/components/input/index";
 import { ElMessageBox } from "element-plus/es/components/message-box/index";
+import { copyText } from "@ontomato/foundation-ui/clipboard";
 import type { PanelSecretDelivery } from "@ontomato/contracts/panel-agent";
-import { usePanelContext } from "../panel/context";
+import { usePanelContext } from "@ontomato/panel-runtime/core/context";
 
 const panel = (() => {
   try {
@@ -68,8 +69,12 @@ watch(
 );
 
 async function copy(value: string, key: string) {
-  await navigator.clipboard.writeText(value);
-  copied.value = key;
+  if (await copyText(value)) {
+    copied.value = key;
+    return;
+  }
+  const text = label("common.copyFailedManual", "Copy failed. Select and copy it manually.");
+  panel?.notify({ kind: "warning", text });
 }
 
 async function confirmPendingClose(): Promise<boolean> {
@@ -97,12 +102,6 @@ async function confirmPendingClose(): Promise<boolean> {
 async function handleBeforeClose(done: () => void) {
   if (await confirmPendingClose()) {
     done();
-    emit("close");
-  }
-}
-
-async function requestClose() {
-  if (await confirmPendingClose()) {
     emit("close");
   }
 }
@@ -142,9 +141,6 @@ async function requestClose() {
         </span>
       </div>
     </section>
-    <template #footer>
-      <el-button @click="requestClose">{{ label("platform.secretDeliveryClose", "Close") }}</el-button>
-    </template>
   </el-dialog>
 </template>
 

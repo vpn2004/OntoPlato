@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { builtinPanelDir } from "@ontomato/builtin-panels";
 import { mount } from "@vue/test-utils";
 import ElementPlus from "element-plus";
 import { afterEach, expect, it, vi } from "vitest";
@@ -12,11 +13,11 @@ import { productPanelReadRequestSchema } from "@ontomato/contracts/panel-host";
 import { isApplicationPanelUse, productPanelResponseSchema, type ApplicationOpenResponse } from "@ontomato/contracts/product-panels";
 import { pilotPageKey, platformPageAccessKey } from "@ontomato/platform-shell";
 import { platformRoutes } from "@ontomato/platform-shell/routes";
-import { BusinessWorkbench } from "@ontomato/workbench-ui/features/workbench";
-import { workbenchI18n } from "@ontomato/workbench-ui/i18n";
+import { BusinessWorkbench } from "@ontomato/platform-web/features/workbench";
+import { workbenchI18n } from "@ontomato/platform-core/i18n";
 import { installPlatform, nothingAt } from "./panel-frame";
 import { workbenchApplications } from "../../../workbench-server/src/services/applications/builtins";
-import { ontologyServiceAccessKey, openOntologyServiceAccess } from "../../../workbench-ui/src/app/ontology-service";
+import { ontologyServiceAccessKey, openOntologyServiceAccess } from "../ontology-service";
 import { resetApplicationCatalog } from "../catalog";
 import { workbenchPages } from "../workbench-routes";
 
@@ -37,7 +38,7 @@ afterEach(() => {
 });
 
 function content(name: "agents-conversation" | "agents-picker") {
-  const directory = join(__dirname, "../../../workbench-ui/resources/builtin-panels", name);
+  const directory = builtinPanelDir(name);
   const read = (file: string) => readFileSync(join(directory, file), "utf8");
   const { id, input } = JSON.parse(read("registration.json")).panels[0];
   const metadata = { domainId: null, ownerId: null, editable: false, revision: 1, createdAt: date, updatedAt: date };
@@ -56,7 +57,7 @@ async function nativeReply(markdown: string, failFirstArtifactRead = false) {
   const opened: ApplicationOpenResponse = { applicationId: "agents", use, content: chat, frame: null, allowStandalone: false,
     menu: { names: use.names, singleEntry: true, groups: [], panelUses: [use] } };
   const router = createRouter({ history: createMemoryHistory(), routes: [
-    ...workbenchPages(BusinessWorkbench),
+    ...workbenchPages(),
     { ...platformRoutes.knowledge, component: { render: () => h("main", "Knowledge page") } },
     { ...platformRoutes.dashboards, component: { render: () => h("main", "Full dashboard") } },
     { path: "/:pathMatch(.*)*", redirect: use.path },
@@ -64,7 +65,7 @@ async function nativeReply(markdown: string, failFirstArtifactRead = false) {
   router.beforeEach(to => { if (to.path === use.path) to.meta.openedPanelEntry = opened; });
 
   const [agentId, sessionId, runId, answerId, artifactId] = Array.from({ length: 5 }, () => randomUUID());
-  const agent = { id: agentId, name: "Assistant", description: "", icon: null, enabled: true, applicationId: "agents", kind: "regular" };
+  const agent = { id: agentId, name: "Assistant", description: "", icon: null, enabled: true, applicationId: "agents", kind: "regular", attachments: { files: true, images: true } };
   const session = { id: sessionId, agentId, applicationId: "agents", title: "Recorded conversation", origin: "user",
     createdAt: date, updatedAt: date, latestRun: null };
   const artifact: RuntimeArtifact = { id: artifactId!, sessionId: sessionId!, runId: runId!, toolCallId: null, path: artifactPath,
@@ -101,13 +102,13 @@ async function nativeReply(markdown: string, failFirstArtifactRead = false) {
       if ("operations" in read && read.operations) return value({});
       if ("dataName" in read) {
         if (read.dataName === "rows" || read.dataName === "candidates") return value([
-          { className: AGENT_DEFINITION, primaryKey: agentId, label: "Assistant", fields: {}, outputs: { applicationId: "agents", kind: "regular" } },
+          { className: AGENT_DEFINITION, primaryKey: agentId, label: "Assistant", fields: {}, outputs: { applicationId: "agents", kind: "regular", attachmentFiles: true, attachmentImages: true } },
         ]);
         if (read.dataName === "taskSnapshot") return value({ sessionId, tasks: [], queuedRuns: [], preparationFailures: [] });
         if (read.dataName === "history") return value({
           session, pendingQuestions: [], latestRun: null, replyPosition: null,
           runs: [{ id: runId, status: "stopped", stopReason: "stop", createdAt: date, finishedAt: date, errorMessage: null,
-            answerMessageId: answerId, workspaceCommit: null, process: [] }],
+            answerMessageId: answerId, process: [] }],
           messages: [{ id: answerId, runId, contextSeq: 1, messageSeq: 1,
             message: { role: "assistant", content: [{ type: "text", text: markdown }], stopReason: "stop", timestamp: 1 } }],
           page: { olderCursor: null, nextCursor: null, throughCursor: `${sessionId}:1`, messageSeq: 1 },

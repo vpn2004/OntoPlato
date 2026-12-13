@@ -2,14 +2,8 @@
 import { computed, markRaw, provide, ref, shallowRef, watch, watchEffect, type ComputedRef } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
-import {
-  PageLoadingPlaceholder,
-  PanelHost,
-  type AppMenuGroup,
-  type DirectPanelRun,
-  type PanelHostLabels,
-  type PanelHostPort,
-} from "@ontomato/platform-shell";
+import { PageLoadingPlaceholder, type AppMenuGroup } from "@ontomato/platform-shell";
+import { PanelHost, type DirectPanelRun, type PanelHostLabels, type PanelHostPort } from "@ontomato/panel-runtime";
 import {
   applicationPanelAddress,
   panelAddressState,
@@ -34,9 +28,9 @@ import {
   framePanelHost,
   type FrameChatOptions,
   type PanelObjectChange,
-} from "./panel-host";
+} from "@ontomato/panel-runtime";
 import { usePanelConversationDisplay } from "./panel-conversation-display";
-import { usePanelSessionRuns } from "./panel-session-runs";
+import { usePanelSessionRuns } from "@ontomato/panel-runtime";
 import { builtinApplicationForPath, panelEntryApplication, useApplicationCatalog } from "./catalog";
 import {
   applicationFrameHostKey,
@@ -69,10 +63,16 @@ const props = withDefaults(defineProps<{
   frame?: ApplicationFrameSpec | null;
   openedEntry?: ApplicationOpenResponse | null;
   blocked?: boolean;
+  /** Preview-only panel port for a candidate frame; formal runtime leaves this absent and uses registered frame hosts. */
+  framePort?: PanelHostPort | null;
+  /** Preview-only switch that keeps frame-conversation entries inert instead of opening the live conversation shell. */
+  disableConversations?: boolean;
 }>(), {
   frame: null,
   openedEntry: null,
   blocked: false,
+  framePort: null,
+  disableConversations: false,
 });
 
 const emit = defineEmits<{
@@ -115,6 +115,7 @@ type FrameHostInstance = {
     affected?: PanelObjectChange["affected"],
     operation?: PanelObjectChange["operation"],
   ): void;
+  framePresentationAddress?(address: string): string;
 };
 const frameHost = ref<FrameHostInstance | null>(null);
 
@@ -175,7 +176,7 @@ watch(
 /** An application that registers a frame conversation is hosted by the standard conversation shell, not a frame panel. */
 const conversationHost = computed(() => {
   const applicationId = routeApplicationId.value;
-  if (!applicationId || props.blocked) return null;
+  if (!applicationId || props.blocked || props.disableConversations) return null;
   const registeredMenu = matchingPanelEntry.value?.applicationId === applicationId
     ? matchingPanelEntry.value.menu
     : routeOpened.value?.applicationId === applicationId
@@ -337,6 +338,7 @@ const display = usePanelConversationDisplay({
   },
   panel: () => matchingPanelEntry.value?.panel ?? null,
   refresh: handleFrameObjectChange,
+  preserveAddress: (address) => frameHost.value?.framePresentationAddress?.(address) ?? address,
 });
 const frameComposer = ref<{ key: string; declared: boolean } | null>(null);
 const composerClaims = ref(0);
@@ -376,6 +378,10 @@ const port = computed<PanelHostPort | null>(() => {
   const key = frameKey.value;
   if (!frame || !key) return null;
   if (cachedPort?.key === key) return cachedPort.port;
+  if (props.framePort) {
+    cachedPort = { key, port: markRaw(props.framePort) };
+    return cachedPort.port;
+  }
   const chat: FrameChatOptions = {
     display: () => display,
     claimComposer() {

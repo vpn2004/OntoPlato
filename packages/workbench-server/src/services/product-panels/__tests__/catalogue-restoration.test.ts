@@ -1,13 +1,12 @@
 vi.mock("../../product-governance/authorization", async original => ({
   ...await original<typeof import("../../product-governance/authorization")>(),
   requireObject: vi.fn(),
+  readObjectPermissionSummaries: vi.fn(),
 }));
 import { beforeAll, expect, it, vi } from "vitest";
 import { applicationCatalogueRecordSchema } from "@ontomato/contracts/application-catalogue";
 import { panelFormDescriptionSchema, panelRecordListSchema, panelRecordQuerySchema, panelRecordSchema } from "@ontomato/contracts/panel-projection";
-import { installContentLayout } from "../../../content/layout";
-import { configureI18n } from "../../../i18n";
-import { en, enLocaleMeta } from "../../../i18n/locales/en";
+import { en } from "../../../i18n/locales/en";
 import { backendGet } from "../../../utils/backend-client";
 import { readPrincipalDirectory } from "../../identity/principal-directory";
 import {
@@ -15,9 +14,10 @@ import {
   presentRegisteredApplicationReferenceGraph, toApplicationPanelRecord,
 } from "../application-catalogue";
 import {
-  currentProductGrants, listCurrentProducts, readScopedPanelNames,
+  listCurrentProducts, readScopedPanelNames,
   readScopedPanels, readScopedProjectionNames,
 } from "../catalog";
+import { readObjectPermissionSummaries } from "../../product-governance/authorization";
 import { createProductProjectionReadAdapter, toProductProjectionPanelRecord } from "../catalog-reads";
 import { readCurrentProjection } from "../current";
 import { panelsUsingProjection } from "../used-by";
@@ -47,7 +47,6 @@ vi.mock("../catalog", async (importOriginal) => ({
   readScopedPanelNames: vi.fn(),
   readScopedPanels: vi.fn(),
   readScopedProjectionNames: vi.fn(),
-  currentProductGrants: vi.fn(),
 }));
 vi.mock("../used-by", async (importOriginal) => ({
   ...await importOriginal<typeof import("../used-by")>(),
@@ -63,23 +62,28 @@ const view = { fixed: false, all: true, authorId: null, objectIds: [] };
 const viewer = { token: "reader-token", locale: "en" };
 
 beforeAll(() => {
-  installContentLayout({ runtimeRoot: process.cwd(), skillsRoot: process.cwd(), prompts: [], knowledgeRoot: process.cwd(), runtimeResources: [] });
-  configureI18n({
-    defaultLocale: "en", appTextLocale: "en", languageSwitchEnabled: false,
-    packs: {
-      en: { ...enLocaleMeta, messages: en },
-      fr: { ...enLocaleMeta, messages: {
-        "panels.productCatalog.application.source": "Origine",
-        "panels.productCatalog.application.builtin": "Intégrée",
-        "panels.productCatalog.application.readOnly": "Lecture seule",
-      } },
-    },
-  });
 });
 
 it("refreshes the projection form from the component's typed configuration and preserves existing custom values", async () => {
+  vi.mocked(readCurrentProjection).mockResolvedValueOnce({
+    id: "example-projection",
+    domainId: owner.domainId,
+    ownerId: owner.userId,
+    name: "Example",
+    description: "",
+    visibility: "private",
+    editable: true,
+    revision: 1,
+    createdAt: "2026-11-21T00:00:00.000Z",
+    updatedAt: "2026-11-21T00:00:00.000Z",
+    componentId: "@ontomato/sdk:Example",
+    inputs: {},
+    outputs: {},
+    config: {},
+    data: {},
+  });
   const adapter = createProductProjectionReadAdapter(owner, viewer);
-  const form = await adapter.createForm({
+  const form = await adapter.form("example-projection", {
     values: { componentId: "@ontomato/sdk:Example", config: { custom: { untouched: true } } },
     changedField: "/componentId",
   });
@@ -125,7 +129,9 @@ const applicationSummary = {
   icon: "layout-grid",
   source: "builtin" as const,
   canMaintain: false,
+  myPermissionLabel: "Aucune",
   canEditEntries: false,
+  canCopy: false,
   entryCount: 3,
   allowStandalone: true,
 };
@@ -138,11 +144,11 @@ it("maps a Java catalogue row to typed fields with localized display values and 
     fields: {
       names: { kind: "localized", values: applicationSummary.names },
       descriptions: { kind: "localized", values: applicationSummary.descriptions },
-      icon: "layout-grid", entryCount: 3, canMaintain: false, canEditEntries: false,
-      sourceKind: "builtin", source: "Intégrée", maintenance: "Lecture seule",
+      icon: "layout-grid", entryCount: 3, canMaintain: false, canEditEntries: false, canCopy: false,
+      sourceKind: "builtin", source: "Intégrée", myPermission: "Aucune",
     },
     fieldLabels: { source: "Origine" },
-    tones: { source: "info", maintenance: "info" },
+    tones: { source: "info", myPermission: "default" },
   });
   expect(row.fields).not.toHaveProperty("path");
 });
@@ -164,7 +170,7 @@ it("loads the authorized frame label only when the owner includes a frame panel"
   expect(row.fields).not.toHaveProperty("framePanel");
 
   const panels = applicationCatalogueRecordSchema.parse({
-    ...legacy, source: "domain", canMaintain: true, canEditEntries: true,
+    ...legacy, source: "domain", canMaintain: true, canEditEntries: true, canCopy: true,
     entry: { ...legacy.entry, renderer: "panels", home: "/applications/app-public/start", entryKey: "start" },
     framePanelId: "frame-panel",
   });
@@ -172,9 +178,10 @@ it("loads the authorized frame label only when the owner includes a frame panel"
     fields: {
       home: "/applications/app-public/start", renderer: "panels",
       framePanel: { kind: "reference", className: "platform:ProductPanel", primaryKey: "frame-panel", label: "Authorized frame" },
-      canMaintain: true, canEditEntries: true,
+      canMaintain: true, canEditEntries: true, canCopy: true,
     },
-    tones: { maintenance: "success" },
+    outputs: { canMaintain: true, canEditEntries: true, canCopy: true },
+    tones: { myPermission: "success" },
   });
   expect(loadNames.mock.calls).toEqual([[owner.domainId, ["frame-panel"], view]]);
 });
@@ -220,7 +227,19 @@ it("maps projection summaries and details to standard PanelRecord records with o
     updatedAt: sampleProjection.updatedAt,
     editable: sampleProjection.editable,
     componentId: sampleProjection.componentId,
-  }, "en", { ownerLabel: "Alice", componentLabel: "Example" }));
+  }, "en", {
+    ownerLabel: "Alice",
+    componentLabel: "Example",
+    permissionSummary: {
+      kind: "PROJECTION",
+      kindLabel: "Projection",
+      id: sampleProjection.id,
+      name: sampleProjection.name,
+      fixedDistribution: false,
+      domainWide: { supported: true, enabled: true, fixedDistribution: false, level: "USE", levelLabel: "Use", statusLabel: "Yes" },
+      myPermission: { hasAccess: true, level: "EDIT", levelLabel: "Edit" },
+    },
+  }));
   expect(summary).toMatchObject({
     primaryKey: "proj-sample",
     className: "platform:ProductProjection",
@@ -229,12 +248,12 @@ it("maps projection summaries and details to standard PanelRecord records with o
     fields: {
       component: "Example",
       owner: "Alice",
-      scope: "Domain shared",
-      access: "Editable",
+      domainWide: "Yes",
+      myPermission: "Edit",
       revision: 3,
       updatedAt: "2026-11-23T10:00:00.000Z",
     },
-    tones: { scope: "success", access: "success", projectionKind: "info" },
+    tones: { domainWide: "success", myPermission: "success", projectionKind: "info" },
   });
   expect(summary.outputs).toBeUndefined();
 
@@ -253,6 +272,15 @@ it("maps projection summaries and details to standard PanelRecord records with o
     nextCursor: "cursor-2",
     total: 5,
   });
+  vi.mocked(readObjectPermissionSummaries).mockResolvedValueOnce([{
+    kind: "PROJECTION",
+    kindLabel: "Projection",
+    id: sampleProjection.id,
+    name: sampleProjection.name,
+    fixedDistribution: true,
+    domainWide: { supported: true, enabled: true, fixedDistribution: true, level: "USE", levelLabel: "Platform built-in", statusLabel: "Yes" },
+    myPermission: { hasAccess: true, level: "USE", levelLabel: "Use" },
+  }]);
   const adapter = createProductProjectionReadAdapter(owner, viewer);
   const queryResult = panelRecordQuerySchema.parse(await adapter.query({ search: "Orders", scope: "all", sort: "updated" }));
   expect(queryResult).toMatchObject({
@@ -260,17 +288,22 @@ it("maps projection summaries and details to standard PanelRecord records with o
     nextCursor: "cursor-2",
     rows: [expect.objectContaining({
       primaryKey: "proj-sample",
-      fields: expect.objectContaining({ owner: "Platform", scope: "Built in", access: "Read only" }),
+      fields: expect.objectContaining({ owner: "Platform", domainWide: "Platform built-in", myPermission: "Use" }),
     })],
   });
 
   vi.mocked(readCurrentProjection).mockResolvedValue(sampleProjection);
+  vi.mocked(readObjectPermissionSummaries).mockResolvedValueOnce([{
+    kind: "PROJECTION",
+    kindLabel: "Projection",
+    id: sampleProjection.id,
+    name: sampleProjection.name,
+    fixedDistribution: false,
+    domainWide: { supported: true, enabled: true, fixedDistribution: false, level: "USE", levelLabel: "Use", statusLabel: "Yes" },
+    myPermission: { hasAccess: true, level: "EDIT", levelLabel: "Edit" },
+  }]);
   vi.mocked(readPrincipalDirectory).mockResolvedValue({
     options: [{ id: sampleProjection.ownerId, name: "Projection author", kind: "member" }],
-  });
-  vi.mocked(currentProductGrants).mockResolvedValue({
-    grants: [{ policyId: "policy-edit", name: "Editors", verb: "EDIT" }],
-    shared: true,
   });
   vi.mocked(panelsUsingProjection).mockResolvedValue({
     panels: [{ id: "panel-orders", name: "Orders page" }],
@@ -285,16 +318,14 @@ it("maps projection summaries and details to standard PanelRecord records with o
     fields: {
       component: { kind: "reference", className: "platform:SDKComponent", primaryKey: "@ontomato/sdk:Example", label: "Example" },
       owner: "Projection author",
-      domainShared: true,
     },
     outputs: {
       canEdit: true,
-      canGrant: true,
+      canViewPermissions: true,
       canDelete: true,
       canCopy: true,
       isBuiltin: false,
       isChart: false,
-      domainShared: true,
       revision: 3,
       usedByCount: 3,
       hiddenUsedByCount: 2,

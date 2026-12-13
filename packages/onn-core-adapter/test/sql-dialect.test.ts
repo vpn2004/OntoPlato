@@ -119,6 +119,25 @@ describe("translatePgSqlToSqlite", () => {
       expect(regclass.sql).toContain("sqlite_master");
       expect(regclass.params).toEqual(["scheduled_tasks"]);
     }
+
+    const infoTables = translatePgSqlToSqlite(
+      "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name = ANY($2::text[])",
+      ["public", ["assistant_agents", "product_panels"]],
+    );
+    expect(infoTables.kind).toBe("sql");
+    if (infoTables.kind === "sql") {
+      expect(infoTables.sql).toContain("sqlite_master");
+      expect(infoTables.params).toEqual(["assistant_agents", "product_panels"]);
+    }
+
+    const forShare = translatePgSqlToSqlite(
+      "SELECT id FROM workspaces WHERE id = $1 FOR SHARE",
+      ["ws-1"],
+    );
+    expect(forShare.kind).toBe("sql");
+    if (forShare.kind === "sql") {
+      expect(forShare.sql).not.toContain("FOR SHARE");
+    }
   });
 
   it("encodes objects/Dates and maps SQLite UNIQUE constraint error to PG code 23505", () => {

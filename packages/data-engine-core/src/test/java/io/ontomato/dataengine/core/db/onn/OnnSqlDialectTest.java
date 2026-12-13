@@ -73,5 +73,21 @@ class OnnSqlDialectTest {
                 List.of("d1", "{}")).sql();
         assertTrue(bcSave.contains("json_patch(EXCLUDED.content, json(json_object("), bcSave);
         assertFalse(bcSave.contains("||"), bcSave);
+
+        String jsonPath = OnnSqlDialect.translate(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx ON trigger_run (id) WHERE definition_snapshot#>>'{definition,targetKind}' IN ('workflow')",
+                List.of()).sql();
+        assertTrue(jsonPath.contains("json_extract(definition_snapshot, '$.definition.targetKind')"), jsonPath);
+
+        String nullsDistinct = OnnSqlDialect.translate(
+                "CREATE TABLE t (id TEXT, UNIQUE NULLS NOT DISTINCT (id))",
+                List.of()).sql();
+        assertFalse(nullsDistinct.toUpperCase().contains("NULLS"), nullsDistinct);
+
+        String xmin = OnnSqlDialect.translate(
+                "SELECT o.id, o.xmin FROM governed_product_object o FOR SHARE",
+                List.of()).sql();
+        assertFalse(xmin.contains("xmin"), xmin);
+        assertFalse(xmin.toUpperCase().contains("FOR SHARE"), xmin);
     }
 }

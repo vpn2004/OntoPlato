@@ -6,12 +6,11 @@ import type { ApplicationOpenResponse, ApplicationPanelUse } from "@ontomato/con
 import { pageCounterKey, type ConversationDisplay, type SessionRunHandlers } from "@ontomato/agent-shell-ui";
 import { AGENT_SESSION } from "@ontomato/contracts/platform-object-types";
 import type { PanelManifest } from "@ontomato/contracts/panel-manifest";
-import { provideApplicationFrame, providePageHeading, type DirectPanelRun } from "@ontomato/platform-shell";
-import { installWorkbenchI18n, workbenchI18n } from "@ontomato/workbench-ui/i18n";
-import publicEn from "@ontomato/workbench-ui/locales/en";
-import elementEn from "element-plus/es/locale/lang/en";
+import { provideApplicationFrame } from "@ontomato/platform-shell";
+import { type DirectPanelRun } from "@ontomato/panel-runtime";
+import { installWorkbenchI18n, workbenchI18n } from "@ontomato/platform-core/i18n";
 import type { PlatformAppDeclaration } from "../apps";
-import type { PanelObjectChange } from "../panel-host";
+import type { PanelObjectChange } from "@ontomato/panel-runtime";
 
 const ontologyFrameId = "builtin-product-om-frame";
 const appBFrameId = "frame-app-b";
@@ -49,8 +48,8 @@ const conversationUse: ApplicationOpenResponse["use"] = {
   kind: "frame-conversation", defaultAgent: { kind: "preset", agentKind: "ops-diagnosis" }, id: "chat", names: { en: "chat" }, pageKey: "chat", path: "/applications/app-b/chat",
 };
 const runFeed = vi.hoisted(() => ({ subscribe: vi.fn(), detach: vi.fn() }));
-vi.mock("@ontomato/workbench-ui/features/workbench/assistant-host", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@ontomato/workbench-ui/features/workbench/assistant-host")>(),
+vi.mock("@ontomato/platform-core/assistant-host", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@ontomato/platform-core/assistant-host")>(),
   createAssistantClient: () => ({ sessionRuns: { subscribe: runFeed.subscribe } }),
 }));
 
@@ -88,7 +87,24 @@ vi.mock("../catalog", () => ({
   }),
 }));
 
-vi.mock("../panel-host", () => ({
+interface MountedPanelHostRecord {
+  kind: "frame" | "content";
+  applicationId: string;
+  id: string;
+  unmounted: boolean;
+  refreshes: PanelObjectChange[];
+  applyState: ReturnType<typeof vi.fn>;
+  emitSurfaceReady: (ready: boolean) => void;
+  emitFrameState: (state: Record<string, unknown>) => void;
+  emitFrameAddress: (address: string) => void;
+  currentEntry?: DirectPanelRun["currentEntry"];
+}
+
+const mountedHosts: MountedPanelHostRecord[] = [];
+let manualFrameSurfaceReady = false;
+
+vi.mock("@ontomato/panel-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@ontomato/panel-runtime")>()),
   resolveApplicationEntry: (query: { path?: string; useId?: string }) => resolveApplicationEntryMock(query),
   cachedApplicationFrameManifest: vi.fn(() => null),
   framePanelHost: (
@@ -120,26 +136,6 @@ vi.mock("../panel-host", () => ({
     return { kind: "content" as const, applicationId, use };
   },
   onPanelReadDenied: () => () => {},
-}));
-
-interface MountedPanelHostRecord {
-  kind: "frame" | "content";
-  applicationId: string;
-  id: string;
-  unmounted: boolean;
-  refreshes: PanelObjectChange[];
-  applyState: ReturnType<typeof vi.fn>;
-  emitSurfaceReady: (ready: boolean) => void;
-  emitFrameState: (state: Record<string, unknown>) => void;
-  emitFrameAddress: (address: string) => void;
-  currentEntry?: DirectPanelRun["currentEntry"];
-}
-
-const mountedHosts: MountedPanelHostRecord[] = [];
-let manualFrameSurfaceReady = false;
-
-vi.mock("@ontomato/platform-shell", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@ontomato/platform-shell")>()),
   PanelHost: defineComponent({
     name: "PanelHostDouble",
     props: {
@@ -234,12 +230,12 @@ const PanelApplicationRoute = (await import("../pages/PanelApplicationRoute.vue"
 const layoutLabels = {
   expandRail: "Expand",
   collapseRail: "Collapse",
-  back: "Back",
   applications: "Applications",
   brand: "Ontomato",
   account: "Account",
   language: "Language",
   theme: { light: "Light", dark: "Dark" },
+  apiKeys: "API keys",
   signOut: "Sign out",
   opensInNewTab: "Opens in a new tab",
   pages: "Pages",
@@ -247,8 +243,6 @@ const layoutLabels = {
   discard: "Discard",
   unsavedChanges: "Unsaved changes",
   more: "More",
-  copyExternalLink: "Copy external link",
-  externalLinkCopied: "Copied",
 };
 
 const apps: PlatformAppDeclaration[] = [
@@ -351,18 +345,17 @@ async function mountPlatformShell(initialPath: string) {
 
   const wrapper = mount(defineComponent({
     setup() {
-      const heading = providePageHeading();
       const framed = provideApplicationFrame();
       provide(pageCounterKey, {
         agents: async () => [],
-        pageAgents: async () => ({ agents: [{ id: "agent", name: "Agent", description: "", enabled: true, icon: null, applicationId: "agents" }] }),
+        pageAgents: async () => ({ agents: [{ id: "agent", name: "Agent", description: "", enabled: true, icon: null, applicationId: "agents", attachments: { files: true, images: true } }] }),
         preferredAgentId: ref(null), ask: vi.fn(),
       });
       return () => h(PlatformLayout, {
         apps,
         shownPage: router.currentRoute.value.path === "/home"
           ? null
-          : { title: heading.value?.title ?? "Members", named: Boolean(heading.value) },
+          : { title: "Members" },
         account: null,
         preferences: { locales: ["en"], locale: "en", setLocale: () => {}, theme: "light", setTheme: () => {} },
         labels: layoutLabels,
@@ -378,15 +371,7 @@ async function mountPlatformShell(initialPath: string) {
 }
 
 beforeAll(() => {
-  installWorkbenchI18n({
-    supported: ["en"],
-    defaultLocale: "en",
-    initialLocale: "en",
-    switchEnabled: false,
-    save: null,
-    messages: { en: publicEn },
-    elementLocale: () => elementEn,
-  });
+  installWorkbenchI18n();
 });
 
 beforeEach(() => {

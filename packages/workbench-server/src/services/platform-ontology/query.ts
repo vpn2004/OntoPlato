@@ -370,20 +370,35 @@ export async function evaluatePanelContainment(
   return { status: "ok", edges: edges.filter(edge => targets.data.has(edge.to.primaryKey)) };
 }
 
+type DomainSharedKind =
+  | "PANEL"
+  | "PROJECTION"
+  | "COMPONENT"
+  | "AGENT"
+  | "METRIC"
+  | "READ_FUNCTION"
+  | "TRIGGER"
+  | "ACTION"
+  | "APPLICATION";
+
 async function readDomainSharedProductIds(
   readers: PlatformOntologyOwnerReaders,
-  kind: "AGENT" | "PANEL" | "APPLICATION",
+  kind: DomainSharedKind,
 ): Promise<ReadonlySet<string>> {
   const facts = await readers.authorizationGraphFacts();
   if (!facts.ok) return new Set();
-  const { domainPolicyId, entries, policyGrants } = facts.data;
+  const { domainPolicyId, entries, policyGrants, domainSharedByKind } = facts.data;
+  if (kind !== "APPLICATION" && domainSharedByKind?.[kind]) {
+    return new Set(domainSharedByKind[kind]);
+  }
   const shared = policyGrants.filter(grant => grant.policyId === domainPolicyId);
   if (kind === "APPLICATION") {
     const openEntries = new Set(shared.filter(grant => grant.targetKind === "ENTRY" && grant.verb === "ENTER")
       .map(grant => grant.targetKey));
     return new Set(entries.filter(entry => openEntries.has(entry.id)).map(entry => entry.applicationId));
   }
-  return new Set(shared.filter(grant => grant.targetKind === kind && grant.verb === "USE")
+  const sharedVerb = kind === "ACTION" ? "EXECUTE" : "USE";
+  return new Set(shared.filter(grant => grant.targetKind === kind && grant.verb === sharedVerb)
     .map(grant => grant.targetKey));
 }
 
@@ -410,10 +425,6 @@ const POLICY_OBJECT_KINDS: Readonly<Record<string, string>> = {
   TRIGGER: TRIGGER,
 };
 
-function verbLabel(locale: string | undefined, verb: string): string {
-  return tForLocale(locale, `platformOntology.relationVerbs.${verb.toLowerCase()}`);
-}
-
 function scopeAuthorization(locale: string | undefined, scope: RawGrantScope | null | undefined): PlatformOntologyEdgeAuthorization {
   if (!scope) return {};
   return {
@@ -426,7 +437,13 @@ function scopeAuthorization(locale: string | undefined, scope: RawGrantScope | n
 type GraphPolicyGrant = AuthorizationGraphFacts["policyGrants"][number];
 
 function policyGrantAuthorization(grant: GraphPolicyGrant, locale: string | undefined): PlatformOntologyEdgeAuthorization {
-  return { verb: grant.verb, verbLabel: verbLabel(locale, grant.verb), ...scopeAuthorization(locale, grant.scope) };
+  const scopeAuth = scopeAuthorization(locale, grant.scope);
+  return {
+    verb: grant.verb,
+    verbLabel: grant.levelLabel,
+    ...scopeAuth,
+    ...(grant.scopeLabel ? { scopeLabel: grant.scopeLabel } : {}),
+  };
 }
 
 export function evaluatePolicyEntryGrants(
@@ -533,9 +550,15 @@ type SearchableOntologyObjectItem = PlatformOntologyObjectItem & {
 export type OwnerObjectsResult = OwnerReadResult<SearchableOntologyObjectItem[]>
   | { ok: false; status: "unavailable"; reason: string };
 
-export function sdkComponentObjects(res: OwnerReadResult<RawSdkComponent[]>): OwnerObjectsResult {
+export function sdkComponentObjects(
+  res: OwnerReadResult<RawSdkComponent[]>,
+  sharedIds?: ReadonlySet<string>,
+  locale?: string,
+): OwnerObjectsResult {
   return res.ok ? { ok: true, data: res.data.map(component => ({
-    node: { className: SDK_COMPONENT, primaryKey: component.id }, label: component.componentId, detail: component.module,
+    node: { className: SDK_COMPONENT, primaryKey: component.id },
+    label: component.componentId,
+    detail: withDomainSharedDetail(component.module, sharedIds?.has(component.id) === true, locale),
   })) } : res;
 }
 
@@ -582,7 +605,7 @@ export function userOntologyObject(member: RawMemberIdentity, provenance: readon
 const triggerDirectorySchema = z.array(z.object({
   id: z.string().min(1),
   title: z.string().min(1),
-  targetKind: z.enum(["workflow", "action", "application"]),
+  targetKind: z.enum(["workflow", "action", "application", "agentMailbox"]),
   enabled: z.boolean(),
   status: platformTaskStatusSchema,
   version: z.number().int().positive().safe(),
@@ -603,20 +626,16 @@ type UserProvenance = z.infer<typeof userProvenanceSchema>[number];
  * drawn as an edge; the names stay readable on the user node instead.
  */
 async function collectUserProvenance(
-  readers: PlatformOntologyOwnerReaders, members: readonly RawMemberIdentity[], rows: readonly UserProvenance[],
+  readers: PlatformOntologyOwnerReaders, _members: readonly RawMemberIdentity[], rows: readonly UserProvenance[],
 ): Promise<ReadonlyMap<string, string[]>> {
   const locale = readers.credentials.locale;
-  const rawIds = new Set(rows.flatMap((row) => [row.createdBy, row.reviewedBy]).filter((id): id is string => Boolean(id)));
-  const userIds = new Map<string, string>();
-  for (const rawId of rawIds) userIds.set(rawId, await readers.normalizeSubjectId(rawId, members));
   const created = new Map<string, string[]>();
   const reviewed = new Map<string, string[]>();
   const add = (bucket: Map<string, string[]>, rawId: string | null | undefined, name: string) => {
     if (!rawId) return;
-    const key = userIds.get(rawId)!;
-    const names = bucket.get(key) ?? [];
+    const names = bucket.get(rawId) ?? [];
     names.push(name);
-    bucket.set(key, names);
+    bucket.set(rawId, names);
   };
   for (const row of rows) {
     add(created, row.createdBy, row.name);
@@ -643,12 +662,35 @@ function planJavaInstanceDirectory<T>(
   type: string, name: string, schema: z.ZodType<T[], z.ZodTypeDef, unknown>,
   readLegacy: () => Promise<OwnerReadResult<T[]>>,
   present: (row: T) => SearchableOntologyObjectItem,
+  domainShared?: { kind: Exclude<DomainSharedKind, "APPLICATION">; readers: PlatformOntologyOwnerReaders; locale?: string },
 ): InstanceDirectoryPlan {
+  const facts: OntologyReadFact[] = [{ call: { type, name, parameters: {} } }];
+  if (domainShared) {
+    facts.push({ call: { type: ONTOLOGY_TYPE, name: "domainSharedUse", parameters: { kind: domainShared.kind } } });
+  }
   return {
-    facts: [{ call: { type, name, parameters: {} } }],
+    facts,
     async read(results) {
       const rows = results ? readOntologyOwnerFact(results[0], schema, name) : await readLegacy();
-      return rows.ok ? { ok: true, data: rows.data.map(present) } : rows;
+      if (!rows.ok) return rows;
+      let shared: ReadonlySet<string> = new Set();
+      if (domainShared && rows.data.length > 0) {
+        if (results) {
+          const marks = readOntologyOwnerFact(results[1], z.array(z.string().min(1)), "domainSharedUse");
+          if (!marks.ok) return marks;
+          shared = new Set(marks.data);
+        } else {
+          shared = await readDomainSharedProductIds(domainShared.readers, domainShared.kind);
+        }
+      }
+      return {
+        ok: true,
+        data: rows.data.map(row => {
+          const item = present(row);
+          if (!domainShared || !shared.has(item.node.primaryKey)) return item;
+          return { ...item, detail: withDomainSharedDetail(item.detail, true, domainShared.locale) };
+        }),
+      };
     },
   };
 }
@@ -684,7 +726,7 @@ function planVisibleInstanceDirectory<T extends { id: string }>(
   includeDomainShared: boolean, readRows: (range?: DefinitionVisibilityRange) => Promise<OwnerReadResult<T[]>>,
   present: (row: T, shared: boolean) => SearchableOntologyObjectItem,
 ): InstanceDirectoryPlan {
-  const markShared = includeDomainShared && kind !== "PROJECTION";
+  const markShared = includeDomainShared;
   const facts: OntologyReadFact[] = [{ visibleKinds: [{ kind, verbs: [verb] }] }];
   if (markShared)
     facts.push({ call: { type: ONTOLOGY_TYPE, name: "domainSharedUse", parameters: { kind } } });
@@ -837,12 +879,12 @@ export function planPlatformOntologyInstanceDirectory(
         range => readers.agentDefinitions(range),
         (agent, shared) => ontologyAgentDefinitionObject(agent, shared, locale));
     case PRODUCT_PROJECTION:
-      return planVisibleInstanceDirectory(readers, "PROJECTION", "USE", false,
+      return planVisibleInstanceDirectory(readers, "PROJECTION", "USE", includeDomainShared,
         range => readers.productProjections(range),
-        projection => ({
+        (projection, shared) => ({
           node: { className: PRODUCT_PROJECTION, primaryKey: projection.id },
           label: projection.name,
-          detail: projection.componentId,
+          detail: withDomainSharedDetail(projection.componentId, shared, locale),
           ...(projection.description ? {
             searchText: projection.description, metadata: { description: projection.description },
           } : {}),
@@ -866,14 +908,16 @@ export function planPlatformOntologyInstanceDirectory(
           label: m.name,
           detail: m.status,
           ...(m.status !== undefined && { metadata: { status: m.status } }),
-        }));
+        }),
+        includeDomainShared ? { kind: "METRIC", readers, locale } : undefined);
     case FUNCTION:
       return planJavaInstanceDirectory(type, "instanceDirectory", functionDirectorySchema,
         () => readers.functions(), (fn) => ({
           node: { className: FUNCTION, primaryKey: fn.id },
           label: fn.name,
           detail: fn.operation,
-        }));
+        }),
+        includeDomainShared ? { kind: "READ_FUNCTION", readers, locale } : undefined);
     case ACTION:
       return planJavaInstanceDirectory(type, "instanceDirectory", actionDirectorySchema,
         () => readers.actions(), (action) => ({
@@ -881,13 +925,15 @@ export function planPlatformOntologyInstanceDirectory(
           label: action.name,
           detail: action.status,
           ...(action.status !== undefined && { metadata: { status: action.status } }),
-        }));
+        }),
+        includeDomainShared ? { kind: "ACTION", readers, locale } : undefined);
     case WORKFLOW:
       return planJavaInstanceDirectory(type, "instanceDirectory", workflowDirectorySchema,
         () => readers.workflows(), workflowOntologyObject);
     case TRIGGER:
       return planJavaInstanceDirectory(type, "instanceDirectory", triggerDirectorySchema,
-        () => readers.triggers(), triggerObject);
+        () => readers.triggers(), triggerObject,
+        includeDomainShared ? { kind: "TRIGGER", readers, locale } : undefined);
     case BUSINESS_KNOWLEDGE:
       return planJavaInstanceDirectory(type, "instanceDirectory", knowledgeDirectorySchema,
         () => readers.knowledge(), (k) => ({
@@ -998,33 +1044,49 @@ export function planPlatformOntologyInstanceDirectory(
       read: async () => ontologyDefinitionObjects(await readers.definitions()),
     };
     case SDK_COMPONENT: return {
-      facts: [],
-      async read() { return sdkComponentObjects(await readers.sdkComponents()); },
+      facts: includeDomainShared
+        ? [{ call: { type: ONTOLOGY_TYPE, name: "domainSharedUse", parameters: { kind: "COMPONENT" } } }]
+        : [],
+      async read(results) {
+        const rows = await readers.sdkComponents();
+        if (!rows.ok) return rows;
+        let shared: ReadonlySet<string> = new Set();
+        if (includeDomainShared && rows.data.length > 0) {
+          if (results) {
+            const marks = readOntologyOwnerFact(results[0], z.array(z.string().min(1)), "domainSharedUse");
+            if (!marks.ok) return marks;
+            shared = new Set(marks.data);
+          } else {
+            shared = await readDomainSharedProductIds(readers, "COMPONENT");
+          }
+        }
+        return sdkComponentObjects(rows, shared, locale);
+      },
     };
+    case SKILL: {
+      const directory = readers.planSkillDirectory();
+      return {
+        facts: directory.facts,
+        async read(results) {
+          const res = await directory.read(results);
+          if (!res.ok) return res;
+          return {
+            ok: true,
+            data: res.data.map(skill => ({
+              node: { className: SKILL, primaryKey: skill.primaryKey },
+              label: skill.title,
+              ...(skill.description ? { searchText: skill.description, metadata: { description: skill.description } } : {}),
+            })),
+          };
+        },
+      };
+    }
   }
 }
 
 export function planPlatformOntologyBrowserDirectory(
   readers: PlatformOntologyOwnerReaders, type: string, includeDomainShared = true,
 ): InstanceDirectoryPlan {
-  if (type === SKILL) {
-    const directory = readers.planSkillDirectory();
-    return {
-      facts: directory.facts,
-      async read(results) {
-        const res = await directory.read(results);
-        if (!res.ok) return res;
-        return {
-          ok: true,
-          data: res.data.map(skill => ({
-            node: { className: SKILL, primaryKey: skill.primaryKey },
-            label: skill.title,
-            ...(skill.description ? { searchText: skill.description, metadata: { description: skill.description } } : {}),
-          })),
-        };
-      },
-    };
-  }
   return planPlatformOntologyInstanceDirectory(readers, type, includeDomainShared) ?? {
     facts: [],
     read: async () => ({ ok: false, status: "unavailable", reason: `No owner adapter registered for ${type}` }),
@@ -1091,7 +1153,7 @@ export async function readPlatformOntologyStart(
 }
 
 export function platformOntologyStartNode(userId: string, viewerName?: string | null, memberName?: string): PlatformOntologyNode {
-  // OSS uses hostOwner (`system`), and enterprise callers without subject directory access still keep their real user ID.
+  // Callers without subject directory access still keep their real user ID as the default start node.
   return {
     className: USER,
     primaryKey: userId,
@@ -1332,16 +1394,15 @@ export function evaluateDefinitionObjectType(
   return { status: "ok", edges };
 }
 
-export async function evaluateAgentExecutionUser(
+export function evaluateAgentExecutionUser(
   node: PlatformOntologyNodeRef,
   agents: OwnerReadResult<readonly { id: string; name?: string; executionUserId: string | null }[]>,
-  normalizeSubjectId: (id: string) => Promise<string>,
-): Promise<RelationEvalResult> {
+): RelationEvalResult {
   if (!agents.ok) return { status: agents.status, reason: agents.reason, edges: [] };
   const edges: RawEdgeCandidate[] = [];
   for (const agent of agents.data) {
     if (!agent.executionUserId) continue;
-    const userId = await normalizeSubjectId(agent.executionUserId);
+    const userId = agent.executionUserId;
     if (
       (node.className === AGENT_DEFINITION && agent.id === node.primaryKey) ||
       (node.className === USER && userId === node.primaryKey)
@@ -1627,8 +1688,7 @@ async function evaluateRelationKind(
 
     case "agent.executes-as-user":
       return evaluateAgentExecutionUser(node,
-        await readers.agentExecutionUserRelations(node.className === AGENT_DEFINITION ? node.primaryKey : undefined),
-        rawId => readers.normalizeSubjectId(rawId));
+        await readers.agentExecutionUserRelations(node.className === AGENT_DEFINITION ? node.primaryKey : undefined));
 
     case "projection.uses-component":
       return evaluateProjectionComponent(node, await readers.productProjections());
@@ -1860,6 +1920,7 @@ export function evaluateWorkflowStepOwnership(
           stepNo: grant.stepNo,
           ...(grant.activatedByWorkflowVersion ? { version: Number(grant.activatedByWorkflowVersion) } : {}),
           ...scopeAuthorization(locale, grant.scope),
+          ...(grant.scopeLabel ? { scopeLabel: grant.scopeLabel } : {}),
         },
       });
     }
@@ -1990,7 +2051,7 @@ export async function assemblePlatformOntologyNeighbors(
     const isSelfUser = className === USER && primaryKey === owner.userId;
     const centerRes = await sources.center();
     if (centerRes.ok) {
-      // The OSS subject directory is empty, but the authenticated user is still the default start.
+      // Allow the authenticated user's own node when the subject directory is empty.
       if (!centerRes.data.some((item) => item.node.primaryKey === primaryKey) &&
           !(isSelfUser && (centerRes.emptyDirectory ?? centerRes.data.length === 0))) {
         throw new HttpError(404, `Object not found: ${className}~${primaryKey}`, "OBJECT_NOT_FOUND");

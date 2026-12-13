@@ -2,14 +2,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createApp, h, nextTick, ref } from "vue";
 import { createI18n } from "vue-i18n";
 import ElementPlus from "element-plus";
-import publicEn from "@ontomato/workbench-ui/locales/en";
+import publicEn from "@ontomato/platform-core/locales/en";
 import type { DirectPanelManifest } from "@ontomato/contracts/panel-manifest";
 import type { DirectProjection } from "@ontomato/contracts/product-panels";
 import type { ProductPanelReadResponse } from "@ontomato/contracts/panel-host";
 import { APPLICATION } from "@ontomato/contracts/platform-object-types";
-import { createDirectPanelInstance } from "../../../../../packages/apps-sdk/src/panel/direct";
-import PanelMember from "../../../../../packages/apps-sdk/src/panel/PanelMember.vue";
-import { createPanelText } from "../../../../../packages/apps-sdk/src/panel/text";
+import { createDirectPanelInstance } from "@ontomato/panel-runtime/core/direct";
+import PanelMember from "@ontomato/panel-runtime/core/PanelMember.vue";
+import { createPanelText } from "@ontomato/panel-runtime/core/text";
 import { noOperations } from "./panel-frame";
 
 const meta = {
@@ -180,4 +180,27 @@ it("defaults to comfortable airy density and supports explicit compact density",
   const compactSummary = compactRoot.querySelector<HTMLElement>(".sdk-object-summary")!;
   expect(compactSummary.dataset.density).toBe("compact");
   expect(compactSummary.classList.contains("sdk-object-summary-compact")).toBe(true);
+});
+
+it("warns to copy manually when a copyable field cannot be copied", async () => {
+  const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  try {
+    const rootEl = await mountSummary({
+      primaryKey: "app-sales",
+      className: APPLICATION,
+      label: "Sales",
+      fields: { id: "app-sales" },
+      fieldLabels: { id: "Application ID" },
+    });
+    const button = rootEl.querySelector<HTMLButtonElement>(".sdk-object-summary-copy-btn")!;
+    button.click();
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Copy failed. Select and copy it manually.");
+    });
+    expect(button.classList.contains("copied")).toBe(false);
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+  }
 });

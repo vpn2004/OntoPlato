@@ -43,6 +43,8 @@ export interface PlatformShortcutReadFailure {
 export interface PlatformAccount {
   userName: string;
   signOut(): void;
+  /** Opens the account's own API keys; the host owns the dialog. Without it the menu has no API key row. */
+  openApiKeys?(): void;
 }
 
 /** Theme and language, owned by the host; the account menu changes them. */
@@ -55,52 +57,14 @@ export interface PlatformPreferences {
   setTheme(theme: "light" | "dark"): void;
 }
 
-/**
- * An icon the column shows: a name from the shell's curated set, or a component the application already carries (the
- * ontology manager's pages hold their own icons, and the column shows them as they are).
- */
-export type PlatformIcon = string | import("vue").Component;
-
-/** One page of an application that only has pages; the host groups and orders them. */
-export interface PlatformPanelPage {
-  id: string;
-  label: string;
-  icon?: PlatformIcon;
-  /** Shown disabled with this hint (a page the application has not taken over yet). */
-  unavailableHint?: string;
-}
-
-/** A group of pages in the application's column; a group without a label lists its pages under no heading. */
-export interface PlatformPanelGroup {
-  key: string;
-  label?: string;
-  pages: readonly PlatformPanelPage[];
-}
-
-/** Icon shown beside an application menu row: a curated platform icon key or a Vue component. */
-export type AppMenuIcon = PlatformIcon;
-
-/** One entry in an application menu column. */
-export interface AppMenuItem {
-  /** Stable identifier of the entry (typically its route path). */
-  id: string;
-  /** Localized display label shown on the row. */
-  label: string;
-  /** Optional icon key from the platform's curated icon set or a Vue icon component. */
-  icon?: AppMenuIcon;
-  /** When set, renders the row disabled with this tooltip hint instead of clickable. */
-  unavailableHint?: string;
-}
-
-/** A group of entries in an application menu column; omit `label` for an untitled section. */
-export interface AppMenuGroup {
-  /** Stable group key. */
-  key: string;
-  /** Optional section heading shown above the group's entries. */
-  label?: string;
-  /** Entries in display order. */
-  items: readonly AppMenuItem[];
-}
+export type {
+  AppMenuGroup,
+  AppMenuIcon,
+  AppMenuItem,
+  PlatformIcon,
+  PlatformPanelGroup,
+  PlatformPanelPage,
+} from "@ontomato/foundation-ui/navigation";
 
 /** Fixed text the shell draws; the host supplies it from its own i18n. */
 /**
@@ -115,15 +79,10 @@ export interface PlatformBrand {
 }
 
 export interface PlatformShellLabels {
-  /** The way back on a page the reader reached from elsewhere. */
-  back: string;
   /** The page header's "more" button and rail overflow toggle. */
   more: string;
   /** Label for collapsing an expanded list in the rail. */
   collapse?: string;
-  /** The header's item that copies the entry's external link, and what it says once copied. */
-  copyExternalLink: string;
-  externalLinkCopied: string;
   /** Name of the control that expands the rail. */
   expandRail: string;
   /** Name of the control that collapses the rail. */
@@ -141,6 +100,8 @@ export interface PlatformShellLabels {
   account: string;
   language: string;
   theme: { light: string; dark: string };
+  /** The account menu's row that opens the account's own API keys. */
+  apiKeys: string;
   signOut: string;
   /** Accessible name of the mark on rows that open in a new tab; without it the mark is decorative. */
   opensInNewTab?: string;

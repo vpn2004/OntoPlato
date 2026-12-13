@@ -1,7 +1,7 @@
 import { inject, type InjectionKey, type Ref, type Slot } from "vue";
 import type { RuntimeJsonValue } from "@ontomato/contracts/agent-runtime-values";
 import type { PanelFormField, PanelFormValues } from "@ontomato/contracts/panel-projection";
-import type { InvalidFormText } from "../panel/forms";
+import type { InvalidFormText } from "@ontomato/panel-runtime/core/forms";
 
 /*
  * What the controls of one owner form edit, provided by the form that holds it: the values, the messages and marks by
@@ -24,7 +24,9 @@ export interface FormControls {
   readonly labelPosition?: Readonly<Ref<"top" | "left" | "right">>;
   /** Whether required fields render the red required asterisk marker. */
   readonly showRequiredMark?: Readonly<Ref<boolean>>;
-  /** Whether any visible top-level field declares `defaultValue`, reserving the reset column in `rows` layout. */
+  /** Whether fields may offer a "Reset to default" action (disabled on create forms). */
+  readonly allowFieldReset?: Readonly<Ref<boolean>>;
+  /** Whether any visible top-level field offers a reset to its `defaultValue`, reserving the reset column in `rows` layout. */
   readonly hasDefaults: Readonly<Ref<boolean>>;
   /** Read-only reasons the form says once for itself, because its owner gives them to several fields; a field skips them. */
   readonly sharedReadOnlyReasons: Readonly<Ref<ReadonlySet<string>>>;
@@ -44,6 +46,8 @@ export interface FormControls {
   reorder(path: string, order: readonly number[]): void;
   /** Keeps unparseable field text and its validation message until the field has a value again. */
   invalid(path: string, text: InvalidFormText | null): void;
+  /** Registers a currently mounted field frame so the form knows which errored fields are already visible. */
+  registerMountedField?(path: string): () => void;
   /**
    * Look up a custom Vue slot for a form field (`#field-<path>`, `#field-<arrayPath>/*<itemPath>`, or `#field`).
    * Returns the slot function and scoped props when a slot is provided for this field, or `undefined` to render the

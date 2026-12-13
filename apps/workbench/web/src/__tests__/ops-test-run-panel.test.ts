@@ -31,12 +31,12 @@ import {
 import { platformTypeTableEntrySchema } from "@ontomato/contracts/platform-type-table";
 import { components } from "../../../../../packages/apps-sdk/src/catalogue";
 import { useApplicationCatalog } from "../../../../../packages/platform-web/src/catalog";
-import { clearPanelDefinitionCache } from "../../../../../packages/platform-web/src/panel-definition-cache";
+import { clearPanelDefinitionCache } from "@ontomato/panel-runtime";
 import PanelApplicationRoute from "../../../../../packages/platform-web/src/pages/PanelApplicationRoute.vue";
-import registration from "../../../../../packages/platform-admin/resources/builtin-panels/ops-test-run/registration.json";
-import testRunSource from "../../../../../packages/platform-admin/resources/builtin-panels/ops-test-run/panel.json";
-import testRunHtml from "../../../../../packages/platform-admin/resources/builtin-panels/ops-test-run/panel.html?raw";
-import testRunModule from "../../../../../packages/platform-admin/resources/builtin-panels/ops-test-run/panel.mjs?raw";
+import registration from "../../../../../packages/builtin-panels/ops/ops-test-run/registration.json";
+import testRunSource from "../../../../../packages/builtin-panels/ops/ops-test-run/panel.json";
+import testRunHtml from "../../../../../packages/builtin-panels/ops/ops-test-run/panel.html?raw";
+import testRunModule from "../../../../../packages/builtin-panels/ops/ops-test-run/panel.mjs?raw";
 import {
   humanIntents,
   installPlatform,
@@ -417,7 +417,7 @@ describe("ops-test-run builtin panel, LogTerminal, and ObjectForm.disabled", () 
       rail: "apps" as const,
       category: "admin" as const,
       sort: 30,
-      names: { en: "Operations diagnosis" },
+      names: { en: "Quality diagnosis" },
       descriptions: {},
       icon: "activity",
       entry: { path: "/ops", renderer: "operations" },
@@ -642,11 +642,12 @@ describe("ops-test-run builtin panel, LogTerminal, and ObjectForm.disabled", () 
     expect(renderedLines[1]!.querySelector(".sdk-log-terminal-time")).toBeNull();
     expect(renderedLines[1]!.textContent).toContain("No timestamp line");
 
-    // ObjectForm is disabled while active (inputs disabled, no createForm reload)
+    // ObjectForm is disabled while active (inputs disabled). The start's reported change names the form's type, so the
+    // clean create form was read again once, with its own values; while the run holds it disabled nothing more is read.
     const stepperInputs = [...document.querySelectorAll<HTMLInputElement>(".ops-test-opt-stepper input")];
     expect(stepperInputs.length).toBeGreaterThan(0);
     expect(stepperInputs.every((input) => input.disabled)).toBe(true);
-    expect(ctx.getCreateFormCalls()).toBe(createFormCallsBeforeStart);
+    expect(ctx.getCreateFormCalls()).toBe(createFormCallsBeforeStart + 1);
 
     // Clear button clears lines without stopping active observation
     const clearBtn = [...document.querySelectorAll<HTMLButtonElement>(".sdk-log-terminal-bar-actions button")][0]!;
@@ -715,7 +716,7 @@ describe("ops-test-run builtin panel, LogTerminal, and ObjectForm.disabled", () 
       expect(startBtn().disabled).toBe(false);
       expect(stopBtn().disabled).toBe(true);
     });
-    expect(ctx.getCreateFormCalls()).toBe(createFormCallsBeforeStart);
+    expect(ctx.getCreateFormCalls()).toBe(createFormCallsBeforeStart + 1);
   });
 
   it("discovers an already-active run on idle open and clears LogTerminal on forbidden termination", async () => {

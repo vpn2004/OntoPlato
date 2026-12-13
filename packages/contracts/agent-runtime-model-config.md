@@ -68,13 +68,13 @@ configured. Domain comes from the current identity, never from the body. Runtime
 not user credentials for these APIs. Explicit model IDs are validated against runtime options
 before host settings are saved. Unknown agents return 404, absent referenced models 400;
 transport failures return 503 `DEPENDENCY_UNAVAILABLE`. New controller errors use non-2xx
-`{success:false,code,message}`. Enterprise's existing `system-config` guard owns management
-permissions; the options endpoint only requires identity. OSS keeps domain `1`.
+`{success:false,code,message}`. The existing `system-config` guard owns management
+permissions; the options endpoint only requires identity.
 
-Workbench owns `assistant_agents.model_selection` and `ops_diagnosis_settings.model_selection`.
+Workbench owns `assistant_agents.model_selection` (including the `ops-diagnosis` preset row).
 Assistant definitions expose `modelSelection` instead of `modelRole`; creation/omission defaults
 to `{modelId:null}`. Existing `/api/assistant/agent-definitions` CRUD retains `analysis-agent`.
-System built-in agents (app builder, ops diagnosis, data retrieval) are managed uniformly via
+System built-in agents (app builder, quality diagnosis, data retrieval) are managed uniformly via
 `platform:AgentDefinition` panel reads and operations; legacy `/api/assistant/diagnosis-model` and
 `/api/app-builder/agents*` endpoints are removed. Diagnosis execution permissions remain unchanged.
 Auxiliary report, chart, preview and evaluation calls use the domain default. Ontology's Action

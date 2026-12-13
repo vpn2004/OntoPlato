@@ -4,11 +4,12 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import com.alibaba.fastjson2.JSONObject;
+import io.ontomato.dataengine.service.identity.SaTokenIdentityService;
 import io.ontomato.dataengine.core.bean.User;
-import io.ontomato.dataengine.service.IdentityPrincipalDirectory;
+import io.ontomato.dataengine.service.sys.impl.MemberPrincipalDirectory;
 import io.ontomato.dataengine.service.QueryAccessService;
 import io.ontomato.dataengine.service.authorization.AuthorizationService;
-import io.ontomato.dataengine.service.authorization.AuthorizationStore;
+import io.ontomato.dataengine.service.authorization.JdbcAuthorizationStore;
 import io.ontomato.dataengine.service.authorization.AuthorizationSubjects;
 import io.ontomato.dataengine.service.authorization.AuthorizationTypes.*;
 import java.util.Map;
@@ -23,7 +24,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 class ApplicationIconTest {
-    @Test void metadataUpdatesRequireApplicationMaintenanceAndKeepThePublishedRelease() {
+    @Test void metadataUpdatesRequireApplicationMaintenanceAndKeepThePublishedRelease() throws Exception {
         var db = mock(JdbcTemplate.class);
         var tx = mock(TransactionTemplate.class);
         doAnswer(call -> {
@@ -32,38 +33,32 @@ class ApplicationIconTest {
         }).when(tx).executeWithoutResult(any());
         var access = mock(ApplicationAccess.class);
         var authorization = EntryAuthorizationFixture.allowEntries();
-        var panels = mock(PanelResources.class);
         var user = mock(User.class);
         when(user.getDomainId()).thenReturn("domain");
-        var catalog = spy(new ApplicationCatalog(db, tx, access, "{}", panels, mock(IdentityPrincipalDirectory.class), authorization));
+        var catalog = spy(new ApplicationCatalog(db, tx, access, "{}", new ApplicationIconCatalog(new com.fasterxml.jackson.databind.ObjectMapper()), mock(SaTokenIdentityService.class), mock(MemberPrincipalDirectory.class), authorization));
         var app = JSONObject.of("id", "app-example", "domainId", "domain", "releaseId", "release", "icon", "ontology");
         doReturn(app).when(catalog).require("app-example");
 
         assertThrows(ResponseStatusException.class, () -> catalog.updateIcon("app-example", "users", user));
         verify(db, never()).update(anyString(), any(Object[].class));
-        verifyNoInteractions(panels);
 
         EntryAuthorizationFixture.allowEdit(authorization, user, app);
         catalog.updateIcon("app-example", "ontology", user);
-        verifyNoInteractions(panels);
         catalog.updateIcon("app-example", "users", user);
-        verify(panels).requireCurrent("domain", null, List.of(), null, null, "users", null);
         verify(db).update("UPDATE sys_application SET icon=?,updated_at=now() WHERE id=?", "users", "app-example");
         assertEquals("release", app.getString("releaseId"));
 
-        doThrow(ApplicationCatalog.bad("Invalid application icon")).when(panels)
-            .requireCurrent("domain", null, List.of(), null, null, "https://external/icon.svg", null);
         assertThrows(ResponseStatusException.class, () -> catalog.updateIcon("app-example", "https://external/icon.svg", user));
         verify(db, never()).update("UPDATE sys_application SET icon=?,updated_at=now() WHERE id=?", "https://external/icon.svg", "app-example");
     }
 
     @Test void registeredApplicationEditUsesOwnershipOrExplicitObjectPolicy() {
         var subjects = mock(AuthorizationSubjects.class);
-        var store = mock(AuthorizationStore.class);
-        var grants = mock(IdentityPrincipalDirectory.class);
+        var store = mock(JdbcAuthorizationStore.class);
+        var grants = mock(MemberPrincipalDirectory.class);
         var authorization = new AuthorizationService(subjects, store, null, null, null);
         var catalog = spy(new ApplicationCatalog(mock(JdbcTemplate.class), mock(TransactionTemplate.class),
-            mock(ApplicationAccess.class), "{}", mock(PanelResources.class), grants, authorization));
+            mock(ApplicationAccess.class), "{}", mock(ApplicationIconCatalog.class), mock(SaTokenIdentityService.class), grants, authorization));
         var app = JSONObject.of("id", "app-example", "domainId", "domain", "kind", "hosted",
             "ownerUserId", "author", "coauthorIds", List.of("coauthor"), "groups", List.of(),
             "panelUses", List.of(), "panelSettings", new JSONObject(),
@@ -73,14 +68,22 @@ class ApplicationIconTest {
         var policy = new PolicyRef("editors", "policy", PolicyKind.OBJECT);
         when(subjects.resolveRoles(eq("domain"), anyString())).thenAnswer(call -> {
             String user = call.getArgument(1);
-            return new RoleResolution(user.equals("editor") ? Set.of("editors") : Set.of(), Set.of(),
+            Set<String> roles = user.equals("editor") ? Set.of("editors", "app-users") : Set.of("app-users");
+            return new RoleResolution(roles, Set.of(),
                 List.of(), Set.of(), Map.of(), user.equals("admin"));
         });
-        when(store.policies("domain", Set.of("editors"))).thenReturn(List.of(policy));
-        when(store.objectGrants(target, Verb.EDIT, Set.of("policy")))
+        var appUsers = new PolicyRef("app-users", "app-entry", PolicyKind.OBJECT);
+        when(store.policies("domain", Set.of("editors", "app-users"))).thenReturn(List.of(policy, appUsers));
+        when(store.policies("domain", Set.of("app-users"))).thenReturn(List.of(appUsers));
+        when(store.objectGrants(target, Verb.EDIT, Set.of("policy", "app-entry")))
             .thenReturn(List.of(new ObjectGrant("policy", target, Verb.EDIT, null)));
-        when(subjects.entryEntitlement(new ObjectTarget("domain", Kind.ENTRY, "app-example/main"))).thenReturn(true);
-        when(subjects.objectEntitlement("reader", target, Verb.USE)).thenReturn(true);
+        for (var policyIds : List.of(Set.of("app-entry"), Set.of("policy", "app-entry"))) {
+            var entry = new ObjectTarget("domain", Kind.ENTRY, "app-example/main");
+            when(store.objectGrants(entry, Verb.ENTER, policyIds))
+                .thenReturn(List.of(new ObjectGrant("app-entry", entry, Verb.ENTER, null)));
+            when(store.objectGrants(target, Verb.USE, policyIds))
+                .thenReturn(List.of(new ObjectGrant("app-entry", target, Verb.USE, null)));
+        }
 
         for (String id : List.of("author", "coauthor", "editor")) {
             var user = new QueryAccessService.GrantUser(id, "domain");

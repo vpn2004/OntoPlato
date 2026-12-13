@@ -6,10 +6,8 @@ import { panelAddressState } from "@ontomato/contracts/panel-host";
 import type { RuntimeJsonValue } from "@ontomato/contracts/agent-runtime-values";
 import { definePanel, type PanelDeepLinkStateValue } from "@ontomato/contracts/panel-manifest";
 import type { ApplicationPanelUse, ProductPanel } from "@ontomato/contracts/product-panels";
-import type { CodedPanelTarget, DirectPanelRun, PanelHostPort } from "@ontomato/platform-shell";
-import { installWorkbenchI18n, workbenchI18n } from "@ontomato/workbench-ui/i18n";
-import publicEn from "@ontomato/workbench-ui/locales/en";
-import elementEn from "element-plus/es/locale/lang/en";
+import type { CodedPanelTarget, DirectPanelRun, PanelHostPort } from "@ontomato/panel-runtime";
+import { installWorkbenchI18n, workbenchI18n } from "@ontomato/platform-core/i18n";
 
 /*
  * Regression for clicking a row in a single-panel ObjectList when the page is open beside a conversation at its bare
@@ -124,7 +122,8 @@ function createPort(): PanelHostPort {
   };
 }
 
-vi.mock("../panel-host", () => ({
+vi.mock("@ontomato/panel-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@ontomato/panel-runtime")>()),
   resolveApplicationEntry: async () => ({
     applicationId: "app-a",
     use,
@@ -140,10 +139,7 @@ vi.mock("../panel-host", () => ({
 const PanelApplicationRoute = (await import("../pages/PanelApplicationRoute.vue")).default;
 
 beforeAll(() => {
-  installWorkbenchI18n({
-    supported: ["en"], defaultLocale: "en", initialLocale: "en", switchEnabled: false, save: null,
-    messages: { en: publicEn }, elementLocale: () => elementEn,
-  });
+  installWorkbenchI18n();
 });
 
 describe("single-panel row selection beside a conversation", () => {

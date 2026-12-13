@@ -303,18 +303,15 @@ export class RuntimeStore {
       await c.query(`ALTER TABLE ${this.table("code_executions")} ADD COLUMN IF NOT EXISTS log_context jsonb NOT NULL DEFAULT '{}'`);
       await c.query(`CREATE TABLE IF NOT EXISTS ${this.table("workspaces")} (
         host_id text NOT NULL, domain_id text NOT NULL, id uuid NOT NULL, owner_id text NOT NULL,
-        name text NOT NULL, worker_uid bigint NOT NULL, active_run_id uuid,
+        name text NOT NULL, worker_uid bigint NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
         PRIMARY KEY(host_id,domain_id,id));
+        ALTER TABLE ${this.table("workspaces")} DROP COLUMN IF EXISTS active_run_id;
         CREATE INDEX IF NOT EXISTS workspaces_owner_idx ON ${this.table("workspaces")}(host_id,domain_id,owner_id,updated_at,id);
         ALTER TABLE ${this.table("sessions")} ADD COLUMN IF NOT EXISTS workspace_id uuid;
         CREATE INDEX IF NOT EXISTS sessions_workspace_idx ON ${this.table("sessions")}(host_id,domain_id,workspace_id);`);
-      if (!versions.some(row => row.version === 3)) {
-        await c.query(`UPDATE ${this.table("runs")} SET run=run || '{"workspaceCommit":null}'::jsonb WHERE NOT run ? 'workspaceCommit'`);
-        await c.query(`UPDATE ${this.table("events")} SET envelope=jsonb_set(envelope,'{event,workspaceCommit}','null'::jsonb)
-          WHERE envelope->'event'->>'type'='agent_end' AND NOT (envelope->'event') ? 'workspaceCommit'`);
-        await c.query(`INSERT INTO ${this.table("schema_migrations")} VALUES (3)`);
-      }
+      // Version 3 backfilled the turn-level workspace commit that version 7 removes again.
+      if (!versions.some(row => row.version === 3)) await c.query(`INSERT INTO ${this.table("schema_migrations")} VALUES (3)`);
       await c.query(`ALTER TABLE ${this.table("sessions")} ADD COLUMN IF NOT EXISTS channel jsonb;
         ALTER TABLE ${this.table("sessions")} ADD COLUMN IF NOT EXISTS preparing_run_id uuid;
         ALTER TABLE ${this.table("admissions")} ADD COLUMN IF NOT EXISTS intent jsonb;
@@ -334,6 +331,13 @@ export class RuntimeStore {
           FROM ${this.table("messages")} m WHERE e.host_id=m.host_id AND e.domain_id=m.domain_id
           AND e.envelope->'event'->>'type'='message_end' AND e.envelope->'event'->>'messageId'=m.id::text;
           INSERT INTO ${this.table("schema_migrations")} VALUES(6)`);
+      }
+      // Runs no longer record a turn-level workspace commit; conversations commit through commit_files.
+      if (!versions.some(row => row.version === 7)) {
+        await c.query(`UPDATE ${this.table("runs")} SET run=run - 'workspaceCommit' WHERE run ? 'workspaceCommit';
+          UPDATE ${this.table("events")} SET envelope=envelope #- '{event,workspaceCommit}'
+          WHERE envelope->'event'->>'type'='agent_end' AND (envelope->'event') ? 'workspaceCommit';
+          INSERT INTO ${this.table("schema_migrations")} VALUES(7)`);
       }
       await c.query(`ALTER TABLE ${this.table("messages")} ADD COLUMN IF NOT EXISTS input_mode text NOT NULL DEFAULT 'followup'`);
       await c.query(`
@@ -598,8 +602,13 @@ export class RuntimeStore {
       }
       const binding = await this.session(scope, run.sessionId, c);
       if (binding.workspaceId) {
-        const claimed = await c.query(`UPDATE ${this.table("workspaces")} SET active_run_id=$4 WHERE host_id=$1 AND domain_id=$2 AND id=$3 AND active_run_id IS NULL RETURNING id`, [...values(scope), binding.workspaceId, run.id]);
-        if (!claimed.rowCount) throw new RuntimeError(409, "WORKSPACE_BUSY", "Workspace has an active run");
+        // Take a shared lock on the workspace row so concurrent runs on the same workspace do not
+        // block one another while whole-tree mutations (FOR UPDATE) cannot interleave with admission.
+        const locked = await c.query(
+          `SELECT id FROM ${this.table("workspaces")} WHERE host_id=$1 AND domain_id=$2 AND id=$3 FOR SHARE`,
+          [...values(scope), binding.workspaceId],
+        );
+        if (!locked.rowCount) missing();
       }
       const session = (
         await c.query(
@@ -608,6 +617,13 @@ export class RuntimeStore {
         )
       ).rows[0];
       if (!session) missing();
+      if (session.workspace_id && session.workspace_id !== binding.workspaceId) {
+        const locked = await c.query(
+          `SELECT id FROM ${this.table("workspaces")} WHERE host_id=$1 AND domain_id=$2 AND id=$3 FOR SHARE`,
+          [...values(scope), session.workspace_id],
+        );
+        if (!locked.rowCount) missing();
+      }
       if (session.active_run_id)
         throw new RuntimeError(
           409,
@@ -752,6 +768,87 @@ export class RuntimeStore {
     }
     if (found.size !== unique.length) missing();
     return requested.map(id => byId.get(id)!);
+  }
+  /**
+   * The given runs' messages whose text contains `text`, case-insensitively, and the runs whose first user message is
+   * one of them. The text is a string content or the content's text parts joined by newlines, as readers show it.
+   */
+  async searchRunMessages(scope: Scope, runIds: string[], text: string) {
+    if (this.isOnnCore) {
+      if (runIds.length === 0) {
+        return { firstUserMessageRunIds: [], messageIds: [] };
+      }
+      const { rows } = await this.pool.query<{
+        id: string;
+        run_id: string;
+        seq: number;
+        message: unknown;
+      }>(
+        `SELECT id, run_id, seq, message FROM ${this.table("messages")}
+         WHERE host_id=$1 AND domain_id=$2 AND run_id=ANY($3::uuid[])
+         ORDER BY run_id, seq`,
+        [...values(scope), runIds],
+      );
+      const firstUserSeqByRun = new Map<string, number>();
+      const parsed = rows.map((row) => {
+        const msg =
+          typeof row.message === "string"
+            ? (JSON.parse(row.message) as Record<string, unknown>)
+            : (row.message as Record<string, unknown> | null);
+        const seq = Number(row.seq);
+        if (msg?.role === "user") {
+          const prev = firstUserSeqByRun.get(row.run_id);
+          if (prev === undefined || seq < prev) {
+            firstUserSeqByRun.set(row.run_id, seq);
+          }
+        }
+        return { id: row.id, run_id: row.run_id, seq, msg };
+      });
+      const needle = text.toLowerCase();
+      const firstUserMessageRunIds: string[] = [];
+      const messageIds: string[] = [];
+      for (const item of parsed) {
+        const content = item.msg?.content;
+        let body = "";
+        if (typeof content === "string") {
+          body = content;
+        } else if (Array.isArray(content)) {
+          body = content
+            .filter(
+              (part): part is { type?: unknown; text?: unknown } =>
+                Boolean(part) && typeof part === "object" && (part as { type?: unknown }).type === "text",
+            )
+            .map((part) => String(part.text ?? ""))
+            .join("\n");
+        }
+        if (body.toLowerCase().includes(needle)) {
+          messageIds.push(item.id);
+          if (item.msg?.role === "user" && firstUserSeqByRun.get(item.run_id) === item.seq) {
+            firstUserMessageRunIds.push(item.run_id);
+          }
+        }
+      }
+      return { firstUserMessageRunIds, messageIds };
+    }
+    const { rows } = await this.pool.query<{ id: string; run_id: string; first_user: boolean }>(
+      `SELECT id,run_id,first_user FROM (
+         SELECT m.id,m.run_id,
+           m.message->>'role'='user' AND m.seq=min(m.seq) FILTER (WHERE m.message->>'role'='user') OVER (PARTITION BY m.run_id) AS first_user,
+           CASE jsonb_typeof(m.message->'content')
+             WHEN 'string' THEN m.message->>'content'
+             WHEN 'array' THEN (SELECT string_agg(part->>'text',E'\\n' ORDER BY ord)
+               FROM jsonb_array_elements(m.message->'content') WITH ORDINALITY AS parts(part,ord) WHERE part->>'type'='text')
+           END AS body
+         FROM ${this.table("messages")} m
+         WHERE m.host_id=$1 AND m.domain_id=$2 AND m.run_id=ANY($3::uuid[])
+       ) found
+       WHERE body ILIKE '%'||$4::text||'%'`,
+      [...values(scope), runIds, text],
+    );
+    return {
+      firstUserMessageRunIds: rows.filter(row => row.first_user).map(row => row.run_id),
+      messageIds: rows.map(row => row.id),
+    };
   }
   async consumedInputs(scope: Scope, sessionId: string, runId: string): Promise<MessageRow[]> {
     const {rows}=await this.pool.query(`SELECT id,run_id,seq,context_seq,message FROM ${this.table("messages")} WHERE host_id=$1 AND domain_id=$2 AND session_id=$3 AND run_id=$4 AND context_seq IS NOT NULL AND message->>'role' IN ('user','notification') ORDER BY context_seq`,[...values(scope),sessionId,runId]);
@@ -1155,12 +1252,18 @@ export class RuntimeStore {
           ],
         );
       }
+      let runChanged = false;
       if (event.type === "message_end" && event.message.role === "assistant") {
-        run.stopReason =
+        const stopReason =
           event.message.stopReason === "pending"
             ? null
             : event.message.stopReason;
-        run.errorMessage = event.message.errorMessage ?? null;
+        const errorMessage = event.message.errorMessage ?? null;
+        if (run.stopReason !== stopReason || run.errorMessage !== errorMessage) {
+          run.stopReason = stopReason;
+          run.errorMessage = errorMessage;
+          runChanged = true;
+        }
       }
       const envelope: RuntimeEventEnvelope = {
         sessionId: run.sessionId,
@@ -1178,17 +1281,23 @@ export class RuntimeStore {
         run.stopReason = event.stopReason;
         run.errorMessage = event.errorMessage;
         run.answerMessageId = event.answerMessageId;
-        run.workspaceCommit = event.workspaceCommit;
+        runChanged = true;
         await c.query(
           `UPDATE ${this.table("sessions")} SET active_run_id=NULL,updated_at=now() WHERE host_id=$1 AND domain_id=$2 AND id=$3 AND active_run_id=$4`,
           [...values(scope), run.sessionId, runId],
         );
-        await c.query(`UPDATE ${this.table("workspaces")} SET active_run_id=NULL,updated_at=now() WHERE host_id=$1 AND domain_id=$2 AND active_run_id=$3`, [...values(scope), runId]);
       }
-      await c.query(
-        `UPDATE ${this.table("runs")} SET seq=$4,run=$5 WHERE host_id=$1 AND domain_id=$2 AND id=$3`,
-        [...values(scope), runId, seq, run],
-      );
+      if (runChanged) {
+        await c.query(
+          `UPDATE ${this.table("runs")} SET seq=$4,run=$5 WHERE host_id=$1 AND domain_id=$2 AND id=$3`,
+          [...values(scope), runId, seq, run],
+        );
+      } else {
+        await c.query(
+          `UPDATE ${this.table("runs")} SET seq=$4 WHERE host_id=$1 AND domain_id=$2 AND id=$3`,
+          [...values(scope), runId, seq],
+        );
+      }
       return envelope;
     });
   }
@@ -1219,7 +1328,6 @@ export class RuntimeStore {
     id: string,
     reason?: RuntimeStopReason,
     errorMessage?: string | null,
-    workspaceCommit?: string | null,
     nextSequence?: () => number,
   ) {
     const append = (event: RuntimeAgentEvent) =>
@@ -1299,7 +1407,6 @@ export class RuntimeStore {
       stopReason,
       errorMessage: text,
       answerMessageId: answerMessageId(stopReason, rows),
-      workspaceCommit: workspaceCommit === undefined ? run.workspaceCommit : workspaceCommit,
     });
     return envelope;
   }

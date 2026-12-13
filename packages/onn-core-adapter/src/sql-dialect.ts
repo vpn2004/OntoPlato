@@ -132,6 +132,50 @@ export function translatePgSqlToSqlite(
     };
   }
 
+  // 4a-2. Intercept PG information_schema.tables introspection -> SQLite sqlite_master
+  if (/\binformation_schema\.tables\b/i.test(trimmed)) {
+    const literalName = trimmed.match(/\btable_name\s*=\s*'([^']+)'/i);
+    if (literalName) {
+      return {
+        kind: "sql",
+        sql: "SELECT name AS table_name FROM sqlite_master WHERE type='table' AND name = ?1",
+        params: [literalName[1]!],
+        returnsRows: true,
+      };
+    }
+    const paramName = trimmed.match(/\btable_name\s*=\s*\$(\d+)/i);
+    if (paramName) {
+      const idx = Number(paramName[1]) - 1;
+      return {
+        kind: "sql",
+        sql: "SELECT name AS table_name FROM sqlite_master WHERE type='table' AND name = ?1",
+        params: [stripTableQuotesAndSchema(String(rawParams[idx] ?? ""))],
+        returnsRows: true,
+      };
+    }
+    const anyParam = trimmed.match(/\btable_name\s*=\s*ANY\s*\(\s*\$(\d+)(?:::[a-zA-Z0-9_\[\]]+)?\s*\)/i);
+    if (anyParam) {
+      const idx = Number(anyParam[1]) - 1;
+      const arr = Array.isArray(rawParams[idx]) ? (rawParams[idx] as unknown[]) : [];
+      if (arr.length === 0) {
+        return { kind: "sql", sql: "SELECT name AS table_name FROM sqlite_master WHERE 1=0", params: [], returnsRows: true };
+      }
+      const placeholders = arr.map((_, i) => `?${i + 1}`).join(", ");
+      return {
+        kind: "sql",
+        sql: `SELECT name AS table_name FROM sqlite_master WHERE type='table' AND name IN (${placeholders})`,
+        params: arr.map((v) => stripTableQuotesAndSchema(String(v ?? ""))),
+        returnsRows: true,
+      };
+    }
+    return {
+      kind: "sql",
+      sql: "SELECT name AS table_name FROM sqlite_master WHERE type='table'",
+      params: [],
+      returnsRows: true,
+    };
+  }
+
   // 4b. Intercept PG to_regclass($1) table existence checks
   const regclassMatch = trimmed.match(
     /^SELECT\s+to_regclass\(\s*\$(\d+)\s*\)\s+IS\s+NOT\s+NULL(?:\s+AS\s+([a-zA-Z_][a-zA-Z0-9_]*))?\s*;?$/i,
@@ -225,7 +269,7 @@ export function translatePgSqlToSqlite(
   sql = sql.replace(/\$(\d+)\b/g, "?$1");
 
   // 9. Strip row-level locking clauses (SQLite BEGIN IMMEDIATE serializes writes per DB)
-  sql = sql.replace(/\bFOR\s+UPDATE(?:\s+OF\s+[a-zA-Z0-9_,\s]+?)?(?:\s+NOWAIT|\s+SKIP\s+LOCKED)?(?=\s*(?:;|$|\)))/gi, "");
+  sql = sql.replace(/\bFOR\s+(?:UPDATE|SHARE)(?:\s+OF\s+[a-zA-Z0-9_,\s]+?)?(?:\s+NOWAIT|\s+SKIP\s+LOCKED)?(?=\s*(?:;|$|\)))/gi, "");
 
   // 10. Translate common PG expressions & DDL types to SQLite 3.49+ equivalents
   sql = sql.replace(/\bILIKE\b/gi, "LIKE");

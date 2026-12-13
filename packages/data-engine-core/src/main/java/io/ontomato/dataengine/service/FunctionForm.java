@@ -5,6 +5,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.ontomato.dataengine.bean.function.Function;
 import io.ontomato.dataengine.bean.function.Parameter;
+import io.ontomato.dataengine.service.authorization.AuthorizationPolicies.FirstPublicationOptions;
 import java.util.List;
 import java.util.Map;
 
@@ -55,6 +56,19 @@ public final class FunctionForm {
       boolean existing,
       String readOnlyReason,
       String operationReadOnlyReason,
+      String lang,
+      LangService langService) {
+    return describe(values, errors, existing, existing, readOnlyReason, operationReadOnlyReason, null, lang, langService);
+  }
+
+  public static JSONObject describe(
+      JSONObject values,
+      List<ObjectNode> errors,
+      boolean existing,
+      boolean published,
+      String readOnlyReason,
+      String operationReadOnlyReason,
+      FirstPublicationOptions publicationOptions,
       String lang,
       LangService langService) {
     String operation = values.getString("operation");
@@ -138,19 +152,7 @@ public final class FunctionForm {
               readOnlyReason,
               null,
               false));
-      if (write) {
-        fields.add(
-            PanelFormFields.field(
-                "/returnDef/classNames",
-                text(langService, lang, "PanelForm.returnClassNames"),
-                PanelFormFields.stringArray(),
-                PanelFormFields.arraySchema(PanelFormFields.schema("string")),
-                false,
-                readOnlyReason != null,
-                readOnlyReason,
-                null,
-                false));
-      } else {
+      if (!write) {
         fields.add(
             PanelFormFields.field(
                 "/returnDef/columnLabels",
@@ -174,6 +176,9 @@ public final class FunctionForm {
               readOnlyReason,
               null,
               false));
+      if (!write && !published && publicationOptions != null) {
+        MetricViewForm.addPublicationAccessFields(fields, values, publicationOptions, readOnlyReason, false);
+      }
     }
     return JSONObject.of("fields", fields, "values", values, "errors", errors, "save", save());
   }
@@ -197,8 +202,6 @@ public final class FunctionForm {
     JSONObject returnDef = errors.objectField(values, "returnDef", "/returnDef");
     if (Function.OPERATION_READ.equals(operation)) {
       if (returnDef != null) errors.objectField(returnDef, "columnLabels", "/returnDef/columnLabels");
-    } else if (Function.OPERATION_WRITE.equals(operation)) {
-      if (returnDef != null) errors.stringArray(returnDef, "classNames", "/returnDef/classNames");
     }
     if (!errors.isEmpty()) return errors.list();
     try {

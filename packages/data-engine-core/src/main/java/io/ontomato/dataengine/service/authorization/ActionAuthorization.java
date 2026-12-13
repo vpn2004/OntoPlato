@@ -5,7 +5,7 @@ import static io.ontomato.dataengine.service.authorization.AuthorizationTypes.*;
 import io.ontomato.dataengine.bean.action.Action;
 import io.ontomato.dataengine.core.bean.User;
 import io.ontomato.dataengine.service.AdminService;
-import io.ontomato.dataengine.service.CapabilityGrantLookup.Admission;
+import io.ontomato.dataengine.service.sys.impl.MemberCapabilityGrantLookup.Admission;
 import io.ontomato.dataengine.service.ExecutionTarget;
 import io.ontomato.dataengine.service.OwnerRefusal;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.*;
@@ -35,8 +35,7 @@ public class ActionAuthorization {
     }
 
     public boolean allowsDefinition(SubjectContext subject, Action action) {
-        return decide(subject, object(action, Verb.VIEW)).allowed()
-                || decide(subject, object(action, Verb.EDIT)).allowed();
+        return decide(subject, object(action, Verb.VIEW)).allowed();
     }
 
     public void requireEdit(SubjectContext subject, Action action) {

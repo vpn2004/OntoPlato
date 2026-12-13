@@ -10,12 +10,12 @@ import { RuntimeClient } from "../../infrastructure/agent-runtime/client";
 import { runDefinition, type AssistantCredentials } from "../../platform/agent-runtime/runtime";
 import { effectiveSystemPrompt } from "./prompts";
 import {assistantOntologyContext} from "./context";
-import { executionBusinessCallbacks, governanceBusinessCallback } from "./execution-callback";
+import { skillBusinessCallbacks } from "./execution-callback";
+import type { OntoplatoSkillCallback } from "@ontomato/contracts/agent-runtime-skills";
 import {executionCallerCredentials} from "./execution";
 import { resolveLocale } from "../../i18n";
 import { recentUserMessages } from "./user-quotes";
 import { OntologyRetrievalClient } from "./ontology-retrieval";
-import { getQueryTimeoutMs } from "../../config/query-settings";
 import { agentVisibilityPrompt, type AgentVisibilityReader } from "../agent-host/visibility";
 import { createLogger } from "../../logging/logger";
 
@@ -41,27 +41,12 @@ export async function prepareAnalystRun({ a, session, turn, input, inputId, onto
     });
     lastStage = now;
   }
-  const client = new RuntimeClient(owner.domainId, undefined, owner.userId);
   const prepared = await prepareAssistantSkills(owner.domainId, a, credentials, pageSkillContext, owner.userId);
   mark("skills");
   const { skills, currentPage, callbacks, pageControl } = prepared;
   const retrieval = callbacks.has("retrieval");
-  const knowledgeSubmit = callbacks.has("knowledge-submit");
-  const governance = callbacks.has("governance");
-  const continuationIds=new Set<string>();
-  if(retrieval)for(const previous of await assistantStore.turns(sessionId)) {
-    if(previous.id===id || !previous.retrieval_scope_id)continue;
-    for(const link of await new OntologyRetrievalClient(owner,previous.retrieval_scope_id).links())continuationIds.add(link.retrievalId);
-  }
-  if (retrieval) mark("previous-retrievals");
-  const userMessages=retrieval?recentUserMessages((await client.session(sessionId)).messages,inputId):[];
-  if (retrieval) mark("session-context");
-  const opened=await new OntologyRetrievalClient(owner,id).open({classNames:turn.class_names,continuationIds:[...continuationIds].sort(),
-    deadlineAt:new Date(new Date(turn.created_at).getTime()+getQueryTimeoutMs()).toISOString(),recentUserMessages:userMessages,executionUserId},credentials);
-  await assistantStore.recordRetrievalScope(id,owner,opened.id);
-  mark("retrieval-scope");
-  turn.retrieval_scope_id=opened.id;
-  const businessCredentials=executionCallerCredentials(executionCredentials,opened.id);
+  const { businessCredentials, businessCallbacks } = await prepareSkillCallbacks(callbacks,
+    { session, turn, inputId, owner, credentials, executionUserId, executionCredentials }, mark);
   if(retrieval)ontologyContext=await assistantOntologyContext(a,businessCredentials);
   if (retrieval) mark("ontology-overview");
   const externalContext = externalVariables && Object.keys(externalVariables).length
@@ -76,23 +61,13 @@ export async function prepareAnalystRun({ a, session, turn, input, inputId, onto
     : "";
   // Runtime keeps the exact system prompt in the persisted run definition.
   const instructions = effectiveSystemPrompt(a, resolveLocale(credentials.locale))
+    + "\n\nWhen document knowledge tools are available, use them for questions about uploaded documents, regulations, procedures, or an object's linked knowledge. Discover the readable knowledge spaces first; for object questions resolve the type and object ID instead of guessing. For a document knowledge audit, call inspect_knowledge_health in the selected space and report findings within the returned scope. Every factual summary of document evidence must include a clickable Markdown citation copied from the tool's citation field (or the exact source_url), with its page or section. Do not replace links with plain document names or say 'click below' without supplying links. Distinguish document claims from verified business facts. Counts, absence claims, and grouping must be supported by the returned scope and rows; a top-k search is not an exhaustive inventory. Use document titles already returned by search/object knowledge instead of reading each document again. If no evidence is returned, state that limitation."
     + (retrieval ? "\n\nInitial ontology context:\n" + ontologyContext : "")
     + dataScopeContext + externalContext + pageContext;
   const artifactInstructions = [
     ARTIFACT_MARKDOWN_PROMPT,
     reader ? agentVisibilityPrompt(reader) : "",
   ].filter(Boolean).join("\n\n");
-  const businessCallbacks = {
-    ...executionBusinessCallbacks(owner, credentials, id, { pageControl, retrieval, knowledgeSubmit }),
-    ...(governance && {
-      governance: governanceBusinessCallback(
-        session.id,
-        id,
-        new Date(turn.created_at).getTime() + getQueryTimeoutMs(),
-        credentials,
-      ),
-    }),
-  };
   return {
     language: resolveLocale(credentials.locale), input,
     definition: {
@@ -109,5 +84,37 @@ export async function prepareAnalystRun({ a, session, turn, input, inputId, onto
       delegationTargets: a.delegation_targets ?? null,
     },
     businessCallbacks,
+  };
+}
+
+/**
+ * Readies a run for the callbacks its skills declare, the same way for every agent that loads skills by declaration: opens
+ * the turn's retrieval scope (continuing the session's earlier retrievals, with its recent user messages, when a skill
+ * calls retrieval) and declares the run's callbacks. Returns the executing identity bound to that scope.
+ */
+export async function prepareSkillCallbacks(
+  callbacks: ReadonlySet<OntoplatoSkillCallback>,
+  { session, turn, inputId, owner, credentials, executionUserId, executionCredentials }: Pick<AssistantPreparation,
+    "session" | "turn" | "inputId" | "owner" | "credentials" | "executionUserId" | "executionCredentials">,
+  mark: (stage: string) => void = () => undefined,
+) {
+  const retrieval = callbacks.has("retrieval");
+  const continuationIds=new Set<string>();
+  if(retrieval)for(const previous of await assistantStore.turns(session.id)) {
+    if(previous.id===turn.id || !previous.retrieval_scope_id)continue;
+    for(const link of await new OntologyRetrievalClient(owner,previous.retrieval_scope_id).links())continuationIds.add(link.retrievalId);
+  }
+  if (retrieval) mark("previous-retrievals");
+  const client = new RuntimeClient(owner.domainId, undefined, owner.userId);
+  const userMessages=retrieval?recentUserMessages((await client.session(session.id)).messages,inputId):[];
+  if (retrieval) mark("session-context");
+  const opened=await new OntologyRetrievalClient(owner,turn.id).open({classNames:turn.class_names,continuationIds:[...continuationIds].sort(),
+    recentUserMessages:userMessages,executionUserId},credentials);
+  await assistantStore.recordRetrievalScope(turn.id,owner,opened.id);
+  mark("retrieval-scope");
+  turn.retrieval_scope_id=opened.id;
+  return {
+    businessCredentials: executionCallerCredentials(executionCredentials, opened.id),
+    businessCallbacks: skillBusinessCallbacks(callbacks, { owner, credentials, executionCredentials, sessionId: session.id, runId: turn.id }),
   };
 }

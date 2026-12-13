@@ -7,7 +7,7 @@ import {
 } from "./product-catalogue-values";
 import { z } from "zod";
 import { initialEntryRootSchema } from "./entry-dependencies";
-import { objectPublicationAccessSchema } from "./object-publication";
+import { firstPublicationAccessSchema } from "./object-publication";
 import { domainComponentIdSchema, domainComponentRuntimeSchema } from "./domain-component-runtime";
 import { runtimeSkillRefSchema } from "./agent-runtime-skills";
 import {
@@ -113,7 +113,7 @@ function containsObjectIdentity(value: RuntimeJsonValue): boolean {
 
 const domainProjectionBinding = (field: string) => `Platform-supplied projections cannot bind a domain object: ${field}`;
 /** Read parameters whose literal is the identity of an existing object within its owner. */
-const domainIdentityParameters: ReadonlySet<string> = new Set(["scheduledRunId", "taskId", "runId"]);
+const domainIdentityParameters: ReadonlySet<string> = new Set(["scheduledRunId", "taskId", "runId", "agentSessionId"]);
 
 function validateBuiltinProjection(projection: DirectProjectionPorts, ctx: z.RefinementCtx) {
   validateDirectProjection(projection, ctx);
@@ -311,6 +311,12 @@ export const applicationEntryResolutionSchema = z.object({
 }).strict();
 export type ApplicationEntryResolution = z.infer<typeof applicationEntryResolutionSchema>;
 
+/** Internal candidate resolution additionally returns every active entry, including entries hidden from the menu. */
+export const applicationCandidateEntryResolutionSchema = applicationEntryResolutionSchema.extend({
+  uses: z.array(applicationMenuEntrySchema),
+}).strict();
+export type ApplicationCandidateEntryResolution = z.infer<typeof applicationCandidateEntryResolutionSchema>;
+
 /** Only the host hands this context to an application's frame. */
 export const currentApplicationEntrySchema = panelUseRefSchema.extend({
   pageKey: applicationPanelUseSchema.shape.pageKey,
@@ -335,15 +341,6 @@ export function applicationFrameContextOf({ applicationId, use, menu }: Applicat
 /** Origin of reads on a frame's own members. Resolve the granted frame from the application use. */
 export const applicationFrameSourceSchema = panelUseRefSchema.extend({ kind: z.literal("frame") });
 export type ApplicationFrameSource = z.infer<typeof applicationFrameSourceSchema>;
-
-export const APPLICATION_PANEL_REFERENCES_PATH = "/internal/product-panels/validate-references";
-/** The platform service authenticates the Java caller. The independently authenticated registrant must match this header. */
-export const APPLICATION_REGISTRANT_HEADER = "X-Ontomato-Application-Registrant";
-export const applicationIconValidationRequestSchema = z.object({
-  kind: z.literal("icon"),
-  domainId: id,
-  icon: domainApplicationIconSchema,
-}).strict();
 
 /** Registration requires the registrant's USE of the declared roots and frame, and validates the fixed closure. */
 export const applicationPanelReferencesRequestSchema = z.object({
@@ -390,7 +387,7 @@ export type ProductPanelGetQuery = z.infer<typeof productPanelGetQuerySchema>;
 
 /** The source card owner creates chart projections; ordinary updates may only edit chart metadata. */
 export const registerProductProjectionRequestSchema = z.union([
-  ordinaryProjectionDefinition.extend({ revision: z.number().int().nonnegative(), publicationAccess: objectPublicationAccessSchema.optional() }).superRefine(validateDirectProjection),
+  ordinaryProjectionDefinition.extend({ revision: z.number().int().nonnegative(), publicationAccess: firstPublicationAccessSchema.optional() }).superRefine(validateDirectProjection),
   z.object({ ...editableDefinitionFields, componentId: z.literal(METRIC_CHART_COMPONENT), revision: currentRecordFields.revision }).strict(),
 ]);
 export type RegisterProductProjectionRequest = z.infer<typeof registerProductProjectionRequestSchema>;
@@ -435,7 +432,7 @@ export const chartSourceInUseErrorSchema = z.object({
 }).strict();
 
 export const registerProductPanelRequestSchema = productPanelInputSchema.extend({
-  publicationAccess: objectPublicationAccessSchema.optional(),
+  publicationAccess: firstPublicationAccessSchema.optional(),
   revision: z.number().int().nonnegative(),
 });
 export type RegisterProductPanelRequest = z.infer<typeof registerProductPanelRequestSchema>;

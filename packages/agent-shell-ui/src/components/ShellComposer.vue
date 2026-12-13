@@ -1,9 +1,15 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ArrowUp, GripHorizontal, LoaderCircle, MessageSquare, Minus, Send, Square } from "lucide-vue-next";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { ArrowUp, CircleAlert, GripHorizontal, LoaderCircle, MessageSquare, Minus, Paperclip, Send, Square, X, Zap } from "lucide-vue-next";
 import { ActionTooltip } from "@ontomato/foundation-ui/overlay";
+import type { AgentSkillShortcut } from "@ontomato/contracts/agent-host";
+import { USER_ATTACHMENT_IMAGE_TYPES, isUserAttachmentImage } from "@ontomato/contracts/user-attachments";
 import type { ShellLabels } from "../types";
+import { pastedImageFile, type AttachmentTray } from "../composer-attachments";
+import { formatSize } from "../artifacts";
+import { artifactIcon } from "../icons";
 import type { ComposerEntry } from "../page-composer-entry";
+import { resolveShortcutPrompt } from "../shortcuts";
 import { useComposerCollapsed } from "../composer-collapsed";
 import {
   clampComposerFloatPosition,
@@ -38,6 +44,10 @@ import {
  * While the agent works (`busy`) the reader still sends: the message goes into the running reply. The stop button stands
  * beside the send button then, which shows once there is something to send. Only a message still on its way (`sending`)
  * holds the next one back, and the box keeps its text until it can go.
+ *
+ * Given a `tray`, the box takes files and images for the message: from its attach button, pasted, or dropped on it. They
+ * show as cards above the input until the message goes; what the agent cannot use, or what is over the limits, is refused
+ * as it is picked, with the reason. Whoever sends the message uploads them and clears the tray.
  */
 const props = defineProps<{
   busy: boolean;
@@ -50,7 +60,13 @@ const props = defineProps<{
   /** The box floats over a page (a page's foot, a full page beside the conversation) rather than standing under a conversation. */
   floating?: boolean;
   /** A floating box also names its fold and its round button; a conversation's box has neither. */
-  labels: Pick<ShellLabels, "placeholder" | "send" | "stop"> & Partial<Pick<ShellLabels, "collapseComposer" | "expandComposer">>;
+  labels: Pick<ShellLabels, "placeholder" | "send" | "stop"> & Partial<Pick<ShellLabels, "collapseComposer" | "expandComposer" | "attachments" | "shortcuts">>;
+  /** The files the message carries; without it the box takes text only. */
+  tray?: AttachmentTray;
+  /** Shortcuts declared by the current agent's skills; absent or empty hides the menu. */
+  shortcuts?: readonly AgentSkillShortcut[];
+  /** Latest report path in the conversation, substituted into shortcut prompts when referenced. */
+  latestReportPath?: string | null;
   /**
    * A panel's conversation entry asking this box to show (design U18): it opens, takes the entry's text when there is
    * one, and waits for the reader to send. Each new `seq` is one request.
@@ -205,9 +221,9 @@ function activateFab() {
 
 /**
  * The expanded floating box has its own remembered place, separate from the round button's. Its placement element is
- * the positioning reference and, while the box's bottom is on the page's bottom line, also the room the page leaves for
- * it. Dragged upward that element is zero high, so the measured dock leaves no room; dragged back down it is the box's
- * height again. There is no docked or floating mode to synchronize: the height follows the bottom distance directly.
+ * the positioning reference: as wide as the page's content and as high as the box, on the dock's bottom line, with the
+ * box at its bottom center until the reader drags it. It only lays out the dock (what is stacked above it); the page
+ * keeps no room for it.
  */
 const placement = ref<HTMLElement | null>(null);
 const box = ref<HTMLFormElement | null>(null);
@@ -224,18 +240,11 @@ let composerDrag: {
   target: HTMLElement;
 } | null = null;
 
-const composerAtBottom = computed(() => (composerPosition.value?.bottom ?? 0) === 0);
-const composerFootGap = ref(0);
-const placementStyle = computed(() => {
-  if (!props.floating) return undefined;
-  return { height: composerAtBottom.value ? `${composerHeight.value}px` : "0px" };
-});
-// The stored bottom counts upward from the box's resting bottom line. Off that line the foot's bottom padding is gone,
-// so the rendered CSS distance is shifted by the measured padding and the box does not jump as the room appears or disappears.
+const placementStyle = computed(() => (props.floating ? { height: `${composerHeight.value}px` } : undefined));
+// The stored distances count inward from the placement's lower right, the box's resting bottom line.
 const composerStyle = computed(() => {
   if (!props.floating || !composerPosition.value) return undefined;
-  const bottom = composerPosition.value.bottom + (composerAtBottom.value ? 0 : composerFootGap.value);
-  return { right: `${composerPosition.value.right}px`, bottom: `${bottom}px` };
+  return { right: `${composerPosition.value.right}px`, bottom: `${composerPosition.value.bottom}px` };
 });
 
 /**
@@ -251,23 +260,10 @@ function composerBoundary(): HTMLElement {
   return document.documentElement;
 }
 
-function readComposerFootGap() {
-  const parent = placement.value?.parentElement;
-  if (!parent) return composerFootGap.value;
-  const value = Number.parseFloat(getComputedStyle(parent).paddingBottom);
-  // The first measure happens before a remembered upward place is applied, so the foot's padding is still its baseline.
-  return Number.isFinite(value) && value > 0 ? value : composerFootGap.value;
-}
-
 const composerAreaSize = () => {
   const root = placement.value;
   if (!root) return { width: window.innerWidth, height: window.innerHeight };
-  const boundary = composerBoundary();
-  const parent = root.parentElement;
-  const gap = readComposerFootGap();
-  const presentGap = parent ? Number.parseFloat(getComputedStyle(parent).paddingBottom) || 0 : gap;
-  const restingBottom = root.getBoundingClientRect().bottom - Math.max(0, gap - presentGap);
-  const vertical = restingBottom - boundary.getBoundingClientRect().top;
+  const vertical = root.getBoundingClientRect().bottom - composerBoundary().getBoundingClientRect().top;
   return { width: root.clientWidth, height: Math.max(0, vertical) };
 };
 const composerSize = () => ({
@@ -287,7 +283,6 @@ function syncComposerPosition() {
   const element = box.value;
   if (!element || !placement.value || !props.floating || folded.value) return;
   composerHeight.value = Math.ceil(element.offsetHeight);
-  composerFootGap.value = readComposerFootGap();
   // Another visible page may have been dragged since this instance was drawn; storage is their shared place.
   rememberedComposerPosition = readComposerPosition() ?? rememberedComposerPosition;
   const current = rememberedComposerPosition ?? composerPosition.value;
@@ -398,6 +393,7 @@ onBeforeUnmount(() => {
   composerPlacementSizer.disconnect();
   composerBoxSizer.disconnect();
   finishComposerDrag();
+  closeShortcutMenu();
   window.removeEventListener("resize", syncFloatingPositions);
 });
 
@@ -432,6 +428,140 @@ function unfold() {
   void Promise.resolve().then(() => input.value?.focus());
 }
 
+/** Attaching: offered with a tray, off (with its reason) when the agent can use neither files nor images. */
+const attach = computed(() => (props.tray && props.labels.attachments ? { tray: props.tray, labels: props.labels.attachments } : null));
+const attachSupport = computed(() => attach.value?.tray.support.value ?? null);
+const attachOff = computed(() => !attachSupport.value || (!attachSupport.value.files && !attachSupport.value.images));
+const attachTitle = computed(() => {
+  const labels = attach.value?.labels;
+  if (!labels) return "";
+  return attachOff.value ? labels.unavailable : attachSupport.value!.files ? labels.add : labels.addImages;
+});
+const attachAccept = computed(() => (attachSupport.value && !attachSupport.value.files ? USER_ATTACHMENT_IMAGE_TYPES.join(",") : undefined));
+/** The reason the attach button is off, shown when the reader tries it anyway. */
+const attachNotice = ref(false);
+const picker = ref<HTMLInputElement | null>(null);
+const dropping = ref(false);
+const notices = computed(() => {
+  const current = attach.value;
+  if (!current) return [];
+  const refused = current.tray.refusals.map((refusal) => current.labels.refused[refusal.reason](refusal.name));
+  return attachNotice.value && attachOff.value ? [current.labels.unavailable, ...refused] : refused;
+});
+
+function openPicker() {
+  if (props.disabled) return;
+  attachNotice.value = attachOff.value;
+  if (!attachOff.value) picker.value?.click();
+}
+
+function addFiles(files: FileList | readonly File[] | null | undefined) {
+  if (!attach.value || !files?.length || props.disabled) return;
+  attachNotice.value = attachOff.value;
+  void attach.value.tray.add([...files]);
+}
+
+function picked(event: Event) {
+  const element = event.target as HTMLInputElement;
+  addFiles(element.files);
+  element.value = "";
+}
+
+/** A pasted screenshot or file joins the message; pasted text stays the textarea's. */
+function pasted(event: ClipboardEvent) {
+  const files = event.clipboardData?.files;
+  if (!attach.value || !files?.length) return;
+  event.preventDefault();
+  const labels = attach.value.labels;
+  addFiles([...files].map((file) => isUserAttachmentImage(file.type) ? pastedImageFile(file, labels.pastedImageName) : file));
+}
+
+const carriesFiles = (event: DragEvent) => Boolean(attach.value && event.dataTransfer?.types.includes("Files"));
+function dragOver(event: DragEvent) {
+  if (!carriesFiles(event)) return;
+  event.preventDefault();
+  dropping.value = true;
+}
+function dropped(event: DragEvent) {
+  dropping.value = false;
+  if (!carriesFiles(event)) return;
+  event.preventDefault();
+  addFiles(event.dataTransfer?.files);
+}
+
+/** Skill shortcut menu: opens in the top layer so the composer's overflow clipping never cuts it off. */
+const visibleShortcuts = computed(() => props.shortcuts ?? []);
+const shortcutMenuOpen = ref(false);
+const shortcutRoot = ref<HTMLElement | null>(null);
+const shortcutTrigger = ref<HTMLButtonElement | null>(null);
+const shortcutPopup = ref<HTMLElement | null>(null);
+const shortcutPopupStyle = ref<Record<string, string>>({});
+
+function onShortcutDocumentPointer(event: PointerEvent) {
+  const target = event.target as Node | null;
+  if (!target) return;
+  if (shortcutRoot.value?.contains(target) || shortcutPopup.value?.contains(target)) return;
+  closeShortcutMenu();
+}
+
+function positionShortcutMenu() {
+  const trigger = shortcutTrigger.value?.getBoundingClientRect();
+  if (!trigger) return;
+  const width = Math.min(260, window.innerWidth - 32);
+  const gap = 6;
+  const above = trigger.top - gap - 16;
+  const below = window.innerHeight - trigger.bottom - gap - 16;
+  const opensUp = above >= 100 || above >= below;
+  shortcutPopupStyle.value = {
+    left: `${Math.max(16, Math.min(trigger.left, window.innerWidth - width - 16))}px`,
+    ...(opensUp
+      ? { bottom: `${window.innerHeight - trigger.top + gap}px`, maxHeight: `${Math.max(80, above)}px` }
+      : { top: `${trigger.bottom + gap}px`, maxHeight: `${Math.max(80, below)}px` }),
+    minWidth: `${Math.min(180, width)}px`,
+    maxWidth: `${width}px`,
+  };
+}
+
+async function openShortcutMenu() {
+  if (props.disabled || !visibleShortcuts.value.length) return;
+  shortcutMenuOpen.value = true;
+  positionShortcutMenu();
+  await nextTick();
+  if (!shortcutMenuOpen.value) return;
+  if (shortcutPopup.value && !shortcutPopup.value.matches(":popover-open")) {
+    shortcutPopup.value.showPopover?.();
+  }
+  document.addEventListener("pointerdown", onShortcutDocumentPointer);
+  window.addEventListener("resize", positionShortcutMenu);
+  document.addEventListener("scroll", positionShortcutMenu, true);
+}
+
+function closeShortcutMenu(restoreFocus = false) {
+  if (!shortcutMenuOpen.value) return;
+  if (restoreFocus) shortcutTrigger.value?.focus();
+  shortcutPopup.value?.hidePopover?.();
+  shortcutMenuOpen.value = false;
+  document.removeEventListener("pointerdown", onShortcutDocumentPointer);
+  window.removeEventListener("resize", positionShortcutMenu);
+  document.removeEventListener("scroll", positionShortcutMenu, true);
+}
+
+function applyShortcut(shortcut: AgentSkillShortcut) {
+  const resolved = resolveShortcutPrompt(shortcut, props.latestReportPath);
+  closeShortcutMenu(false);
+  setText(resolved);
+  void nextTick(() => {
+    const el = input.value;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(resolved.length, resolved.length);
+  });
+}
+
+watch(visibleShortcuts, (list) => {
+  if (!list.length) closeShortcutMenu();
+});
+
 defineExpose({ focus: () => input.value?.focus() });
 </script>
 
@@ -454,15 +584,18 @@ defineExpose({ focus: () => input.value?.focus() });
     v-else
     ref="placement"
     class="composer-placement"
-    :class="{ floating, 'off-bottom': floating && !composerAtBottom }"
+    :class="{ floating }"
     :style="placementStyle"
   >
   <form
     ref="box"
     class="composer"
-    :class="{ disabled, floating, placed: floating && composerPosition !== null, dragging: composerDragging }"
+    :class="{ disabled, floating, placed: floating && composerPosition !== null, dragging: composerDragging, dropping }"
     :style="composerStyle"
     @submit.prevent="submit"
+    @dragover="dragOver"
+    @dragleave="dropping = false"
+    @drop="dropped"
   >
     <!-- A floating box's upper layer: its drag grip at the left, the agent and host choices in the middle, its fold at the right. -->
     <div v-if="floating" class="composer-bar">
@@ -474,6 +607,40 @@ defineExpose({ focus: () => input.value?.focus() });
       <button type="button" class="composer-fold" :title="labels.collapseComposer" :aria-label="labels.collapseComposer" @click="fold">
         <Minus :size="16" />
       </button>
+    </div>
+    <div v-if="attach && (attach.tray.items.length || notices.length)" class="composer-attachments">
+      <ul v-if="attach.tray.items.length" class="attachment-cards">
+        <li v-for="item in attach.tray.items" :key="item.id" class="attachment-card" :class="item.status">
+          <img v-if="item.preview" :src="item.preview" alt="" class="attachment-thumb">
+          <span v-else class="attachment-icon"><component :is="artifactIcon(item.name)" :size="18" aria-hidden="true" /></span>
+          <span class="attachment-text">
+            <span class="attachment-name" :title="item.name">{{ item.name }}</span>
+            <span class="attachment-meta">
+              <template v-if="item.status === 'uploading'">
+                <LoaderCircle :size="12" class="sending-spinner" aria-hidden="true" />{{ attach.labels.uploading }}
+              </template>
+              <template v-else-if="item.status === 'failed'">
+                <CircleAlert :size="12" aria-hidden="true" />{{ attach.labels.failed }}
+              </template>
+              <template v-else-if="item.image && !attachSupport?.images">{{ attach.labels.imageAsFile }}</template>
+              <template v-else>{{ formatSize(item.file.size) }}</template>
+            </span>
+          </span>
+          <button
+            type="button"
+            class="attachment-remove"
+            :title="attach.labels.remove"
+            :aria-label="`${attach.labels.remove} ${item.name}`"
+            :disabled="sending || item.status === 'uploading'"
+            @click="attach.tray.remove(item.id)"
+          >
+            <X :size="12" aria-hidden="true" />
+          </button>
+        </li>
+      </ul>
+      <p v-for="notice in notices" :key="notice" class="attachment-notice" role="alert">
+        <CircleAlert :size="13" aria-hidden="true" />{{ notice }}
+      </p>
     </div>
     <div class="composer-body">
       <textarea
@@ -487,8 +654,61 @@ defineExpose({ focus: () => input.value?.focus() });
         @keydown="onKeydown"
         @compositionstart="composing = true"
         @compositionend="finishComposition"
+        @paste="pasted"
       />
       <div class="composer-controls">
+        <template v-if="attach">
+          <input ref="picker" type="file" multiple hidden :accept="attachAccept" @change="picked">
+          <button
+            type="button"
+            class="composer-attach"
+            :class="{ off: attachOff }"
+            :title="attachTitle"
+            :aria-label="attachTitle"
+            :aria-disabled="attachOff || disabled || undefined"
+            @click="openPicker"
+          >
+            <Paperclip :size="16" aria-hidden="true" />
+          </button>
+        </template>
+        <div v-if="visibleShortcuts.length" ref="shortcutRoot" class="composer-shortcuts">
+          <button
+            ref="shortcutTrigger"
+            type="button"
+            class="composer-shortcuts-trigger"
+            aria-haspopup="menu"
+            :aria-expanded="shortcutMenuOpen"
+            :aria-label="labels.shortcuts ?? 'Shortcuts'"
+            :title="labels.shortcuts ?? 'Shortcuts'"
+            :disabled="disabled"
+            @click="shortcutMenuOpen ? closeShortcutMenu() : openShortcutMenu()"
+            @keydown.escape.stop="closeShortcutMenu(true)"
+          >
+            <Zap :size="14" aria-hidden="true" />
+            <span class="composer-shortcuts-label">{{ labels.shortcuts ?? "Shortcuts" }}</span>
+          </button>
+          <ul
+            v-if="shortcutMenuOpen"
+            ref="shortcutPopup"
+            popover="manual"
+            :style="shortcutPopupStyle"
+            class="composer-shortcuts-menu"
+            role="menu"
+            :aria-label="labels.shortcuts ?? 'Shortcuts'"
+            @keydown.escape.stop="closeShortcutMenu(true)"
+          >
+            <li v-for="shortcut in visibleShortcuts" :key="shortcut.id" role="none">
+              <button
+                type="button"
+                class="composer-shortcut-item"
+                role="menuitem"
+                @click="applyShortcut(shortcut)"
+              >
+                {{ shortcut.label }}
+              </button>
+            </li>
+          </ul>
+        </div>
         <template v-if="!floating">
           <div v-if="$slots.agent" class="composer-agent"><slot name="agent" /></div>
           <div v-if="$slots.tools" class="composer-tools"><slot name="tools" /></div>
@@ -529,13 +749,201 @@ defineExpose({ focus: () => input.value?.focus() });
 
 <style scoped>
 .composer-button.composer-button-text { inline-size: auto; padding-inline: var(--spacing-md); }
+/* The files the message carries: a row of cards above the input, wrapping when there are many. */
+.composer-attachments {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-sm) var(--spacing-sm) 0 var(--spacing-md);
+}
+.attachment-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.attachment-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  max-width: 220px;
+  min-width: 0;
+  padding: 4px 26px 4px 4px;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: var(--radius-md);
+  background: var(--el-fill-color-lighter);
+}
+.attachment-card.failed { border-color: var(--el-color-danger); }
+.attachment-thumb,
+.attachment-icon {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-sm);
+}
+.attachment-thumb { object-fit: cover; }
+.attachment-icon {
+  display: grid;
+  place-items: center;
+  background: var(--el-fill-color);
+  color: var(--el-text-color-secondary);
+}
+.attachment-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.attachment-name,
+.attachment-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.attachment-name {
+  color: var(--el-text-color-primary);
+  font-size: var(--text-sm);
+}
+.attachment-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--el-text-color-secondary);
+  font-size: var(--text-xs);
+  white-space: normal;
+}
+.attachment-card.failed .attachment-meta { color: var(--el-color-danger); }
+.attachment-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  cursor: pointer;
+}
+.attachment-remove:hover:not(:disabled) { background: var(--el-fill-color); }
+.attachment-remove:disabled { cursor: default; opacity: 0.4; }
+.attachment-notice {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  color: var(--el-color-danger);
+  font-size: var(--text-xs);
+}
+.composer-attach {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  cursor: pointer;
+}
+.composer-attach:hover:not(.off) { background: var(--el-fill-color); color: var(--el-text-color-primary); }
+.composer-attach.off { color: var(--el-text-color-disabled); cursor: not-allowed; }
+.composer-attach:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+}
+.composer-shortcuts {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.composer-shortcuts-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--control-height-sm);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.composer-shortcuts-trigger:hover:not(:disabled),
+.composer-shortcuts-trigger[aria-expanded="true"] {
+  background: var(--el-fill-color);
+  color: var(--el-text-color-primary);
+}
+.composer-shortcuts-trigger:disabled {
+  color: var(--el-text-color-disabled);
+  cursor: not-allowed;
+}
+.composer-shortcuts-trigger:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+}
+.composer-shortcuts-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: var(--spacing-xs);
+  overflow-y: auto;
+  box-sizing: border-box;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: var(--radius-md);
+  background: var(--el-bg-color-overlay);
+  box-shadow: var(--elevation-overlay);
+}
+.composer-shortcut-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 7px 10px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--el-text-color-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  text-align: start;
+  cursor: pointer;
+}
+.composer-shortcut-item:hover {
+  background: var(--shell-panel-hover, var(--el-fill-color-light));
+}
+.composer-shortcut-item:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: -2px;
+}
+@container shell-composer (max-width: 320px) {
+  .composer-shortcuts-label {
+    display: none;
+  }
+}
+.composer.dropping { border-color: var(--el-color-primary); border-style: dashed; }
 .sending-spinner { animation: composer-spin 1s linear infinite; }
 @keyframes composer-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .sending-spinner { animation: none; } }
 /*
- * The placement element is invisible room. Floating, it is the box's positioning reference across the page's content
- * width; while the box is on the bottom line its height is the room the page leaves, and away from the bottom it is zero.
- * It never takes the pointer itself: only the box does.
+ * The placement element is invisible. Floating, it is the box's positioning reference across the page's content width
+ * and as high as the box; it never takes the pointer itself: only the box does.
  */
 .composer-placement {
   min-width: 0;
@@ -656,14 +1064,14 @@ defineExpose({ focus: () => input.value?.focus() });
   background: var(--el-fill-color);
 }
 /*
- * Folded: a prominent brand-filled round FAB floating at the page's lower right by default. It is absolute even then,
- * so the zero-height dock owns no space; dragging only changes its inward distances inside the page area, and pointer
- * capture keeps the drag with the button above panel frames.
+ * Folded: a prominent brand-filled round FAB floating at the page's lower right by default. It is absolute and the page
+ * keeps no room for it; dragging only changes its inward distances inside the page area, and pointer capture keeps the
+ * drag with the button above panel frames.
  */
 .composer-unfold {
   position: absolute;
   right: var(--page-gutter);
-  bottom: var(--shell-composer-foot);
+  bottom: var(--shell-composer-fab-foot);
   pointer-events: auto;
   touch-action: none;
   width: 44px;

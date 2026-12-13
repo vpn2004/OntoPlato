@@ -35,7 +35,7 @@ export interface DetailSelection {
  */
 export const DETAIL_SELECTIONS: readonly DetailSelection[] = [
   // Agent catalog & detail (shared across /ontology/agents and /agents/settings):
-  // legacy `/new` opens the catalog in create mode (`creating=true`), `:agentId` (exempting `detail` and
+  // legacy `/new` opens the editor in create mode (`creating=true`), `:agentId` (exempting `detail` and
   // separate agent-platform subpages) and legacy catalog `?selected=` links forward straight to the non-menu detail entry.
   ...[
     {
@@ -51,7 +51,7 @@ export const DETAIL_SELECTIONS: readonly DetailSelection[] = [
   ].flatMap(({ path, createPath, catalog }): DetailSelection[] => [
     {
       path: createPath,
-      use: catalog,
+      use: `${catalog}/detail`,
       state: (): Record<string, PanelStateValue> => ({ creating: true }),
     },
     {
@@ -148,11 +148,11 @@ export const DETAIL_SELECTIONS: readonly DetailSelection[] = [
       return primaryKey ? { selected: primaryKey } : null;
     },
   },
-  // The functions page: legacy `/new`, `/:id`, and catalog `?selected=` links forward to the non-menu detail entry.
+  // The functions page: old `/new` opens the catalog; `/:id` and catalog `?selected=` links forward to the non-menu detail entry.
   {
     path: `${platformRoutes.functions.path}/new`,
-    use: `${platformRoutes.functions.path}/detail`,
-    state: (): Record<string, PanelStateValue> => ({ mode: "create" }),
+    use: platformRoutes.functions.path,
+    state: (): Record<string, PanelStateValue> => ({}),
   },
   {
     path: platformRoutes.function.path,
@@ -171,12 +171,12 @@ export const DETAIL_SELECTIONS: readonly DetailSelection[] = [
       return primaryKey ? { selected: primaryKey } : null;
     },
   },
-  // The metric views page: `/new` opens the non-menu detail entry in create mode, `:id` selects a metric (exempting
+  // The metric views page: old `/new` opens the catalog, `:id` selects a metric (exempting
   // `detail` and `new`), and legacy catalog links carrying `selected` forward straight to the detail entry.
   {
     path: `${platformRoutes.metrics.path}/new`,
-    use: `${platformRoutes.metrics.path}/detail`,
-    state: (): Record<string, PanelStateValue> => ({ mode: "create" }),
+    use: platformRoutes.metrics.path,
+    state: (): Record<string, PanelStateValue> => ({}),
   },
   {
     path: platformRoutes.metric.path,

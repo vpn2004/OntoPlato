@@ -28,7 +28,6 @@ projection, using the runtime's stored namespace/name/digest/description.
 | GET `F/content` | optional `download=1` | immutable bytes |
 
 The registered conversation panel reads history and observes replies through the session owner.
-The released observe host also serves paged history and per-run event subscriptions for its external clients.
 See [observe diagnosis](ops-diagnosis.md).
 
 Use the host's existing authentication, API base and language. The host checks
@@ -103,7 +102,7 @@ HTTP errors never invent PI state; stop may be an ordinary question.
 `session-history.ts` owns the shared request, cursor and page-boundary contract.
 Runtime selects the page; hosts authenticate the session and project only their
 own session metadata. Both the workbench
-assistant (and operations diagnosis) and ontology knowledge governance expose
+assistant (and quality diagnosis) and ontology knowledge governance expose
 this route. Model context, evidence and full exports keep their complete reads.
 
 Without cursors, history opens at the tail. It counts user/assistant messages,
@@ -149,7 +148,7 @@ slots and separate contracts, without extending this proxy protocol.
 ## Workbench browser transport
 
 Workbench tabs share one physical `GET /api/browser-events` SSE connection under
-the edition’s current request identity (enterprise credentials or public anonymous identity). The response supplies a connection ID.
+the current request identity. The response supplies a connection ID.
 The Workbench transport registers individual subscriptions by POSTing to the host
 paths above with the connection and subscription headers defined in
 [`browser-events.ts`](src/browser-events.ts). Each host applies its existing access

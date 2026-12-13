@@ -13,9 +13,12 @@ import type { RuntimeJsonValue } from "@ontomato/contracts/agent-runtime-values"
 import { components } from "../../../../../packages/apps-sdk/src/catalogue";
 import { useApplicationCatalog } from "../../../../../packages/platform-web/src/catalog";
 import PanelApplicationRoute from "../../../../../packages/platform-web/src/pages/PanelApplicationRoute.vue";
-import source from "../../../../../packages/ontology-manager/resources/builtin-panels/application-detail/panel.json";
-import html from "../../../../../packages/ontology-manager/resources/builtin-panels/application-detail/panel.html?raw";
-import module from "../../../../../packages/ontology-manager/resources/builtin-panels/application-detail/panel.mjs?raw";
+import source from "../../../../../packages/builtin-panels/ontology/application-detail/panel.json";
+import html from "../../../../../packages/builtin-panels/ontology/application-detail/panel.html?raw";
+import module from "../../../../../packages/builtin-panels/ontology/application-detail/panel.mjs?raw";
+import catalogSource from "../../../../../packages/builtin-panels/ontology/applications/panel.json";
+import catalogHtml from "../../../../../packages/builtin-panels/ontology/applications/panel.html?raw";
+import catalogModule from "../../../../../packages/builtin-panels/ontology/applications/panel.mjs?raw";
 import {
   sentPanelReadItems,
   installPlatform,
@@ -44,13 +47,14 @@ const objectTypes = Object.fromEntries(
       ...entry,
       operations: entry.operations?.map((id) => {
         const form = id.endsWith(".save") || id.endsWith(".create");
+        const untargeted = id === "permissionPolicies.changeObjectPermission";
         return {
           id,
           kind: form ? "form.save" : "action",
           effect: "write",
           batch: false,
           inputSchema: {},
-          target: form ? { source: "draft" } : { source: "input", input: "target" },
+          target: form ? { source: "draft" } : untargeted ? { source: "none" } : { source: "input", input: "target" },
         };
       }),
     }),
@@ -197,7 +201,7 @@ function mountDetailRoute(
 function appRecord(
   primaryKey: string,
   label: string,
-  outputs: { canMaintain: boolean; canEditEntries: boolean },
+  outputs: { canMaintain: boolean; canEditEntries: boolean; canCopy?: boolean },
 ) {
   return {
     primaryKey,
@@ -207,6 +211,7 @@ function appRecord(
     outputs: {
       canMaintain: outputs.canMaintain,
       canEditEntries: outputs.canEditEntries,
+      canCopy: outputs.canCopy ?? true,
       openPath: `/${primaryKey}`,
     },
   };
@@ -554,6 +559,190 @@ describe("application-detail panel regressions (#2 nullable totals, #4 cross-app
         selected: appRef("app-a"),
         inspectedPanel: panelRef("panel-a1"),
       });
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("hides the Copy button on built-in applications while keeping Copy available on domain applications", async () => {
+    const route = mountDetailRoute(
+      { selected: appRef("agents"), tab: "identity" },
+      (body) => {
+        const targetKey = (body.inputs.target as { primaryKey?: string } | undefined)?.primaryKey ?? "";
+        if (body.dataName === "record") {
+          if (targetKey === "agents") {
+            return Response.json({
+              status: "ready",
+              value: appRecord("agents", "Agents Platform", { canMaintain: false, canEditEntries: false, canCopy: false }),
+            });
+          }
+          return Response.json({
+            status: "ready",
+            value: appRecord("app-custom", "Custom App", { canMaintain: true, canEditEntries: true, canCopy: true }),
+          });
+        }
+        if (body.dataName === "form") {
+          return Response.json({ status: "ready", value: emptyForm(targetKey) });
+        }
+        return Response.json({ status: "empty" });
+      },
+    );
+
+    const { app, element } = await route.open();
+    try {
+      await vi.waitFor(() => {
+        expect(element.textContent).toContain("Agents Platform");
+      });
+      const copyButton = () =>
+        Array.from(element.querySelectorAll<HTMLButtonElement>("button")).find(
+          (btn) => btn.textContent?.trim() === "Copy",
+        );
+      expect(copyButton()).toBeUndefined();
+
+      route.controller()!.applyState({ selected: appRef("app-custom") });
+      await vi.waitFor(() => {
+        expect(element.textContent).toContain("Custom App");
+        expect(copyButton()).toBeDefined();
+      });
+      copyButton()!.click();
+      await vi.waitFor(() => {
+        const copyFormDataReads = sentPanelReadItems(route.sent).filter((item) => {
+          const body = item.body as ProductPanelReadRequest | undefined;
+          return body && "dataName" in body && body.memberPath[0]?.member === "copyForm";
+        });
+        expect(copyFormDataReads.length).toBeGreaterThan(0);
+      });
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("hides the Copy row action for built-in applications in the applications directory while preserving it for domain applications", async () => {
+    const catalogUse = panelUse(
+      "use-ontology-applications",
+      "ontology-applications",
+      "builtin-product-ontology-applications",
+      "/ontology/applications",
+    );
+    const { members: catalogAuthoring, ...catalogManifest } = panelAuthoringManifestSchema.parse(catalogSource.manifest);
+    const catalogProjections = new Map<string, ProductProjection>();
+    const catalogMembers = Object.fromEntries(
+      Object.entries(catalogAuthoring).map(([name, definition]) => {
+        if (!("component" in definition)) throw new Error(`Expected an authored projection for ${name}`);
+        const { projection, placement } = expandPanelAuthoringMember(name, definition, {
+          state: catalogManifest.state,
+          typeTable: { objectTypes },
+          components: catalogue,
+        });
+        catalogProjections.set(definition.id!, {
+          ...projection,
+          id: definition.id!,
+          name,
+          description: name,
+          visibility: "platform",
+          domainId: null,
+          ownerId: null,
+          editable: false,
+          revision: 1,
+          createdAt: "2026-12-09T00:00:00Z",
+          updatedAt: "2026-12-09T00:00:00Z",
+        });
+        return [name, { ...placement, target: { projectionId: definition.id! } }];
+      }),
+    );
+    const catalogPanel = {
+      ...panelRecord(catalogUse.panelId, "Applications", definePanel({ ...catalogManifest, members: catalogMembers })),
+      visibility: "platform" as const,
+      domainId: null,
+      ownerId: null,
+      editable: false as const,
+      content: { html: catalogHtml, module: catalogModule, messages: catalogSource.content.messages },
+    };
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        {
+          path: "/ontology/applications",
+          component: PanelApplicationRoute,
+          props: { applicationId: appId },
+        },
+      ],
+    });
+    installPlatform((request: Sent) => {
+      const { path } = request;
+      if (path === `/api/data-query/platform/applications/${appId}/panel-uses`) {
+        return Response.json({
+          data: { applicationId: appId, entry: { path: "/ontology", renderer: "panels" }, panelUses: [catalogUse] },
+        });
+      }
+      if (path === `/api/product-panels/${catalogPanel.id}`) return panelAnswer(catalogPanel, request);
+      if (path === `/api/product-panels/${catalogPanel.id}/snapshot`) {
+        return panelSnapshot(catalogPanel, Object.fromEntries(catalogProjections), request);
+      }
+      if (path.startsWith("/api/product-projections/")) {
+        return Response.json({ projection: catalogProjections.get(path.split("/").at(-1)!) });
+      }
+      if (path === "/api/product-panels/read") {
+        const body = request.body as ProductPanelReadRequest;
+        if ("operations" in body) return Response.json({ status: "ready", value: {} });
+        if ("dataName" in body && body.dataName === "rows") {
+          return Response.json({
+            status: "ready",
+            value: {
+              rows: [
+                {
+                  primaryKey: "agents",
+                  className: APPLICATION,
+                  label: "Agents Platform",
+                  fields: { id: "agents", source: "Built in", sourceKind: "builtin", canCopy: false, entryCount: 1, myPermission: "None", owner: "Platform" },
+                },
+                {
+                  primaryKey: "app-custom",
+                  className: APPLICATION,
+                  label: "Custom App",
+                  fields: { id: "app-custom", source: "Domain", sourceKind: "domain", canCopy: true, entryCount: 1, myPermission: "Edit", owner: "Alice" },
+                },
+              ],
+              total: 2,
+            },
+          });
+        }
+        return Response.json({ status: "empty" });
+      }
+      return nothingAt(request);
+    }, router);
+
+    useApplicationCatalog().applications.value = [
+      {
+        id: appId,
+        kind: "product",
+        names: { en: "Ontology" },
+        descriptions: {},
+        icon: "ontology",
+        rail: "apps",
+        category: "build",
+        sort: 0,
+        entry: { path: "/ontology", renderer: "panels" },
+        scheduleAdapter: null,
+        releaseId: null,
+        panelUses: [catalogUse],
+      },
+    ];
+    await router.push("/ontology/applications");
+    const { app, element } = mountPlatformPage(() => h(RouterView), router);
+    try {
+      await vi.waitFor(() => {
+        expect(element.textContent).toContain("Agents Platform");
+        expect(element.textContent).toContain("Custom App");
+      });
+      const rows = Array.from(element.querySelectorAll("tbody tr"));
+      const builtinTr = rows.find((tr) => tr.textContent?.includes("Agents Platform"));
+      const domainTr = rows.find((tr) => tr.textContent?.includes("Custom App"));
+      expect(builtinTr).toBeDefined();
+      expect(domainTr).toBeDefined();
+      expect(builtinTr!.textContent).not.toContain("Copy");
+      expect(domainTr!.textContent).toContain("Copy");
     } finally {
       app.unmount();
     }

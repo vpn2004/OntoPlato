@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { builtinPanelDir } from "@ontomato/builtin-panels";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { MCP_HEADER_MASK, type McpServiceView } from "@ontomato/contracts/agent-runtime-mcp";
@@ -12,10 +13,6 @@ import {
   EXTERNAL_MCP_SERVICE,
 } from "@ontomato/contracts/platform-object-types";
 import { platformTypeTableEntrySchema } from "@ontomato/contracts/platform-type-table";
-import { installContentLayout } from "../../../content/layout";
-import { configureI18n } from "../../../i18n";
-import { appTextEn } from "../../../i18n/app-text-en";
-import { en, enLocaleMeta } from "../../../i18n/locales/en";
 import { HttpError } from "../../../utils/errors";
 import type { PanelOperationHost } from "../../product-panels/server-operations";
 
@@ -46,15 +43,14 @@ vi.mock("../../../config/application", () => ({
 vi.mock("../../../identity/management", () => ({
   assertManagement: (...args: unknown[]) => mockAssertManagement(...args),
 }));
-vi.mock("../../../product/installed", () => ({
-  workbenchProduct: () => ({ analysisMcpServerName: "analysis-agents", opsMcpServerName: "ops-agent" }),
-}));
 vi.mock("../catalog", () => ({
+  ANALYSIS_MCP_SERVER_NAME: "data-agent-analysis-agents",
+  OPS_MCP_SERVER_NAME: "data-agent-ops-agent",
   publishedMcpCatalogue: vi.fn(async () => ({
     success: true,
     services: [
       {
-        name: "analysis-agents",
+        name: "data-agent-analysis-agents",
         title: "Raw Analysis MCP",
         mcpUrl: "http://example/mcp/analysis-agents",
         tools: [
@@ -67,7 +63,7 @@ vi.mock("../catalog", () => ({
         ],
       },
       {
-        name: "ops-agent",
+        name: "data-agent-ops-agent",
         title: "Raw Ops MCP",
         mcpUrl: "http://example/mcp/ops-agent",
         tools: [],
@@ -94,17 +90,7 @@ vi.mock("../../assistant/store", () => ({
   },
 }));
 
-installContentLayout({ runtimeRoot: tmpdir(), prompts: [], skillsRoot: tmpdir(), knowledgeRoot: tmpdir(), runtimeResources: [] });
-configureI18n({
-  defaultLocale: "en",
-  languageSwitchEnabled: true,
-  appTextLocale: "en",
-  packs: {
-    en: { messages: { ...en, ...appTextEn }, ...enLocaleMeta },
-  },
-});
-
-const { externalMcpServerOperations } = await import("../external-mcp-panel");
+const { panelServerOperation } = await import("../../product-panels/server-operations");
 const { platformTypeEntries } = await import("../../product-panels/type-table");
 const { validateBuiltinProductReferences } = await import("../../product-panels/references");
 
@@ -127,7 +113,7 @@ function makeHost(): PanelOperationHost {
 }
 
 function getWriteOp(id: string) {
-  const op = externalMcpServerOperations.find((item) => item.handlerRef === id);
+  const op = panelServerOperation(id);
   if (!op || op.effect !== "write" || op.batch) throw new Error(`Missing write operation ${id}`);
   return {
     ...op,
@@ -307,7 +293,7 @@ describe("ExternalMcpService server operations", () => {
   });
 
   it("checks service reachability (EM-04)", async () => {
-    const checkOp = externalMcpServerOperations.find((op) => op.handlerRef === CHECK_EXTERNAL_MCP_SERVICE);
+    const checkOp = panelServerOperation(CHECK_EXTERNAL_MCP_SERVICE);
     expect(checkOp).toBeDefined();
     expect(checkOp?.effect).toBe("read");
     if (!checkOp || checkOp.effect !== "read") throw new Error("Expected read operation");
@@ -380,7 +366,7 @@ describe("built-in MCP panels validation", () => {
     const expectedLocales = ["ar", "de", "en", "fr", "it", "ja", "zh-CN", "zh-TW"];
 
     for (const dirName of ["published-mcp", "external-mcp"]) {
-      const dir = resolve(repoRoot, "packages/platform-admin/resources/builtin-panels", dirName);
+      const dir = builtinPanelDir(dirName);
       await checkBuiltinPanelSource(dir, { ...panelCheck, draftReadOperationIds });
       const mod = readFileSync(resolve(dir, "panel.mjs"), "utf8");
       expect(mod).not.toContain("usePanelData");

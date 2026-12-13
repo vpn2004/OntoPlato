@@ -313,7 +313,7 @@ export async function planDescription(
     async present(results: readonly JavaPanelReadResult[]): Promise<PanelOwnerOperationDescriptor> {
       const formResults = results.slice(count);
       const hasFormFacts = Boolean(form && formReads.length > 0);
-      const descriptor = await describe(hasFormFacts ? form!.schema(formResults, context.locale) : undefined);
+      const descriptor = await describe(hasFormFacts ? form!.schema(formResults, context) : undefined);
       const formUploads = hasFormFacts ? form!.uploads?.(formResults) : undefined;
       const withUploads = formUploads?.length ? { ...descriptor, uploads: formUploads } : descriptor;
       const refusal = availability && bindingRefusal(await availability.refuse(results.slice(0, count), calls!));
@@ -453,7 +453,15 @@ async function resolveCandidatePlacement(
   const { resolveApplicationPreviewMember } = await import("../app-builder/preview-service");
   const placement = await resolveApplicationPreviewMember(owner, credentials, source.app.id, source.app, memberPath, { exactSource: true });
   const { id, ref, entryId, workspaceId, rootPanelId } = placement.appPreview;
-  return { placement, source: { kind: "app-candidate" as const, app: { id, ref, entryId } }, workspaceId, rootPanelId };
+  return {
+    placement,
+    source: {
+      kind: "app-candidate" as const,
+      app: { id, ref, entryId, ...(source.app.panel ? { panel: source.app.panel } : {}) },
+    },
+    workspaceId,
+    rootPanelId,
+  };
 }
 
 export async function declaredCandidateOperation(
@@ -465,7 +473,12 @@ export async function declaredCandidateOperation(
   const current = await resolvePlacedOperation(actor, {
     panel, member, projection, slot: memberPath.at(-1)!.member,
     nested: { memberPath, ...("id" in panel && { publisherPanelId: panel.id }) },
-  }, { id: panelOperationId(memberPath.map(segment => segment.member), name), name, target, trail, candidate: true });
+  }, {
+    id: panelOperationId(memberPath.map(segment => segment.member), name), name, target, trail,
+    use: (placement as { entry?: ApplicationPanelUse }).entry,
+    isFrameRoot: (placement as { frameRoot?: boolean }).frameRoot,
+    candidate: true,
+  });
   return { ...current, rootPanelId, source, workspaceId };
 }
 
@@ -493,11 +506,10 @@ async function resolvePlacedOperation(
   const { describe, action, ...current } = admitted;
   const form = current.handler.inputForm;
   const formReads = inputFormReads(form, target ?? current.selected);
-  const formResults = formReads.length
-    ? (await readDirect(factsContext({ owner, credentials }), [{ reads: formReads }]))[0]!
-    : undefined;
+  const reader = factsContext({ owner, credentials });
+  const formResults = formReads.length ? (await readDirect(reader, [{ reads: formReads }]))[0]! : undefined;
   const descriptor = await describe(
-    form && formResults ? form.schema(formResults, credentials.locale) : undefined,
+    form && formResults ? form.schema(formResults, reader) : undefined,
     form && formResults ? form.uploads?.(formResults) : undefined,
   );
   if (current.effect === "read") return { ...current, descriptor, boundParams };

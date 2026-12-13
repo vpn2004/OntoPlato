@@ -3,14 +3,18 @@ package io.ontomato.dataengine.controller;
 import io.ontomato.dataengine.service.authorization.ManagementEndpoint;
 import io.ontomato.dataengine.service.authorization.ManagementRequestAccess.Owned;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
@@ -18,6 +22,7 @@ import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -33,19 +38,22 @@ import io.ontomato.dataengine.core.bean.User;
 import io.ontomato.dataengine.dao.WorkflowDao;
 import io.ontomato.dataengine.panelreads.OntologyNeighborScope;
 import io.ontomato.dataengine.panelreads.WorkbenchPanelRead;
-import io.ontomato.dataengine.service.AssignmentAuthority;
-import io.ontomato.dataengine.service.CapabilityGrantQuery;
+import io.ontomato.dataengine.service.sys.impl.MemberAssignmentAuthority;
+import io.ontomato.dataengine.service.sys.impl.MemberCapabilityGrantQuery;
 import io.ontomato.dataengine.service.OwnerRefusal;
 import io.ontomato.dataengine.service.LangService;
-import io.ontomato.dataengine.service.PlatformAccessQuery;
-import io.ontomato.dataengine.service.SubjectDirectory;
+import io.ontomato.dataengine.service.sys.impl.MemberPlatformAccessQuery;
+import io.ontomato.dataengine.service.sys.impl.MemberSubjectDirectory;
 import io.ontomato.dataengine.service.WorkflowService;
 import io.ontomato.dataengine.service.authorization.AuthorizationService;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.Management;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.SubjectContext;
+import io.ontomato.dataengine.service.authorization.JdbcAuthorizationStore;
 import io.ontomato.dataengine.service.authorization.ManagementOperations;
 import io.ontomato.dataengine.service.authorization.ManagementOperations.Operation;
 import io.ontomato.dataengine.service.authorization.ManagementRequestAccess;
+import io.ontomato.dataengine.service.authorization.ObjectPermissionVocabulary;
+import io.ontomato.dataengine.service.sys.panel.GovernancePanelCopy;
 import io.ontomato.dataengine.util.SystemUtils;
 
 import lombok.extern.slf4j.Slf4j;
@@ -62,11 +70,11 @@ import lombok.extern.slf4j.Slf4j;
 @Owned
 public class WorkflowController {
 
-    private static final String CHANGE = "workflow.lifecycle.change";
+    static final String CHANGE = "workflow.lifecycle.change";
     static final String READ = "workflow.grants.read";
     private static final String ONTOLOGY = "platform:OntologyType";
     private static final String ROLE = "platform:Role";
-    private static final String WORKFLOW = "platform:Workflow";
+    private static final String WORKFLOW = WorkflowPanelOperations.TYPE;
     private static final String ACTION = "platform:Action";
 
     @Component
@@ -97,47 +105,54 @@ public class WorkflowController {
     private WorkflowDao workflowDao;
 
     @Autowired
-    private CapabilityGrantQuery grants;
+    private MemberCapabilityGrantQuery grants;
 
     @Autowired
-    private PlatformAccessQuery platformAccess;
+    private MemberPlatformAccessQuery platformAccess;
 
     @Autowired
-    private SubjectDirectory subjects;
+    private MemberSubjectDirectory subjects;
 
     @Autowired
-    private AssignmentAuthority assignmentAuthority;
+    private MemberAssignmentAuthority assignmentAuthority;
+
+    @Autowired
+    private JdbcAuthorizationStore authorizationStore;
 
     /**
-     * May one subject assign work to another?
+     * May the signed-in caller assign work to another member?
      *
-     * <p>Asked by the execution plane before it pins a step, so the answer comes from the same organization model the
-     * platform enforces everywhere else, instead of the caller re-deriving it.</p>
+     * <p>The assigner is always the authenticated caller, never an arbitrary subject from the
+     * request body, so the answer comes from the platform's organization model without allowing
+     * one member to probe another member's scope.</p>
      */
     @PostMapping("/workflow/can-assign")
     @ResponseBody
     public JSONObject canAssign(@RequestBody JSONObject param) {
         JSONObject ret = new JSONObject();
         try {
-            User user = SystemUtils.getCurUser();
+            User user = requireDomainUser();
             String domainId = user.getDomainId();
-            // The caller may name a subject by id or by login code: the execution plane knows login codes, the platform
-            // stores ids. Resolving here keeps one vocabulary per side instead of making every caller learn the other.
-            String from = subjectId(domainId, param.getString("from"));
-            String to = subjectId(domainId, param.getString("to"));
+            String claimedFrom = param == null ? null : param.getString("from");
+            if (claimedFrom != null && !claimedFrom.isBlank()
+                    && !claimedFrom.equals(user.getId())
+                    && (user.getLoginCode() == null || !claimedFrom.equalsIgnoreCase(user.getLoginCode()))) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "The assigner must match the current user");
+            }
+            String to = subjectId(domainId, param == null ? null : param.getString("to"));
             JSONObject data = new JSONObject();
-            if (from == null || to == null) {
+            if (to == null) {
                 data.put("allowed", false);
-                data.put("reason", from == null
-                        ? "the assigner is not a subject of this domain"
-                        : "the assignee is not a subject of this domain");
+                data.put("reason", "the assignee is not a subject of this domain");
             } else {
-                var decision = assignmentAuthority.canAssign(domainId, from, to);
+                var decision = assignmentAuthority.canAssign(domainId, user.getId(), to);
                 data.put("allowed", decision.allowed());
                 data.put("reason", decision.reason());
             }
             ret.put("data", data);
             ret.put("success", true);
+        } catch (ResponseStatusException e) {
+            throw e;
         } catch (Exception e) {
             log.error(e.getMessage(), e);
             ret.put("success", false);
@@ -146,10 +161,118 @@ public class WorkflowController {
         return ret;
     }
 
+    /**
+     * May the signed-in caller override an existing step pin?
+     *
+     * <p>Evaluates live management-role membership for the current caller only; accepts no subject
+     * parameter from the request.</p>
+     */
+    @PostMapping("/workflow/can-reassign")
+    @ResponseBody
+    public JSONObject canReassign() {
+        JSONObject ret = new JSONObject();
+        try {
+            User user = requireDomainUser();
+            var subject = authorization.resolveSubject(new AuthorizationService.VerifiedIdentity(
+                    user.getDomainId(), user.getId(), AuthorizationService.CredentialLimit.UNRESTRICTED));
+            boolean allowed = subject.roles().administrator();
+            ret.put("success", true);
+            ret.put("data", JSONObject.of(
+                    "allowed", allowed,
+                    "reason", allowed ? null : "The assigner does not hold a management role"));
+        } catch (ResponseStatusException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error(e.getMessage(), e);
+            ret.put("success", false);
+            ret.put("message", e.getMessage());
+        }
+        return ret;
+    }
+
+    /**
+     * Eligible candidates for one step of an active workflow revision visible in the caller's domain.
+     *
+     * <p>Accepts only workflow coordinates ({@code workflowId}, {@code version}, {@code stepNo}) and
+     * never arbitrary role codes, reading the step role from the platform's own frozen active
+     * definition so member-directory permissions cannot be bypassed.</p>
+     */
+    @PostMapping("/workflow/candidates")
+    @ResponseBody
+    public JSONObject candidates(@RequestBody JSONObject param) {
+        JSONObject ret = new JSONObject();
+        try {
+            User user = requireDomainUser();
+            String domainId = user.getDomainId();
+            String workflowId = param == null ? null : param.getString("workflowId");
+            Integer version = param == null ? null : param.getInteger("version");
+            Integer stepNo = param == null ? null : param.getInteger("stepNo");
+            if (workflowId == null || workflowId.isBlank()
+                    || version == null || version < 1
+                    || stepNo == null || stepNo < 1) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "workflowId, version, and stepNo are required");
+            }
+            Workflow active = workflowService.queryActiveById(workflowId.trim(), domainId);
+            if (active == null || !Objects.equals(active.getVersion(), version)) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Active workflow revision not found");
+            }
+            WorkflowStep step = workflowSteps(active).stream()
+                    .filter(candidate -> Objects.equals(candidate.getStepNo(), stepNo))
+                    .findFirst()
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Workflow step not found"));
+
+            String roleCode = step.getRoleCode();
+            List<MemberSubjectDirectory.Subject> domainSubjects = subjects.subjectsInDomain(domainId);
+            boolean degraded = domainSubjects.isEmpty();
+            JSONArray candidates = new JSONArray();
+            if (!degraded && roleCode != null && !roleCode.isBlank()) {
+                Set<String> matchingRoleIds = platformAccess.rolesInDomain(domainId).stream()
+                        .filter(role -> role.roleCode() != null
+                                && role.roleCode().trim().equalsIgnoreCase(roleCode.trim()))
+                        .map(MemberPlatformAccessQuery.RoleAccess::roleId)
+                        .filter(Objects::nonNull)
+                        .collect(Collectors.toSet());
+                for (MemberSubjectDirectory.Subject subject : domainSubjects) {
+                    if (subject.roleIds().stream().anyMatch(matchingRoleIds::contains)) {
+                        candidates.add(JSONObject.of(
+                                "id", subject.id(),
+                                "loginCode", subject.loginCode(),
+                                "displayName", subject.displayName()));
+                    }
+                }
+            }
+            ret.put("success", true);
+            ret.put("data", JSONObject.of(
+                    "workflowId", active.getId(),
+                    "version", active.getVersion(),
+                    "stepNo", step.getStepNo(),
+                    "roleCode", roleCode,
+                    "degraded", degraded,
+                    "candidates", candidates));
+        } catch (ResponseStatusException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error(e.getMessage(), e);
+            ret.put("success", false);
+            ret.put("message", e.getMessage());
+        }
+        return ret;
+    }
+
+    private User requireDomainUser() {
+        User user = SystemUtils.getCurUser();
+        if (user == null || user.getId() == null || user.getId().isBlank()
+                || user.getDomainId() == null || user.getDomainId().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "A current domain credential is required");
+        }
+        return user;
+    }
+
     /** A subject id from either its id or its login code; null when this domain publishes no such subject. */
     private String subjectId(String domainId, String name) {
         if (name == null || name.isBlank()) return null;
-        for (SubjectDirectory.Subject subject : subjects.subjectsInDomain(domainId)) {
+        for (MemberSubjectDirectory.Subject subject : subjects.subjectsInDomain(domainId)) {
             if (name.equals(subject.id()) || name.equalsIgnoreCase(subject.loginCode())) return subject.id();
         }
         return null;
@@ -177,14 +300,19 @@ public class WorkflowController {
         return ret;
     }
 
+    @PostMapping(WorkflowPanelOperations.SAVE_PATH)
+    public JSONObject savePanel(@RequestBody JSONObject values) {
+        return save(WorkflowPanelForm.definitionForSave(values));
+    }
+
     @PostMapping("/workflow/activate")
     @ResponseBody
     public JSONObject activate(@RequestBody JSONObject param) {
         User user = management.require(CHANGE);
         JSONObject ret = new JSONObject();
         try {
-            Workflow workflow =
-                    workflowService.activate(param.getString("id"), user.getDomainId(), user.getId());
+            Workflow workflow = workflowService.activate(
+                    param.getString("id"), user.getDomainId(), user.getId(), panelLocale());
             ret.put("success", true);
             ret.put("data", render(workflow));
         } catch (Exception e) {
@@ -201,8 +329,8 @@ public class WorkflowController {
         User user = management.require(CHANGE);
         JSONObject ret = new JSONObject();
         try {
-            Workflow workflow =
-                    workflowService.deactivate(param.getString("id"), user.getDomainId(), user.getId());
+            Workflow workflow = workflowService.deactivate(
+                    param.getString("id"), user.getDomainId(), user.getId(), panelLocale());
             ret.put("success", true);
             ret.put("data", render(workflow));
         } catch (Exception e) {
@@ -218,7 +346,8 @@ public class WorkflowController {
     public JSONObject delete(@RequestBody JSONObject param) {
         JSONObject ret = new JSONObject();
         try {
-            workflowService.delete(param.getString("id"), SystemUtils.getCurUser().getDomainId());
+            workflowService.delete(
+                    param.getString("id"), SystemUtils.getCurUser().getDomainId(), panelLocale());
             ret.put("success", true);
         } catch (IllegalArgumentException e) {
             log.error(e.getMessage(), e);
@@ -257,7 +386,7 @@ public class WorkflowController {
 
     private JSONArray subjectRows(String domain, boolean includeRoles) {
         JSONArray data = new JSONArray();
-        for (SubjectDirectory.Subject subject : subjects.subjectsInDomain(domain)) {
+        for (MemberSubjectDirectory.Subject subject : subjects.subjectsInDomain(domain)) {
             var item = JSONObject.of("id", subject.id(), "loginCode", subject.loginCode(), "displayName", subject.displayName());
             if (includeRoles) item.put("roleIds", JSONArray.of(subject.roleIds().toArray()));
             data.add(item);
@@ -338,11 +467,11 @@ public class WorkflowController {
         try {
             User user = SystemUtils.getCurUser();
             JSONArray data = new JSONArray();
-            for (PlatformAccessQuery.RoleAccess role : platformAccess.rolesInDomain(user.getDomainId())) {
+            for (MemberPlatformAccessQuery.RoleAccess role : platformAccess.rolesInDomain(user.getDomainId())) {
                 JSONObject item = new JSONObject();
                 item.put("roleId", role.roleId());
                 item.put("roleCode", role.roleCode());
-                item.put("managementOperations", JSONArray.of(role.managementOperations().toArray()));
+                item.put("managementGroups", JSONArray.from(role.managementGroups()));
                 item.put("canCreateWorkflow", role.canCreateWorkflow());
                 item.put("managementRole", role.managementRole());
                 data.add(item);
@@ -398,8 +527,8 @@ public class WorkflowController {
             return countResult(JSONObject.of("total", workflowService.count(param.getString("id"),
                     queryStatus(param), user.getDomainId())));
         }
-        JSONObject ret = new JSONObject();
-        try {
+        return workflowQuery(() -> {
+            JSONObject ret = new JSONObject();
             User user = SystemUtils.getCurUser();
             String id = param.getString("id");
             String status = queryStatus(param);
@@ -409,7 +538,8 @@ public class WorkflowController {
                 var definition = workflow == null ? null : render(workflow);
                 if (workflow != null && Workflow.STATUS_ACTIVE.equals(status) && "execution".equals(param.getString("purpose"))) {
                     var descriptors = new JSONObject();
-                    for (String actionId : workflow.getSteps().stream().map(WorkflowStep::getActionId).distinct().toList()) {
+                    for (String actionId : workflow.getSteps().stream().map(WorkflowStep::getActionId)
+                            .filter(capability -> !"wait:timer".equals(capability)).distinct().toList()) {
                         var action = actions.queryById(actionId);
                         if (action == null || !user.getDomainId().equals(action.getDomainId())
                                 || !io.ontomato.dataengine.bean.action.Action.STATUS_PUBLISHED.equals(action.getStatus()))
@@ -418,18 +548,65 @@ public class WorkflowController {
                     }
                     definition.put("executionActions", descriptors);
                 }
+                if (workflow != null && Boolean.TRUE.equals(param.getBoolean("includeActiveRunCount"))) {
+                    Integer activeRunCount = workflowService.countActiveRuns(workflow.getId(), user.getDomainId());
+                    if (activeRunCount == null) {
+                        definition.put("activeRunCountUnavailable", true);
+                    } else {
+                        definition.put("activeRunCount", activeRunCount);
+                    }
+                }
                 ret.put("data", definition);
             } else {
                 JSONArray data = renderWorkflows(workflowService.queryList(status, user.getDomainId()));
                 ret.put("success", true);
                 ret.put("data", data);
             }
+            return ret;
+        });
+    }
+
+    @PostMapping(WorkflowPanelOperations.IMPACT_PATH)
+    public JSONObject inspectPanelImpact(@PathVariable("verb") String verb, @RequestBody JSONObject param) {
+        var locale = LocaleContextHolder.getLocale();
+        var calls = param.getJSONArray("calls");
+        if (calls == null || calls.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, WorkflowPanelOperations.text(locale, "selectionRequired"));
+        }
+        var ids = new ArrayList<String>(calls.size());
+        for (int i = 0; i < calls.size(); i++) {
+            var call = calls.getJSONObject(i);
+            var target = call == null ? null : call.getJSONObject("target");
+            if (target == null || !(target.get("primaryKey") instanceof String id) || id.isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, WorkflowPanelOperations.text(locale, "selectionRequired"));
+            }
+            ids.add(id);
+        }
+
+        var action = WorkflowPanelOperations.Lifecycle.valueOf(verb.toUpperCase(Locale.ROOT));
+        return workflowQuery(() -> {
+            String domain = SystemUtils.getCurUser().getDomainId();
+            var workflows = new ArrayList<Workflow>(ids.size());
+            for (String id : ids) {
+                Workflow workflow = readWorkflow(id, null, domain);
+                if (workflow == null) {
+                    return JSONObject.of("success", false, "code", WorkflowPanelOperations.NOT_FOUND,
+                            "message", WorkflowPanelOperations.text(locale, "notFound"));
+                }
+                workflows.add(workflow);
+            }
+            Integer count = workflowService.countActiveRuns(workflows.getFirst().getId(), domain);
+            return JSONObject.of("success", true, "data", WorkflowPanelOperations.impact(action, workflows, count, locale));
+        });
+    }
+
+    private JSONObject workflowQuery(Supplier<JSONObject> query) {
+        try {
+            return query.get();
         } catch (Exception e) {
             log.error(e.getMessage(), e);
-            ret.put("success", false);
-            ret.put("message", e.getMessage());
+            return JSONObject.of("success", false, "message", e.getMessage());
         }
-        return ret;
     }
 
     @Bean
@@ -519,18 +696,21 @@ public class WorkflowController {
     }
 
     @Bean
-    WorkbenchPanelRead workflowPanelForm() {
-        return new WorkbenchPanelRead("platform:Workflow", "form", (subject, parameters) -> {
-            var workflow = requirePanelWorkflow(subject, (String) parameters.get("primaryKey"));
-            return WorkflowPanelForm.describe(langService, panelLocale(), workflowFormFacts(subject), workflow, null);
+    WorkbenchPanelRead workflowPanelGraph() {
+        return new WorkbenchPanelRead(WORKFLOW, "graph", (subject, parameters) -> {
+            var revision = requestedRevision(parameters);
+            var workflow = requirePanelWorkflow(subject, (String) parameters.get("primaryKey"), revision);
+            return WorkflowPanelRecords.graph(workflow, revision);
         });
     }
 
     @Bean
-    WorkbenchPanelRead workflowPanelCreateForm() {
-        return new WorkbenchPanelRead(WORKFLOW, "createForm", (subject, parameters) ->
-                WorkflowPanelForm.describe(langService, panelLocale(), workflowFormFacts(subject), null,
-                        (Map<String, Object>) parameters.get("values")));
+    WorkbenchPanelRead workflowPanelForm() {
+        return new WorkbenchPanelRead("platform:Workflow", "form", (subject, parameters) -> {
+            var workflow = requirePanelWorkflow(
+                    subject, (String) parameters.get("primaryKey"), requestedRevision(parameters));
+            return WorkflowPanelForm.describe(langService, panelLocale(), workflowFormFacts(subject), workflow, null);
+        });
     }
 
     private JSONObject workflowFormFacts(SubjectContext subject) {
@@ -567,6 +747,22 @@ public class WorkflowController {
         Workflow workflow = readWorkflow(id, null, subject.identity().domainId());
         if (workflow == null) throw new OwnerRefusal("WORKFLOW_NOT_FOUND", "Workflow not found");
         return workflow;
+    }
+
+    private Workflow requirePanelWorkflow(SubjectContext subject, String id, String revision) {
+        if ("published".equals(revision)) {
+            Workflow workflow = workflowService.queryRevisionById(id, subject.identity().domainId());
+            if (workflow == null) {
+                throw new OwnerRefusal("WORKFLOW_REVISION_NOT_FOUND", "Published workflow revision not found");
+            }
+            return workflow;
+        }
+        return requirePanelWorkflow(subject, id);
+    }
+
+    private static String requestedRevision(Map<String, Object> parameters) {
+        Object requested = parameters.get("revision");
+        return "published".equals(requested) ? "published" : "draft";
     }
 
     @Bean
@@ -629,18 +825,21 @@ public class WorkflowController {
         });
     }
 
-    private JSONArray panelGrantRows(SubjectContext subject, Predicate<CapabilityGrantQuery.Grant> includes, String tone) {
+    private JSONArray panelGrantRows(SubjectContext subject, Predicate<MemberCapabilityGrantQuery.Grant> includes, String tone) {
         var locale = panelLocale();
         var catalogue = actionNames(subject);
+        Map<String, String> roleNames = authorizationStore.domainRoleNames(subject.identity().domainId());
+        GovernancePanelCopy copy = GovernancePanelCopy.of(locale);
         var grouped = new LinkedHashMap<String, LinkedHashSet<String>>();
         for (var grant : grants.grantsInDomain(subject.identity().domainId())) {
             if (!includes.test(grant)) continue;
             var capability = new java.util.ArrayList<String>();
             capability.add(actionName(catalogue, grant.capabilityId()));
             if (grant.stepNo() != null && grant.stepNo() != 0) capability.add(grant.stepNo().toString());
-            capability.add(panelText(locale, "scope." + grant.scope().kind()));
+            capability.add(ObjectPermissionVocabulary.scopeLabel(grant.scope(), copy));
             if (grant.scope().field() != null) capability.add(grant.scope().field());
-            grouped.computeIfAbsent(panelGrantRole(grant), role -> new LinkedHashSet<>())
+            String roleDisplay = roleNames.getOrDefault(grant.roleId(), panelGrantRole(grant));
+            grouped.computeIfAbsent(roleDisplay, role -> new LinkedHashSet<>())
                     .add(String.join(" · ", capability));
         }
         var labels = panelFieldLabels(locale, "roleCode", "capabilities");
@@ -663,7 +862,7 @@ public class WorkflowController {
         return workflowSteps(workflow).stream().filter(step -> Boolean.TRUE.equals(step.getCaseScoped())).toList();
     }
 
-    static String panelGrantRole(CapabilityGrantQuery.Grant grant) {
+    static String panelGrantRole(MemberCapabilityGrantQuery.Grant grant) {
         return orElse(grant.roleCode(), orElse(grant.roleId(), "-"));
     }
 
@@ -705,17 +904,21 @@ public class WorkflowController {
     }
 
     private JSONArray grantRows(String domain) {
+        Map<String, String> roleNames = authorizationStore.domainRoleNames(domain);
+        GovernancePanelCopy copy = GovernancePanelCopy.of(LocaleContextHolder.getLocale().toLanguageTag());
         JSONArray data = new JSONArray();
-        for (CapabilityGrantQuery.Grant grant : grants.grantsInDomain(domain)) {
+        for (MemberCapabilityGrantQuery.Grant grant : grants.grantsInDomain(domain)) {
             JSONObject item = new JSONObject();
             item.put("roleId", grant.roleId());
             item.put("roleCode", grant.roleCode());
+            item.put("roleName", roleNames.getOrDefault(grant.roleId(), grant.roleCode()));
             item.put("capabilityKind", grant.capabilityKind());
             item.put("capabilityId", grant.capabilityId());
             item.put("capabilityVersion", grant.capabilityVersion());
             item.put("workflowId", grant.workflowId());
             item.put("stepNo", grant.stepNo());
             item.put("scope", grant.scope());
+            item.put("scopeLabel", grant.scope() == null ? null : ObjectPermissionVocabulary.scopeLabel(grant.scope(), copy));
             item.put("inForce", grant.inForce());
             item.put("activatedByWorkflowVersion", grant.activatedByWorkflowVersion());
             data.add(item);
@@ -744,6 +947,7 @@ public class WorkflowController {
         workflow.setRunClassName(param.getString("runClassName"));
         workflow.setTemporary(param.getBoolean("temporary"));
         workflow.setCaseFormSchema(param.getJSONObject("caseFormSchema"));
+        workflow.setDefinition(param.getJSONObject("definition"));
         if (param.getJSONObject("runContract") != null) {
             workflow.setRunContract(param.getJSONObject("runContract").to(RunContract.class));
         }
@@ -768,6 +972,7 @@ public class WorkflowController {
         result.put("runClassName", workflow.getRunClassName());
         result.put("temporary", workflow.getTemporary());
         result.put("caseFormSchema", workflow.getCaseFormSchema());
+        result.put("definition", workflow.getDefinition());
         result.put("runContract", workflow.getRunContract());
         // Reported so an operator who just activated learns whether the convenient queries were produced.
         result.put("activationNotes", workflow.getActivationNotes());

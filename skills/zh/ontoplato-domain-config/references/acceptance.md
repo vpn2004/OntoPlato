@@ -1,10 +1,10 @@
-# 域迁移验收清单（格式 3）
+# 域迁移验收清单（格式 4）
 
 在隔离的测试域与目标域完成导出、导入、发布或恢复后，按以下清单逐项核对，不得仅凭命令行退出码或对象条数判定完成。
 
 ## 1. 导出与发布边界
 
-- [ ] `export` 成功生成 `formatVersion: 3` 配置包（文件权限 `0600`），源域向量未就绪时后端正确拒绝发布导出。
+- [ ] `export` 成功生成 `formatVersion: 4` 配置包（文件权限 `0600`），源域向量未就绪时后端正确拒绝发布导出。
 - [ ] 发布包（`kind: "release"`）仅包含 `PUBLISHED` 的 MetricView 及其预设参数组（`metric_view_binding`），且排除工作流指标、产品函数及指向保留资产的直接授权。
 - [ ] 跨域发布后，源域配置保持原样未受影响；目标域内置管理员保留且源域内置管理员未加入目标域。
 
@@ -18,7 +18,7 @@
 
 - [ ] 已有全局账号按精确 `loginCode` 复用并加入目标域；缺失账号按无默认密码普通账号创建并绑定权限属性；原有 API Key 在迁移和恢复后继续有效。
 - [ ] 组织树、成员保护锁、岗位任职、角色、三类策略、全量数据标记、组织共享范围与用户属性行权限在目标域回读一致，且权限缓存已随事务提交失效。
-- [ ] 查看导入报告中的 `authorizationChanges` 与 `notices`：确认 `removedWorkflowGrants`、`removedProductGrants`、`removedPendingGrants` 及 `skippedGrants` 已按需处理或重新授予。
+- [ ] 查看导入报告中的 `authorizationChanges` 与 `notices`：确认 `removedWorkflowGrants`、`removedProductGrants` 及 `skippedGrants` 已按需处理或重新授予。
 
 ## 4. 同域备份恢复与事务原子性
 

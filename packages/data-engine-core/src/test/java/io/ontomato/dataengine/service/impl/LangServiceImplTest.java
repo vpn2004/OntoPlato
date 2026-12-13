@@ -14,7 +14,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiFunction;
-import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -23,13 +22,13 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 
 /**
- * The open-source edition installs only the English pack: any other or no requested language reads it,
+ * When only the English pack is installed, any other or no requested language reads it,
  * a pack without a key falls back to English, and an unknown key yields the key itself.
  */
 class LangServiceImplTest {
 
     private static final Path LANG = Path.of("conf-defaults/lang");
-    private static final Path SCHEDULE_RUN_LANG = Path.of("../platform-schedules/resources/schedule-run-lang");
+    private static final Path SCHEDULE_RUN_LANG = Path.of("../contracts/resources/schedule-run-lang");
 
     @TempDir
     Path temp;
@@ -37,11 +36,7 @@ class LangServiceImplTest {
     @Test
     void theEnglishOnlyPackAnswersEveryRequestedLanguage() throws Exception {
         Files.createDirectories(temp.resolve("lang"));
-        try (Stream<Path> files = Files.list(LANG)) {
-            for (Path file : files.toList()) {
-                Files.copy(file, temp.resolve("lang").resolve(file.getFileName()));
-            }
-        }
+        Files.copy(LANG.resolve("en.json"), temp.resolve("lang/en.json"));
         BiFunction<String, String, String> lang = langService(temp);
         Map<String, String> english = pack(LANG.resolve("en.json"));
         for (String requested : Arrays.asList(null, "en", "zh-CN", "unknown")) {

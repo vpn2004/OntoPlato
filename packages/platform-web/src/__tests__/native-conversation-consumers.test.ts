@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { builtinPanelDir } from "@ontomato/builtin-panels";
 import { randomUUID } from "node:crypto";
 import { componentFor } from "../../../apps-sdk/src/catalogue-components";
 import { flushPromises, mount } from "@vue/test-utils";
@@ -16,18 +17,20 @@ import type { RuntimeJsonValue } from "@ontomato/contracts/agent-runtime-values"
 import type { PanelHumanOperationPreparation } from "@ontomato/contracts/panel-agent";
 import { productPanelLiveReadsRequestSchema, productPanelNestedReadRequestSchema, productPanelReadBatchRequestSchema, productPanelReadRequestSchema } from "@ontomato/contracts/panel-host";
 import { productPanelResponseSchema, type ApplicationOpenResponse, type ApplicationPanelUse } from "@ontomato/contracts/product-panels";
-import { PanelHost, pilotPageKey, platformPageAccessKey } from "@ontomato/platform-shell";
+import { pilotPageKey, platformPageAccessKey } from "@ontomato/platform-shell";
+import { PanelHost } from "@ontomato/panel-runtime";
 import { servePageComposerKey, useConversationDisplay, type DisplayPageController, type PageContext } from "@ontomato/agent-shell-ui";
 import type { PageSkillContext } from "@ontomato/contracts/page-context";
 import { platformRoutes } from "@ontomato/platform-shell/routes";
-import { ontologyServiceAccessKey, openOntologyServiceAccess } from "../../../workbench-ui/src/app/ontology-service";
-import { BusinessWorkbench } from "@ontomato/workbench-ui/features/workbench";
-import { workbenchI18n } from "@ontomato/workbench-ui/i18n";
+import { ontologyServiceAccessKey, openOntologyServiceAccess } from "../ontology-service";
+import { BusinessWorkbench } from "@ontomato/platform-web/features/workbench";
+import { workbenchI18n } from "@ontomato/platform-core/i18n";
 import { installPlatform, nothingAt } from "./panel-frame";
 import { resetApplicationCatalog } from "../catalog";
 import { workbenchPages } from "../workbench-routes";
 import NativeConversationPanel from "../pages/NativeConversationPanel.vue";
 import { expandDeclaredComposer, servePageComposer } from "../app-host";
+import { panelHostPaths } from "@ontomato/panel-runtime";
 
 const disposals = new Set<() => void>();
 const originalVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
@@ -65,10 +68,10 @@ const unlisted = row(unseen, "Unlisted home chat", peerAgentId);
 const otherApp = row(foreign, "Private other app", peerAgentId, "other-app");
 const newSession = row(created, "");
 const agents = [
-  { id: agentId, name: "Council adviser", description: "Review council records", icon: JSON.stringify({ key: "Users", color: "#EEF7FF" }), enabled: true, applicationId: "agents", kind: "regular" },
-  { id: peerAgentId, name: "Budget analyst", description: "Review the budget", icon: JSON.stringify({ key: "Wallet", color: "#EFFFF8" }), enabled: true, applicationId: "agents", kind: "budget-analyst" },
+  { id: agentId, name: "Council adviser", description: "Review council records", icon: JSON.stringify({ key: "Users", color: "#EEF7FF" }), enabled: true, applicationId: "agents", kind: "regular", attachments: { files: true, images: true } },
+  { id: peerAgentId, name: "Budget analyst", description: "Review the budget", icon: JSON.stringify({ key: "Wallet", color: "#EFFFF8" }), enabled: true, applicationId: "agents", kind: "budget-analyst", attachments: { files: true, images: true } },
 ];
-const outsidePageAgent = { id: randomUUID(), name: "Other authorized agent", description: "", icon: null, enabled: true, applicationId: "agents" };
+const outsidePageAgent = { id: randomUUID(), name: "Other authorized agent", description: "", icon: null, enabled: true, applicationId: "agents", attachments: { files: true, images: true } };
 const pageSkill = (entryKey: string): PageSkillContext => ({
   applicationId: "dashboards", entryKey, pageKey: entryKey, useId: entryKey, panelId: "panel-dashboards", path: "/dashboards", memberPath: [],
 });
@@ -78,7 +81,7 @@ const use: ApplicationPanelUse = {
 };
 
 function registeredContent(name = "agents-conversation") {
-  const directory = join(__dirname, "../../../workbench-ui/resources/builtin-panels", name);
+  const directory = builtinPanelDir(name);
   const read = (name: string) => readFileSync(join(directory, name), "utf8");
   const metadata = { domainId: null, ownerId: null, editable: false, revision: 1, createdAt: date, updatedAt: date };
   const { id, input } = JSON.parse(read("registration.json")).panels[0];
@@ -103,6 +106,7 @@ async function mountConsumer(query: LocationQueryRaw = {}, layout?: Component, o
   emptyChatCandidates?: () => boolean;
   pageCandidates?: (entryKey: string) => AssistantAgentList | Promise<AssistantAgentList>;
   activeRun?: boolean;
+  snapshotState?: { offline: boolean; refusal: string | null };
 } = {}) {
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
   document.dispatchEvent(new Event("visibilitychange"));
@@ -111,7 +115,7 @@ async function mountConsumer(query: LocationQueryRaw = {}, layout?: Component, o
   const { id: pickerId, content: pickerContent, manifest: pickerManifest, revision: pickerRevision } = picker.panel;
   const opened: ApplicationOpenResponse = { applicationId: "agents", use, content, frame: null, allowStandalone: false,
     menu: { names: use.names, singleEntry: true, groups: [], panelUses: [use] } };
-  const routes = workbenchPages(BusinessWorkbench);
+  const routes = workbenchPages();
   const chatRoute = routes.find(route => route.path === use.path);
   if (options.conversationPanel && chatRoute?.component) chatRoute.props = { conversationPanel: options.conversationPanel };
   const router = createRouter({ history: createMemoryHistory(), routes });
@@ -142,11 +146,21 @@ async function mountConsumer(query: LocationQueryRaw = {}, layout?: Component, o
   const taskFrames = new Map<string, () => void>();
   const runId = randomUUID();
   const running: AgentSessionHistoryValue["latestRun"] = options.activeRun ? {
-    run: { id: runId, status: "running", stopReason: null, answerMessageId: null, errorMessage: null, workspaceCommit: null, createdAt: date, finishedAt: null, process: [] },
+    run: { id: runId, status: "running", stopReason: null, answerMessageId: null, errorMessage: null, createdAt: date, finishedAt: null, process: [] },
     cursor: { runId, streamId: randomUUID(), seq: 1 }, messages: [], pendingMessages: [], pendingQuestions: [], artifacts: [],
   } : null;
   const directory = options.pageCandidates ? [...agents, outsidePageAgent] : agents;
   const sent = installPlatform(async request => {
+    if (options.snapshotState && (request.path === panelHostPaths.snapshot(content.panel.id) || request.path === panelHostPaths.snapshot(pickerId))) {
+      if (options.snapshotState.offline) throw new TypeError("Failed to fetch");
+      if (options.snapshotState.refusal && request.path === panelHostPaths.snapshot(content.panel.id)) {
+        return Response.json({ error: { code: "FORBIDDEN", message: options.snapshotState.refusal } }, { status: 403 });
+      }
+      const target = request.path === panelHostPaths.snapshot(pickerId) ? picker : content;
+      const projections = Object.values(target.projections ?? {})
+        .flatMap(item => item.status === "ready" ? [{ id: item.projection.id, revision: item.projection.revision }] : []);
+      return Response.json({ panel: { id: target.panel.id, revision: target.panel.revision }, projections });
+    }
     if (request.path === "/api/workbench-appearance") return Response.json({ brand: { name: "Agents" } });
     if (request.path === "/api/assistant/agents") {
       const entryKey = new URLSearchParams(request.search).get("entryKey");
@@ -193,7 +207,7 @@ async function mountConsumer(query: LocationQueryRaw = {}, layout?: Component, o
         }
         return ready(rows.map(agent => ({
           className: AGENT_DEFINITION, primaryKey: agent.id, label: agent.name, subtitle: agent.description, fields: { icon: agent.icon ?? "" },
-          outputs: { applicationId: agent.applicationId, ...("kind" in agent && { kind: agent.kind }) },
+          outputs: { applicationId: agent.applicationId, attachmentFiles: true, attachmentImages: true, ...("kind" in agent && { kind: agent.kind }) },
         })));
       }
       if (payload.dataName === "taskSnapshot") return ready({ sessionId, tasks: [], queuedRuns: [], preparationFailures: [] });
@@ -213,7 +227,7 @@ async function mountConsumer(query: LocationQueryRaw = {}, layout?: Component, o
         return ready({
           session: { ...data, origin: "user", ...(latestRun && { latestRun: { id: latestRun.run.id, status: latestRun.run.status, stopReason: latestRun.run.stopReason } }) },
           messages, runs: report ? [{ id: reportFile.runId, status: "stopped", stopReason: "stop",
-            answerMessageId: reportMessageId, errorMessage: null, workspaceCommit: null, createdAt: date, finishedAt: date, process: [] }] : [],
+            answerMessageId: reportMessageId, errorMessage: null, createdAt: date, finishedAt: date, process: [] }] : [],
           pendingQuestions: questions.get(sessionId) ?? [], latestRun,
           replyPosition: latestRun ? encodeAgentSessionRunPosition(latestRun.cursor) : null,
           page: { olderCursor: null, nextCursor: null, throughCursor: sessionId + ":" + messages.length, messageSeq: messages.length },
@@ -320,7 +334,7 @@ async function mountConsumer(query: LocationQueryRaw = {}, layout?: Component, o
     await router.push({ path: use.path, query: { ...query, page: "/dashboards" } });
     await vi.waitFor(() => expect(app.get(".page-pane.full .pane-body").text()).toContain("Mounted sales report"));
   }
-  return { app, router, sent, page, historyRead, dispatches, reads, list, center, input, type, submit,
+  return { app, router, sent, page, history, historyRead, dispatches, reads, list, center, input, type, submit,
     fullPage, questions, questionId, pageIntent, inspect, cancel, actions: () => [...prepared.values()],
     running,
     display: () => app.getComponent(NativeConversationPanel).props("display"),
@@ -1107,4 +1121,62 @@ it.each([
   expect(suite.reads("history")).toHaveLength(1);
   expect(suite.reads("taskSnapshot")).toEqual([]);
   expect(suite.dispatches("chat.send")).toEqual([]);
+});
+
+it("keeps native conversation content and unsent draft across offline foreground check, recovers on online, and clears on explicit 403", async () => {
+  const snapshotState = { offline: false, refusal: null as string | null };
+  const suite = await mountConsumer({}, undefined, { snapshotState });
+  const initialMessage = "Existing answer before brief disconnect";
+  suite.history.set(known, [{
+    id: randomUUID(),
+    runId: null,
+    messageSeq: 1,
+    contextSeq: 1,
+    message: { role: "user", content: initialMessage, timestamp: 1 },
+  }]);
+  await vi.waitFor(() => expect(suite.list().map(item => item.text())).toEqual([earlier.title]));
+  await suite.app.get(".session-open").trigger("click");
+  await vi.waitFor(() => expect(suite.center().text()).toContain(initialMessage));
+
+  const draft = "Keep this unsent draft through offline foreground recheck";
+  await suite.type(draft);
+  const initialChatEl = suite.center().get(".sdk-agent-chat").element;
+  const initialTextarea = suite.input().element;
+  const snapshotCount = () => suite.sent.filter(request => request.path === panelHostPaths.snapshot(registeredContent().panel.id)).length;
+  const beforeSnapshots = snapshotCount();
+
+  // Offline foreground recheck preserves the mounted chat, DOM nodes, history, and unsent draft.
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  document.dispatchEvent(new Event("visibilitychange"));
+  snapshotState.offline = true;
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.waitFor(() => expect(snapshotCount()).toBe(beforeSnapshots + 1));
+  await flushPromises();
+
+  expect(suite.center().find(".panel-host-error").exists()).toBe(false);
+  expect(suite.center().get(".sdk-agent-chat").element).toBe(initialChatEl);
+  expect(suite.input().element).toBe(initialTextarea);
+  expect(suite.input().element.value).toBe(draft);
+  expect(suite.center().text()).toContain(initialMessage);
+
+  // Coming back online automatically re-verifies the snapshot while preserving the same mounted chat and draft.
+  snapshotState.offline = false;
+  window.dispatchEvent(new Event("online"));
+  await vi.waitFor(() => expect(snapshotCount()).toBe(beforeSnapshots + 2));
+  await flushPromises();
+
+  expect(suite.center().find(".panel-host-error").exists()).toBe(false);
+  expect(suite.center().get(".sdk-agent-chat").element).toBe(initialChatEl);
+  expect(suite.input().element).toBe(initialTextarea);
+  expect(suite.input().element.value).toBe(draft);
+
+  // Explicit 403 refusal on foreground recheck immediately removes the chat and shows the refusal.
+  snapshotState.refusal = "Reader may no longer open this panel";
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  document.dispatchEvent(new Event("visibilitychange"));
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.waitFor(() => expect(suite.center().find(".panel-host-error").text()).toBe("Reader may no longer open this panel"));
+  expect(suite.center().find(".sdk-agent-chat").exists()).toBe(false);
 });

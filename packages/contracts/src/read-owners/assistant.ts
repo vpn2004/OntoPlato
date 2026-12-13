@@ -1,6 +1,6 @@
 import { agentSessionHistoryShape, agentSessionReplyItemShape, agentSessionRunArtifactsShape, agentSessionTaskProcessItemShape } from "../agent-session-read-values";
 import { agentSessionTaskSnapshotShape } from "../agent-session-task-snapshot";
-import { agentObjectAccessSchema } from "../object-policy-access";
+import { objectPermissionDetailShape } from "../object-policy-access";
 import { sdkGenericPanelReadResultShapes as sdkResults } from "../panel-operations";
 import {
   AGENT_DEFINITION, AGENT_SESSION, ANSWER_AGENT_SESSION, CANCEL_AGENT_SESSION, CREATE_AGENT_SESSION, DELETE_AGENT, DELETE_AGENT_SESSION,
@@ -15,11 +15,6 @@ const agentSessionOutputs = {
   favorited: { kind: "scalar", type: "boolean" },
 } as const;
 
-const agentAuthorizationObjectAccessShape = {
-  id: "platform:AgentAuthorization/ObjectAccess", schema: agentObjectAccessSchema, replaces: ["agentObjectAccess"],
-  meaning: "The agent authorization owner's access facts: whether the object is shared and each policy grant with its level.",
-} as const;
-
 export const agentDefinitionTypes: Readonly<Record<string, OwnerObjectDeclaration>> = {
   [AGENT_DEFINITION]: {
     ...describeType("agentDefinition", "product"),
@@ -28,6 +23,13 @@ export const agentDefinitionTypes: Readonly<Record<string, OwnerObjectDeclaratio
       list: {
         source: "type", parameterMode: "fixed",
         params: { applicationId: "keyword" }, result: sdkResults.panelRecordList,
+        outputs: { applicationId: { kind: "scalar", type: "string" } },
+      },
+      delegationCandidates: {
+        source: "type", parameterMode: "fixed",
+        params: { applicationId: "keyword" },
+        meaning: "Agents the editor has USE permission for and may add to delegationTargets.",
+        result: sdkResults.panelRecordList,
         outputs: { applicationId: { kind: "scalar", type: "string" } },
       },
       available: {
@@ -46,6 +48,8 @@ export const agentDefinitionTypes: Readonly<Record<string, OwnerObjectDeclaratio
         outputs: {
           applicationId: { kind: "scalar", type: "string" },
           kind: { kind: "scalar", type: "string" },
+          attachmentFiles: { kind: "scalar", type: "boolean" },
+          attachmentImages: { kind: "scalar", type: "boolean" },
         },
       },
       record: {
@@ -53,17 +57,16 @@ export const agentDefinitionTypes: Readonly<Record<string, OwnerObjectDeclaratio
         outputs: {
           category: { kind: "scalar", type: "string" },
           canEdit: { kind: "scalar", type: "boolean" },
-          canGrant: { kind: "scalar", type: "boolean" },
+          canViewPermissions: { kind: "scalar", type: "boolean" },
           domainShared: { kind: "scalar", type: "boolean" },
           applicationId: { kind: "scalar", type: "string" },
         },
       },
-      grants: { ...catalogueRecord, result: agentAuthorizationObjectAccessShape },
-      grantRows: { ...catalogueRecord, result: sdkResults.panelRecordList },
+      objectPermissions: { ...catalogueRecord, result: objectPermissionDetailShape },
       form: { source: "object", parameterMode: "fixed", params: definitionFormParams, result: sdkResults.panelFormDescription },
       createForm: { source: "type", parameterMode: "fixed", params: definitionFormParams, result: sdkResults.panelFormDescription },
     },
-    operations: [`${AGENT_DEFINITION}.save`, DELETE_AGENT, CREATE_AGENT_SESSION, "agents.grant", "agents.revoke", "agents.share"],
+    operations: [`${AGENT_DEFINITION}.save`, DELETE_AGENT, CREATE_AGENT_SESSION],
   },
 };
 

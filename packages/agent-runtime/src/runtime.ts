@@ -1,8 +1,8 @@
 import { AgentChannel, type AgentProvider } from "./channel";
-import { processLanguageInstruction } from "./process-language";
+import { notViewingSessionMessage, processLanguageInstruction, runFailureMessage } from "./process-language";
 import { agentChannelCommandSchema, type AgentDeliveredFile, type AgentRunContext } from "@ontomato/contracts/agent-channel";
 import type { RuntimePresentationCallback } from "@ontomato/contracts/agent-presentation";
-import { Workspaces } from "./workspaces";
+import { Workspaces, workspaceDirectory } from "./workspaces";
 import type { RuntimeSessionHistory, SessionHistoryQuery } from "@ontomato/contracts/session-history";
 import { ServiceLogStore, withServiceLogContext, getServiceLogContext, updateServiceLogContext } from "@ontomato/service-logging";
 import { runtimeLogging, runtimeLogger, runtimeDiagnostic } from "./logging";
@@ -12,9 +12,9 @@ import type { RuntimeBusinessCallbacks } from "@ontomato/contracts/agent-runtime
 import { SessionEngines, type SessionEngineSandboxFactory } from "./session-engines";
 import { defaultEngineId, type HarnessRegistry } from "./adapters/registry";
 import type { HarnessEvent, HarnessPlugin, HarnessSession } from "./adapters/contract";
-import { mkdir, chmod, readFile } from "node:fs/promises";
+import { mkdir, chmod, readFile, rm } from "node:fs/promises";
 import { CodeExecutor } from "./code";
-import { type WorkerPolicy } from "./worker";
+import { removeWorkerFiles, type WorkerPolicy } from "./worker";
 import { randomUUID } from "node:crypto";
 import { bindPlatformTools } from "./platform-tools";
 import path from "node:path";
@@ -43,11 +43,13 @@ import type {
 import type { RuntimeStopReason } from "@ontomato/contracts/agent-runtime-values";
 import { RuntimeStore, digest, canonical, type Scope } from "./store";
 import {
+  domainSkillDirectory,
   preloadedSkillDocument,
   SkillRegistry,
   type RuntimeHost,
   type InstalledSkill,
 } from "./skills";
+import { RUNTIME_DOMAIN_TABLES } from "./domain-data";
 import type { ResolvedChatModel } from "./model";
 import type { ModelGatewayClient } from "./gateway-client";
 import { RuntimeError, safeMessage } from "./errors";
@@ -57,6 +59,8 @@ import { RuntimeMcpServices } from "./mcp";
 import { RuntimeModelSettings } from "./model-settings";
 import { modelKeySealKey } from "@ontomato/contracts/model-key-seal";
 import { stageSessionFile } from "./session-file";
+import { assertUserAttachments, attachmentModelMessage, readUserAttachment, writeUserAttachment } from "./user-attachments";
+import type { UserAttachment } from "@ontomato/contracts/user-attachments";
 
 type Subscriber = (frame: RuntimeStreamFrame) => void;
 type SessionRunSubscriber = (frame: RuntimeSessionRunFrame) => void;
@@ -85,6 +89,8 @@ interface Active {
   turnIndex: number;
   subscribers: Set<Subscriber>;
   workspace?: string;
+  /** Whether the run's model sees images; set with the workspace once the engine is open. */
+  vision?: boolean;
   outputBaseline: Map<string, string>;
   toolCalls: number;
   toolShapes: Map<string, number>;
@@ -92,8 +98,14 @@ interface Active {
   toolArgs: Map<string, unknown>;
   sealed: boolean;
 }
-/** Aborts a run on its own behalf with the reason the stop notice reports. */
-class RunStop extends Error {}
+/** Aborts a run on its own behalf with the stop reason and notice message to record. */
+class RunStop extends Error {
+  constructor(message: string, readonly stopReason: "aborted" | "error" = "aborted") {
+    super(message);
+  }
+}
+const stopReason = (signal: AbortSignal): "aborted" | "error" =>
+  signal.reason instanceof RunStop ? signal.reason.stopReason : "aborted";
 const stopMessage = (signal: AbortSignal) =>
   signal.reason instanceof RunStop ? signal.reason.message : "Run cancelled";
 
@@ -144,6 +156,7 @@ export class AgentRuntime {
   private locks = new Map<string, Promise<unknown>>();
   private waiters = new Map<string, Set<() => void>>();
   private sessionRunSubscribers = new Map<string, Set<SessionRunSubscriber>>();
+  private deletingDomains = new Map<string, Promise<void>>();
   constructor(readonly options: RuntimeOptions) {
     modelKeySealKey(options.modelRuntimeToken);
     this.store = options.store;
@@ -215,11 +228,16 @@ export class AgentRuntime {
           );
       }
     }
-    await this.workspaces.recover();
     await this.store.recover();
+    await this.workspaces.releaseStaleIndexLocks();
     await mkdir(this.options.root, { recursive: true, mode: 0o711 });
     await chmod(this.options.root, 0o711);
     await this.code.initialize();
+  }
+  assertDomainNotDeleting(domainId: string) {
+    if (this.deletingDomains?.has(domainId)) {
+      throw new RuntimeError(409, "DOMAIN_DELETING", "Domain is being deleted");
+    }
   }
   async start(
     host: RuntimeHost,
@@ -230,6 +248,7 @@ export class AgentRuntime {
     body: unknown,
     reserved = false,
   ) {
+    this.assertDomainNotDeleting(scope.domainId);
     const { presentationCallback, ...request } = runtimeStartRunRequestSchema.parse(body);
     const fingerprint = digest({
       sessionId,
@@ -250,6 +269,8 @@ export class AgentRuntime {
       // Read-only checks for unusable dependencies belong before admission, so a new run fails with
       // 422/503 instead of starting and reporting the same problem as a stopped run.
       if (!admitted.rowCount || reserved) {
+        if (request.input.role === "user" && request.input.attachments)
+          await this.assertInputs(scope, sessionId, request.input.attachments);
         const binding = await this.store.sessionEngine(scope, sessionId);
         plugin = this.sessionEngines.plugin(binding.engine ?? request.definition.engine ?? defaultEngineId);
         config = await this.models.resolve(scope.domainId, request.definition.modelId, "chat", request.definition.reasoningLevel);
@@ -280,7 +301,6 @@ export class AgentRuntime {
         stopReason: null,
         errorMessage: null,
         answerMessageId: null,
-        workspaceCommit: null,
         resolvedSkills: skills.map(
           ({ directory: _directory, skillDocument: _skillDocument, ...registered }) => registered,
         ),
@@ -358,16 +378,32 @@ export class AgentRuntime {
       return { run: accepted.run, replayed: false };
     });
   }
+  private sessionWorkspace(scope: Scope, sessionId: string) {
+    return path.join(sessionSandboxDirectory(this.options.root, scope, sessionId), "workspace");
+  }
   async stageFile(scope: Scope, sessionId: string, bytes: Buffer) {
     return this.locked(scope, sessionId, async () => {
       await this.store.session(scope, sessionId);
-      const workspace = path.join(sessionSandboxDirectory(this.options.root, scope, sessionId), "workspace");
-      return stageSessionFile(workspace, bytes);
+      return stageSessionFile(this.sessionWorkspace(scope, sessionId), bytes);
     });
+  }
+  /** A file the user attaches to a message, written to the conversation workspace's `inputs/`. */
+  async writeInput(scope: Scope, sessionId: string, name: string, bytes: Buffer) {
+    return this.locked(scope, sessionId, async () => {
+      await this.store.session(scope, sessionId);
+      return writeUserAttachment(this.sessionWorkspace(scope, sessionId), name, bytes);
+    });
+  }
+  async readInput(scope: Scope, sessionId: string, relative: string) {
+    await this.store.session(scope, sessionId);
+    return readUserAttachment(this.sessionWorkspace(scope, sessionId), relative);
+  }
+  async assertInputs(scope: Scope, sessionId: string, attachments: readonly UserAttachment[]) {
+    await assertUserAttachments(this.sessionWorkspace(scope, sessionId), attachments);
   }
   /** Map a child delivery into the parent session workspace as read-only hard links and register resolvable references. */
   async linkAgentFiles(parentScope: Scope, parentSessionId: string, childScope: Scope, childSessionId: string, taskId: string, files: Array<{ id: string; name: string }>): Promise<AgentDeliveredFile[]> {
-    const workspace = path.join(sessionSandboxDirectory(this.options.root, parentScope, parentSessionId), "workspace");
+    const workspace = this.sessionWorkspace(parentScope, parentSessionId);
     const outputs = path.join(workspace, "outputs");
     const agents = path.join(outputs, "agents");
     const taskDirectory = path.join(agents, taskId);
@@ -442,6 +478,10 @@ export class AgentRuntime {
       throw new RuntimeError(403, "FORBIDDEN", "Business callback is not authorized for this run");
     await this.trackSkillCommand(active, forward(target, active.run.id, active.controller.signal));
   };
+
+  async sessionContextChanged(scope: Scope, sessionId: string) {
+    await this.sessionEngines.markContextOutdated(scope, sessionId);
+  }
 
   async questionsChanged(scope: Scope, sessionId: string) {
     await this.locked(scope,sessionId,async()=>{
@@ -577,6 +617,8 @@ export class AgentRuntime {
       const message = runtimeSettledMessageSchema.parse(source.role === "toolResult"
         ? { ...source, details: active.toolResults.get(source.toolCallId)?.details, outcome: source.isError ? "failure" : "success" }
         : source);
+      if (message.role === "assistant" && message.errorMessage)
+        message.errorMessage = runFailureMessage(message.errorMessage, active.run.language);
       if (message.role === "assistant") active.turnMessage = message;
       if (message.role === "toolResult") active.turnToolResults.push(message);
       await this.emit(active, { type: "message_end", messageId: id, messageSeq: 0, contextSeq: null, message });
@@ -650,7 +692,9 @@ export class AgentRuntime {
         const input = await this.channel.prepareSteer(scope, run, row, signal);
         if (active.sealed || signal.aborted) return;
         active.sentInputs.set(row.id, { message: row.message, context: input.context });
-        const receipt = await active.engine!.steer(input);
+        const receipt = await active.engine!.steer({
+          ...input, message: await attachmentModelMessage(active.workspace!, input.message, active.vision!),
+        });
         if (!receipt.accepted) {
           active.sentInputs.delete(row.id);
           active.sealed = true;
@@ -675,7 +719,7 @@ export class AgentRuntime {
     });
   }
 
-  private async previousContext(scope: Scope, sessionId: string) {
+  private async previousContext(scope: Scope, sessionId: string, vision: boolean) {
     const rows = await this.store.contextMessages(scope, sessionId);
     if (!rows.length) return null;
     const { rows: [summary] } = await this.store.pool.query(
@@ -683,14 +727,51 @@ export class AgentRuntime {
        WHERE host_id=$1 AND domain_id=$2 AND session_id=$3 ORDER BY covered_seq DESC LIMIT 1`,
       [scope.hostId, scope.domainId, sessionId],
     );
-    const messages = await Promise.all(rows
-      .filter(row => row.contextSeq! > Number(summary?.covered_seq ?? 0) && row.message.role !== "system")
-      .map(({ message }): Promise<RuntimeMessage> => {
-        if (message.role === "assistant" && message.origin === "runtime") return Promise.resolve({
-          role: "user", content: `Runtime notice: ${message.errorMessage ?? message.stopReason}`, timestamp: message.timestamp,
-        });
-        return this.channel.modelMessage(scope.domainId, message);
-      }));
+    const filtered = rows.filter(
+      row => row.contextSeq! > Number(summary?.covered_seq ?? 0) && row.message.role !== "system",
+    );
+    const converted = await Promise.all(filtered.map(({ message }): Promise<RuntimeMessage> => {
+      if (message.role === "assistant" && message.origin === "runtime") return Promise.resolve({
+        role: "user", content: `Runtime notice: ${message.errorMessage ?? message.stopReason}`, timestamp: message.timestamp,
+      });
+      return this.channel.modelMessage(scope.domainId, message)
+        .then(converted => attachmentModelMessage(this.sessionWorkspace(scope, sessionId), converted, vision));
+    }));
+    // Keep display-only session notices outside any assistant toolCall -> toolResult sequence.
+    const messages: RuntimeMessage[] = [];
+    const pendingToolCalls = new Set<string>();
+    const deferredNotices: RuntimeMessage[] = [];
+    for (let i = 0; i < filtered.length; i++) {
+      const raw = filtered[i]!.message;
+      const msg = converted[i]!;
+      if (raw.role === "notification" && raw.kind === "session-notice" && pendingToolCalls.size > 0) {
+        deferredNotices.push(msg);
+        continue;
+      }
+      if (raw.role === "assistant") {
+        if (pendingToolCalls.size === 0 && deferredNotices.length > 0) {
+          messages.push(...deferredNotices.splice(0));
+        }
+        for (const part of raw.content) {
+          if (part.type === "toolCall" && part.id) pendingToolCalls.add(part.id);
+        }
+        messages.push(msg);
+        continue;
+      }
+      if (raw.role === "toolResult") {
+        messages.push(msg);
+        pendingToolCalls.delete(raw.toolCallId);
+        if (pendingToolCalls.size === 0 && deferredNotices.length > 0) {
+          messages.push(...deferredNotices.splice(0));
+        }
+        continue;
+      }
+      if (pendingToolCalls.size === 0 && deferredNotices.length > 0) {
+        messages.push(...deferredNotices.splice(0));
+      }
+      messages.push(msg);
+    }
+    if (deferredNotices.length > 0) messages.push(...deferredNotices);
     if (summary) messages.unshift({
       role: "user", timestamp: Date.now(), content: `Previous conversation summary:\n${summary.summary}`,
     });
@@ -729,13 +810,26 @@ export class AgentRuntime {
       signal.throwIfAborted();
       runtimeLogger.info("run started");
       const services = await this.mcp.resolve(scope, request.definition.externalMcp.map(ref => ref.id));
+      const knowledge = active.businessCallbacks?.knowledge;
+      if (knowledge) services.push({
+        id: `knowledge-${run.id}`, name: "Ontology-enhanced knowledge",
+        url: knowledge.baseUrl,
+        headers: { [knowledge.credentialHeader]: knowledge.credential, "X-Ontomato-Run-Id": run.id },
+      });
       const mcp = await connectMcp(services, run.correlationId, signal);
       closeMcp = mcp.close;
+      const { workspaceId } = await this.store.session(scope, run.sessionId);
       const bound = bindPlatformTools({
         runId: run.id,
         mcpTools: mcp.tools,
         channelTool: run.channel ? this.channel.tool(scope, run) : undefined,
+        workspaceCommitTool: workspaceId ? this.workspaces.commitTool(scope, workspaceId) : undefined,
         presentationCallback,
+        onNotViewingSession: () => {
+          if (!controller.signal.aborted) {
+            controller.abort(new RunStop(notViewingSessionMessage(run.language), "error"));
+          }
+        },
         authorize: () => signal.throwIfAborted(),
         onClose: mcp.close,
       });
@@ -751,7 +845,7 @@ export class AgentRuntime {
         tools: bound.declarations,
         engineTools: bound.engineTools,
         signal,
-        previousContext: () => this.previousContext(scope, run.sessionId),
+        previousContext: () => this.previousContext(scope, run.sessionId, config.supportsVision),
         prompt: (directories) => ({
           system: [
             ...skills.filter(skill => skill.preload).map(skill => preloadedSkillDocument(
@@ -767,10 +861,11 @@ export class AgentRuntime {
         }),
       });
       active.workspace = engine.sandbox.hostWorkspace;
+      active.vision = config.supportsVision;
       for (const file of await this.files.scan(active.workspace))
         active.outputBaseline.set(file.path, file.sha256);
       signal.throwIfAborted();
-      const input = await this.channel.modelMessage(scope.domainId, request.input);
+      const input = await attachmentModelMessage(active.workspace, await this.channel.modelMessage(scope.domainId, request.input), active.vision);
       active.sentInputs.set(openingInputId, { message: request.input, context: null });
       this.sessionEngines.beginRun(scope, run.sessionId, run.id);
       const pending = engine.handle.startTurn({
@@ -786,12 +881,12 @@ export class AgentRuntime {
       active.engine = engine.handle;
       if (run.channel) this.pushInputs(active);
       const result = await pending;
-      reason = active.inputError ? "error" : signal.aborted ? "aborted" : result.stopReason;
+      reason = active.inputError ? "error" : signal.aborted ? stopReason(signal) : result.stopReason;
       failure = active.inputError?.message ?? (signal.aborted ? stopMessage(signal) : result.errorMessage);
     } catch (error) {
       if (!signal.aborted) runtimeLogger.error("run execution failed", runtimeDiagnostic(error));
-      reason = signal.aborted ? "aborted" : "error";
-      failure = signal.aborted ? stopMessage(signal) : safeMessage(error);
+      reason = active.inputError ? "error" : signal.aborted ? stopReason(signal) : "error";
+      failure = active.inputError?.message ?? (signal.aborted ? stopMessage(signal) : safeMessage(error));
     } finally {
       active.sealed = true;
       active.steering.abort();
@@ -828,19 +923,13 @@ export class AgentRuntime {
     failure: string | null,
   ) {
     const { scope, run } = active;
-    let workspaceCommit: string | null = null;
-    try {
-      workspaceCommit = await this.workspaces.saveSession(scope, run.sessionId, run.id);
-    } catch (error) {
-      reason = "error";
-      failure = safeMessage(error);
-    }
     runtimeLogger.info(reason === "error" ? "run failed" : "run completed");
     const { stopped, queued } = await this.locked(scope, run.sessionId, async () => {
       active.sealed = true;
       active.pending.clear();
       const before = (await this.store.run(scope, run.id)).seq;
-      await this.store.finish(scope, run.id, reason, failure, workspaceCommit, () => this.allocateSeq(active));
+      await this.store.finish(scope, run.id, reason, failure && runFailureMessage(failure, run.language),
+        () => this.allocateSeq(active));
       // The lifecycle notice follows the finish commit, independently of subsequent intent preparation.
       this.publishSessionRun(scope, { type: "run_stopped", sessionId: run.sessionId, runId: run.id });
       const stopped = (await this.store.run(scope, run.id)).run;
@@ -901,27 +990,138 @@ export class AgentRuntime {
       return ids;
     });
   }
+  private async pruneUnreferencedArtifacts(hashes: readonly string[]) {
+    for (const sha256 of new Set(hashes)) {
+      const referenced = (
+        await this.store.pool.query(
+          `SELECT EXISTS(SELECT 1 FROM ${this.store.table("artifacts")} WHERE sha256=$1) OR EXISTS(SELECT 1 FROM ${this.store.table("artifact_references")} WHERE sha256=$1) OR EXISTS(SELECT 1 FROM ${this.store.table("code_executions")} c, jsonb_each(c.outputs) o WHERE o.value->>'sha256'=$1) AS present`,
+          [sha256],
+        )
+      ).rows[0].present;
+      if (!referenced) await this.files.remove(sha256);
+    }
+  }
   async deleteSession(scope: Scope, id: string) {
     await this.files.withLock(() =>
       this.locked(scope, id, async () => {
         const hashes = (
-          await this.store.pool.query(
+          await this.store.pool.query<{ sha256: string }>(
             `SELECT DISTINCT sha256 FROM ${this.store.table("artifacts")} WHERE host_id=$1 AND domain_id=$2 AND session_id=$3 UNION SELECT DISTINCT sha256 FROM ${this.store.table("artifact_references")} WHERE host_id=$1 AND domain_id=$2 AND session_id=$3`,
             [scope.hostId, scope.domainId, id],
           )
         ).rows;
         await this.sessionEngines.remove(scope, id);
-        for (const { sha256 } of hashes) {
-          const referenced = (
-            await this.store.pool.query(
-              `SELECT EXISTS(SELECT 1 FROM ${this.store.table("artifacts")} WHERE sha256=$1) OR EXISTS(SELECT 1 FROM ${this.store.table("artifact_references")} WHERE sha256=$1) OR EXISTS(SELECT 1 FROM ${this.store.table("code_executions")} c, jsonb_each(c.outputs) o WHERE o.value->>'sha256'=$1) AS present`,
-              [sha256],
-            )
-          ).rows[0].present;
-          if (!referenced) await this.files.remove(sha256);
-        }
+        await this.pruneUnreferencedArtifacts(hashes.map((h) => h.sha256));
       }),
     );
+  }
+  /**
+   * Platform-level idempotent domain cleanup across all hosts: gates incoming work, aborts
+   * in-flight runs and code executions, removes disk assets before or deterministically after
+   * their database rows, and sweeps every table in RUNTIME_DOMAIN_TABLES.
+   */
+  async deleteDomain(domainId: string): Promise<void> {
+    const existing = this.deletingDomains.get(domainId);
+    if (existing) return existing;
+    const task = this.executeDeleteDomain(domainId).finally(() => {
+      if (this.deletingDomains.get(domainId) === task) this.deletingDomains.delete(domainId);
+    });
+    this.deletingDomains.set(domainId, task);
+    return task;
+  }
+  private async executeDeleteDomain(domainId: string): Promise<void> {
+    const activeRuns = [...this.active.values()].filter((active) => active.scope.domainId === domainId);
+    for (const active of activeRuns) active.controller.abort(new RunStop("Domain deleted"));
+    await Promise.allSettled(activeRuns.map((active) => active.done));
+    await this.code.cancelDomain(domainId);
+    await this.sessionEngines.releaseDomain(domainId);
+    this.channel.releaseDomain(domainId);
+
+    const workspaceRows = (
+      await this.store.pool.query<{ host_id: string; id: string }>(
+        `SELECT host_id, id FROM ${this.store.table("workspaces")} WHERE domain_id=$1`,
+        [domainId],
+      )
+    ).rows;
+    for (const row of workspaceRows) {
+      const wsScope = { hostId: row.host_id, domainId };
+      // Delete workspace files before removing the DB row so a disk failure leaves the row for retry.
+      await rm(workspaceDirectory(this.options.root, wsScope, row.id), { recursive: true, force: true });
+      await this.store.pool.query(
+        `DELETE FROM ${this.store.table("workspaces")} WHERE host_id=$1 AND domain_id=$2 AND id=$3`,
+        [row.host_id, domainId, row.id],
+      );
+    }
+
+    const sessionRows = (
+      await this.store.pool.query<{ host_id: string; id: string }>(
+        `SELECT host_id, id FROM ${this.store.table("sessions")} WHERE domain_id=$1`,
+        [domainId],
+      )
+    ).rows;
+    for (const row of sessionRows) {
+      const sessionScope = { hostId: row.host_id, domainId };
+      await this.files.withLock(() =>
+        this.locked(sessionScope, row.id, async () => {
+          const hashes = (
+            await this.store.pool.query<{ sha256: string }>(
+              `SELECT DISTINCT sha256 FROM ${this.store.table("artifacts")} WHERE host_id=$1 AND domain_id=$2 AND session_id=$3
+               UNION SELECT DISTINCT sha256 FROM ${this.store.table("artifact_references")} WHERE host_id=$1 AND domain_id=$2 AND session_id=$3`,
+              [row.host_id, domainId, row.id],
+            )
+          ).rows;
+          await this.sessionEngines.release(sessionScope, row.id);
+          await removeWorkerFiles(sessionSandboxDirectory(this.options.root, sessionScope, row.id));
+          await this.store.pool.query(
+            `DELETE FROM ${this.store.table("sessions")} WHERE host_id=$1 AND domain_id=$2 AND id=$3`,
+            [row.host_id, domainId, row.id],
+          );
+          await this.pruneUnreferencedArtifacts(hashes.map((h) => h.sha256));
+        }),
+      );
+    }
+
+    const codeHostRows = (
+      await this.store.pool.query<{ host_id: string }>(
+        `SELECT DISTINCT host_id FROM ${this.store.table("code_executions")} WHERE domain_id=$1`,
+        [domainId],
+      )
+    ).rows;
+    await this.files.withLock(async () => {
+      const codeHashes = (
+        await this.store.pool.query<{ sha256: string }>(
+          `SELECT DISTINCT o.value->>'sha256' AS sha256
+           FROM ${this.store.table("code_executions")} c, jsonb_each(c.outputs) o
+           WHERE c.domain_id=$1 AND o.value->>'sha256' IS NOT NULL`,
+          [domainId],
+        )
+      ).rows;
+      await this.store.pool.query(
+        `DELETE FROM ${this.store.table("code_executions")} WHERE domain_id=$1`,
+        [domainId],
+      );
+      await this.pruneUnreferencedArtifacts(codeHashes.map((h) => h.sha256));
+    });
+    const hostIds = new Set([
+      ...this.options.hosts.map((host) => host.id),
+      ...codeHostRows.map((row) => row.host_id),
+    ]);
+    await this.code.removeDomainDirectories([...hostIds], domainId);
+
+    await this.store.transaction(async (c) => {
+      await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+        JSON.stringify([this.store.schema, "model_settings", domainId]),
+      ]);
+      for (const spec of RUNTIME_DOMAIN_TABLES) {
+        await c.query(spec.deleteSql((name) => this.store.table(name)), [domainId]);
+      }
+    });
+
+    // Domain skill paths are derived deterministically from domainId, so this always converges on retry.
+    await rm(domainSkillDirectory(path.join(this.options.root, "skills"), domainId), {
+      recursive: true,
+      force: true,
+    });
   }
   private async snapshotUnlocked(
     scope: Scope,

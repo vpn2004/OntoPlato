@@ -3,8 +3,8 @@ import { computed, defineComponent, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ElButton } from "element-plus/es/components/button/index";
 import type { PanelLogEntry } from "@ontomato/contracts/panel-projection";
-import { usePanelContext } from "../panel/context";
-import { observeMemberData, useMember } from "../panel/member";
+import { usePanelContext } from "@ontomato/panel-runtime/core/context";
+import { observeMemberData, useMember } from "@ontomato/panel-runtime/core/member";
 import { useProjectionConfig } from "./display-value";
 import { readConfigString, resolveLocalizedText } from "./localized-text";
 import { DEFAULT_MAX_LOG_LINES, logLevelClass, useAppendLogBuffer } from "./use-append-log-buffer";
@@ -219,7 +219,7 @@ defineExpose({ clear: handleClear, scrollToBottom });
       <span v-if="resolvedEmptyHint" class="sdk-log-terminal-empty-hint">{{ resolvedEmptyHint }}</span>
     </div>
 
-    <pre v-else ref="container" class="sdk-log-terminal-pre shell-dock-room"><span
+    <pre v-else ref="container" class="sdk-log-terminal-pre"><span
       v-for="line in lines"
       :key="line.key"
       class="sdk-log-terminal-line"

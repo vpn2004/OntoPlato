@@ -4,9 +4,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { createMemoryHistory, createRouter, RouterView } from "vue-router";
 import type { ApplicationPanelUse, ProductPanel } from "@ontomato/contracts/product-panels";
 import { platformRoutes } from "@ontomato/platform-shell/routes";
-import { installWorkbenchI18n, workbenchI18n } from "@ontomato/workbench-ui/i18n";
-import publicEn from "@ontomato/workbench-ui/locales/en";
-import elementEn from "element-plus/es/locale/lang/en";
+import { installWorkbenchI18n, workbenchI18n } from "@ontomato/platform-core/i18n";
 import { useApplicationCatalog } from "../catalog";
 import { platformLayoutRoute } from "../layout-route";
 import { servePanelEntries } from "../panel-entries";
@@ -31,8 +29,8 @@ vi.mock("../features/home/api", async (importOriginal) => ({
   saveHomePanel: (homePanelId: string | null) => saveHomePanelMock(homePanelId),
 }));
 
-vi.mock("../panel-host", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../panel-host")>();
+vi.mock("@ontomato/panel-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@ontomato/panel-runtime")>();
   return {
     ...actual,
     resolveApplicationEntry: async () => ({
@@ -45,20 +43,16 @@ vi.mock("../panel-host", async (importOriginal) => {
     }),
     platformPanelHost: (_applicationId: string, use: ApplicationPanelUse) => ({ use }),
     onPanelReadDenied: () => () => {},
+    PanelHost: defineComponent({
+      props: { port: { type: Object, required: true }, address: { type: String, required: true } },
+      setup(props) {
+        const use = (props.port as { use: ApplicationPanelUse }).use;
+        mountedPanels.push({ useId: use.id, panelId: use.panelId, pageComposer: use.pageComposer });
+        return () => h("div", { "data-testid": "mock-panel-host", "data-panel-id": use.panelId, "data-page-composer": use.pageComposer ?? "bottom" });
+      },
+    }),
   };
 });
-
-vi.mock("@ontomato/platform-shell", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@ontomato/platform-shell")>()),
-  PanelHost: defineComponent({
-    props: { port: { type: Object, required: true }, address: { type: String, required: true } },
-    setup(props) {
-      const use = (props.port as { use: ApplicationPanelUse }).use;
-      mountedPanels.push({ useId: use.id, panelId: use.panelId, pageComposer: use.pageComposer });
-      return () => h("div", { "data-testid": "mock-panel-host", "data-panel-id": use.panelId, "data-page-composer": use.pageComposer ?? "bottom" });
-    },
-  }),
-}));
 
 const PanelApplicationRoute = (await import("../pages/PanelApplicationRoute.vue")).default;
 
@@ -86,15 +80,7 @@ function fakePanel(id: string, inlineComposer: boolean): ProductPanel {
 }
 
 beforeAll(() => {
-  installWorkbenchI18n({
-    supported: ["en"],
-    defaultLocale: "en",
-    initialLocale: "en",
-    switchEnabled: false,
-    save: null,
-    messages: { en: publicEn },
-    elementLocale: () => elementEn,
-  });
+  installWorkbenchI18n();
 });
 
 beforeEach(() => {

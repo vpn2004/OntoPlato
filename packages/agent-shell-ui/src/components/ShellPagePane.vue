@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, provide, ref, useSlots, watch } from "vue";
+import { computed, inject, provide, ref, useSlots } from "vue";
 import { Columns2, Maximize, Menu, X } from "lucide-vue-next";
 import { ActionTooltip } from "@ontomato/foundation-ui/overlay";
-import { pageDockSpaceKey, pagePaneElementKey, shellContextKey, useDisplayPlacement } from "../context";
+import { pagePaneElementKey, shellContextKey, useDisplayPlacement } from "../context";
 import type { ShellFeatureDeclaration } from "../types";
 import { usePanelWidth } from "../usePanelWidth";
 import ShellComposer from "./ShellComposer.vue";
+import type { AttachmentTray } from "../composer-attachments";
 import type { ComposerEntry } from "../page-composer-entry";
 
 /**
@@ -16,9 +17,9 @@ import type { ComposerEntry } from "../page-composer-entry";
  *
  * The page may put its own controls in the header row (`header`, in place of its title). Full, the composer floats over
  * the bottom of the page, the host's `composer-context` inside it before the input and the conversation's questions over
- * it; the pane measures that dock and keeps as much room under the page's content, so multiline input or an open question
- * never covers the end of the page. A page that scrolls itself
- * keeps the room on its own (`scrollsItself`): the pane gives it its whole height and the measured space.
+ * it. The page and what floats over it do not touch: the page keeps no room for them, and the reader folds or drags the
+ * composer away from whatever it covers (the user's decision, 2026-12-09). A page that scrolls itself (`scrollsItself`)
+ * gets the pane's whole height.
  */
 const props = defineProps<{
   feature: ShellFeatureDeclaration | null;
@@ -29,8 +30,10 @@ const props = defineProps<{
   draftScope?: string;
   sending: boolean;
   disabled: boolean;
+  /** The files the message carries, kept by the shell across the composer's redraws. */
+  tray: AttachmentTray;
 }>();
-const emit = defineEmits<{ send: [text: string]; stop: []; expand: []; collapse: []; close: []; menu: [] }>();
+const emit = defineEmits<{ send: [text: string, attachments: AttachmentTray]; stop: []; expand: []; collapse: []; close: []; menu: [] }>();
 const draft = defineModel<string>("draft");
 const shell = inject(shellContextKey)!;
 const labels = computed(() => shell.labels.value);
@@ -49,20 +52,7 @@ const root = ref<HTMLElement | null>(null);
 useDisplayPlacement(root);
 provide(pagePaneElementKey, root);
 
-const dock = ref<HTMLElement | null>(null);
-const dockSpace = ref(0);
-const dockObserver = new ResizeObserver(([entry]) => (dockSpace.value = (entry!.target as HTMLElement).offsetHeight));
-watch(dock, (element, previous) => {
-  if (previous) dockObserver.unobserve(previous);
-  if (element) dockObserver.observe(element);
-  else dockSpace.value = 0;
-}, { flush: "post" });
-onBeforeUnmount(() => dockObserver.disconnect());
-provide(pageDockSpaceKey, dockSpace);
-const paneStyle = computed(() => ({
-  ...(props.view === "side" ? { "--panel-width": `${width.value}px` } : {}),
-  "--pane-dock-space": `${dockSpace.value}px`,
-}));
+const paneStyle = computed(() => (props.view === "side" ? { "--panel-width": `${width.value}px` } : undefined));
 </script>
 
 <template>
@@ -90,9 +80,9 @@ const paneStyle = computed(() => ({
       </button>
     </header>
     <div class="pane-body"><slot /></div>
-    <div v-if="paired && view === 'full'" ref="dock" class="pane-dock">
+    <div v-if="paired && view === 'full'" class="pane-dock">
       <slot name="questions-dock" />
-      <ShellComposer :key="draftScope" v-model:draft="draft" floating :busy="busy" :sending="sending" :disabled="disabled" :labels="labels" :entry="entry" @send="emit('send', $event)" @stop="emit('stop')">
+      <ShellComposer :key="draftScope" v-model:draft="draft" floating :busy="busy" :sending="sending" :disabled="disabled" :labels="labels" :tray="tray" :entry="entry" @send="emit('send', $event, tray)" @stop="emit('stop')">
         <template v-if="slots['composer-context']" #context><slot name="composer-context" /></template>
       </ShellComposer>
     </div>
@@ -103,8 +93,8 @@ const paneStyle = computed(() => ({
 /*
  * Full pages are continuous workspaces, not conversation cards: flat on the application's own area like the
  * conversation they replace, with no surface, line, radius or shadow of their own, so in dark mode the area stays the
- * darkest band. Only the detached side panel has a rounded, raised boundary. Keep the same page geometry in both modes;
- * the header uses the data density.
+ * darkest band. Docked side pages share that continuous surface with one separator; only mobile overlays own a
+ * rounded boundary. Keep the same page geometry in both modes; the header uses the data density.
  */
 .page-pane {
   position: relative;
@@ -127,10 +117,12 @@ const paneStyle = computed(() => ({
 .page-pane.side {
   width: var(--panel-width);
   flex-shrink: 0;
-  border: 1px solid var(--el-border-color);
-  border-radius: var(--radius-md);
+  box-sizing: border-box;
+  border: 0;
+  border-inline-start: 1px solid var(--el-border-color);
+  border-radius: 0;
   background: var(--el-bg-color);
-  box-shadow: var(--elevation-panel);
+  box-shadow: none;
 }
 .pane-resize {
   position: absolute;
@@ -210,12 +202,10 @@ const paneStyle = computed(() => ({
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding-bottom: var(--pane-dock-space);
 }
 .scrolls-itself .pane-body {
   display: flex;
   flex-direction: column;
-  padding-bottom: 0;
 }
 /* While the edge is dragged, a frame in the page (an app's preview) must not take the pointer from it. */
 .resizing .pane-body {
@@ -248,19 +238,9 @@ const paneStyle = computed(() => ({
   width: min(760px, 100%);
   margin-inline: auto;
 }
-/* Dragged away from the bottom, the composer's placement is zero high and the dock no longer leaves even its bottom room. */
-.pane-dock:has(> .composer-placement.off-bottom) {
-  padding-bottom: 0;
-}
-/* Folded with no pending questions, the dock leaves the page its whole height and pins the button to the corner. */
-.pane-dock:has(> .composer-unfold:only-child) {
-  padding: 0;
-  height: 0;
-}
 .pane-dock > :deep(.composer-unfold) {
   position: absolute;
   right: var(--spacing-lg);
-  bottom: var(--shell-composer-foot);
   pointer-events: auto;
 }
 @media (max-width: 1100px) {
@@ -272,6 +252,8 @@ const paneStyle = computed(() => ({
     bottom: var(--shell-conversation-gutter);
     height: auto;
     width: min(var(--panel-width), calc(100vw - 2 * var(--shell-conversation-gutter)));
+    border: 1px solid var(--el-border-color);
+    border-radius: var(--radius-md);
     box-shadow: var(--elevation-modal);
   }
   .pane-resize {

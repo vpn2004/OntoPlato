@@ -12,12 +12,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import io.ontomato.dataengine.bean.function.Function;
 import io.ontomato.dataengine.core.bean.User;
 import io.ontomato.dataengine.dao.FunctionDao;
-import io.ontomato.dataengine.service.IdentityService;
+import io.ontomato.dataengine.service.identity.SaTokenIdentityService;
 import io.ontomato.dataengine.service.authorization.AuthorizationService;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.CredentialLimit;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.SubjectContext;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.VerifiedIdentity;
-import io.ontomato.dataengine.service.authorization.AuthorizationStore;
+import io.ontomato.dataengine.service.authorization.JdbcAuthorizationStore;
 import io.ontomato.dataengine.service.authorization.AuthorizationSubjects;
 import io.ontomato.dataengine.service.authorization.CapabilityDefinitions;
 import io.ontomato.dataengine.service.impl.FunctionServiceImpl;
@@ -36,7 +36,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class FunctionCountBoundaryTest {
     private final FunctionDao dao = mock(FunctionDao.class);
-    private final AuthorizationStore policies = mock(AuthorizationStore.class);
+    private final JdbcAuthorizationStore policies = mock(JdbcAuthorizationStore.class);
     private MockMvc mvc;
     private FunctionController controller;
     private FunctionServiceImpl service;
@@ -47,10 +47,10 @@ class FunctionCountBoundaryTest {
         var user = mock(User.class);
         when(user.getId()).thenReturn("reader");
         when(user.getDomainId()).thenReturn("domain-a");
-        var identity = mock(IdentityService.class);
+        var identity = mock(SaTokenIdentityService.class);
         when(identity.getCurrentUser()).thenReturn(user);
         var context = new GenericApplicationContext();
-        context.registerBean(IdentityService.class, () -> identity);
+        context.registerBean(SaTokenIdentityService.class, () -> identity);
         context.refresh();
         new SpringBeanUtil().setApplicationContext(context);
 
@@ -81,9 +81,11 @@ class FunctionCountBoundaryTest {
                 candidate("editable", Function.OPERATION_WRITE, "other", true),
                 candidate("private-draft", Function.OPERATION_WRITE, "other", false),
                 candidate("ungranted", Function.OPERATION_READ, "other", true)));
-        grant("readable", Kind.READ_FUNCTION, Verb.VIEW);
+        var readable = new ObjectTarget("domain-a", Kind.READ_FUNCTION, "readable");
+        when(policies.objectGrantsForVerbs(readable, Set.of(Verb.USE, Verb.EDIT), Set.of("p1")))
+                .thenReturn(List.of(new ObjectGrant("p1", readable, Verb.USE, null)));
         grant("editable", Kind.WRITE_FUNCTION, Verb.EDIT);
-        grant("private-draft", Kind.WRITE_FUNCTION, Verb.USE);
+        grant("private-draft", Kind.WRITE_FUNCTION, Verb.EDIT);
         var visible = Set.of("product", "own-draft", "readable", "editable");
         when(dao.countByIds(eq("domain-a"), argThat(ids -> Set.copyOf(ids).equals(visible)))).thenReturn(4L);
 
@@ -116,7 +118,7 @@ class FunctionCountBoundaryTest {
         when(dao.queryReadCandidates("domain-a", "private-draft"))
             .thenReturn(List.of(candidate("private-draft", Function.OPERATION_WRITE, "other", false)));
         grant("editable", Kind.WRITE_FUNCTION, Verb.EDIT);
-        grant("private-draft", Kind.WRITE_FUNCTION, Verb.USE);
+        grant("private-draft", Kind.WRITE_FUNCTION, Verb.EDIT);
 
         assertEquals("product", service.visibleDefinition("product", subject).orElseThrow().getId());
         assertEquals("editable", service.visibleDefinition("editable", subject).orElseThrow().getId());

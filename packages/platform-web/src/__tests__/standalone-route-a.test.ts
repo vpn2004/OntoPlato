@@ -6,15 +6,14 @@ import { createMemoryHistory, createRouter, RouterView, useRoute } from "vue-rou
 import en from "element-plus/es/locale/lang/en";
 import { providePlatformHost, type PlatformNavigation } from "@ontomato/platform-admin";
 import { platformRoutes } from "@ontomato/platform-shell/routes";
-import { installWorkbenchI18n } from "@ontomato/workbench-ui/i18n";
-import publicEn from "@ontomato/workbench-ui/locales/en";
-import { installAuthHost } from "@ontomato/workbench-ui/utils/auth";
+import { installWorkbenchI18n } from "@ontomato/platform-core/i18n";
+import publicEn from "@ontomato/platform-core/locales/en";
 import PlatformShellLayout from "../PlatformShellLayout.vue";
 import ApplicationEntryRoute from "../pages/ApplicationEntryRoute.vue";
 import { applicationFrameHostKey } from "../application-frame-context";
 import { resetApplicationCatalog, useApplicationCatalog } from "../catalog";
 import { panelEntryGuard, unknownAddressRoute } from "../panel-entries";
-import { resolveApplicationEntry } from "../panel-host";
+import { resolveApplicationEntry } from "@ontomato/panel-runtime";
 import { catalogFixture } from "./fixtures";
 
 vi.mock("../pages/PanelApplicationRoute.vue", () => ({
@@ -54,23 +53,8 @@ vi.mock("../ApplicationFrameHost.vue", () => ({
   }),
 }));
 
-installAuthHost({
-  getToken: () => null,
-  getApiKey: () => null,
-  responseStatusError: () => null,
-  getUserInfo: () => null,
-  verifySessionOnce: () => Promise.resolve("valid"),
-  handleAuthExpired: () => {},
-});
-installWorkbenchI18n({
-  supported: ["en"],
-  defaultLocale: "en",
-  initialLocale: "en",
-  switchEnabled: false,
-  save: null,
-  messages: { en: publicEn },
-  elementLocale: () => en,
-});
+
+installWorkbenchI18n();
 
 function panelAppRecord(id: string, allowStandalone: boolean) {
   return {

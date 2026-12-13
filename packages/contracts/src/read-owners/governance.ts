@@ -1,13 +1,13 @@
 import { sdkGenericPanelReadResultShapes as sdkResults } from "../panel-operations";
 import {
-  ADD_ORG_UNIT_MEMBER, ADD_ROLE_MEMBERS, ADD_ROLE_POLICIES, ADD_USER_MEMBER, DELETE_ORG_GRANT,
-  DELETE_ORG_POSITION, DELETE_ORG_UNIT, DELETE_PERMISSION_POLICY, DELETE_ROLE, GENERATE_USER_API_KEY,
-  GRANT_MEMBER_ACCESS, GRANT_POLICY_ENTRIES, INSPECT_MEMBER_ACCESS, INSPECT_POLICY_ACCESS,
-  ISSUE_USER_API_KEY_BATCH, LIST_PENDING_POLICY_GRANTS, LIST_PENDING_POLICY_GRANTS_SUMMARY, ORG_GRANT,
-  ORG_MEMBERSHIP, ORG_POSITION, ORG_UNIT, PERMISSION_POLICY, PREVIEW_POLICY_ENTRY_GRANT,
-  PREVIEW_POLICY_ENTRY_REVOKE, READ_MEMBER_ACCESS_CONTEXT, REGENERATE_USER_API_KEY, REMOVE_ORG_MEMBERSHIP,
-  REMOVE_ROLE_MEMBERS, REMOVE_ROLE_POLICIES, REMOVE_USER, RESET_USER_PASSWORD, RESOLVE_PENDING_POLICY_GRANT,
-  REVOKE_POLICY_ENTRIES, REVOKE_USER_API_KEY, ROLE, SET_ORG_MEMBERSHIP_LOCKED, USER, WORKFLOW,
+  ADD_ORG_UNIT_MEMBER, ADD_ROLE_MEMBERS, CHANGE_OBJECT_PERMISSION, DELETE_PERMISSION_ATTRIBUTE, PERMISSION_ATTRIBUTE, ADD_ROLE_POLICIES, ADD_USER_MEMBER, DELETE_ORG_GRANT,
+  DELETE_ORG_POSITION, DELETE_ORG_UNIT, DELETE_PERMISSION_POLICY, DELETE_ROLE,
+  FILL_POLICY_ENTRY_GAPS, GRANT_MEMBER_ACCESS, INSPECT_MEMBER_ACCESS, INSPECT_POLICY_ACCESS,
+  ISSUE_USER_API_KEY_BATCH, ORG_GRANT,
+  ORG_MEMBERSHIP, ORG_POSITION, ORG_UNIT, PERMISSION_POLICY,
+  READ_MEMBER_ACCESS_CONTEXT, REMOVE_ORG_MEMBERSHIP,
+  REMOVE_ROLE_MEMBERS, REMOVE_ROLE_POLICIES, REMOVE_USER, RESET_USER_PASSWORD,
+  REVOKE_USER_API_KEY, ROLE, SET_ORG_MEMBERSHIP_LOCKED, USER, WORKFLOW,
 } from "../platform-object-identifiers";
 import {
   countRead, definitionFormParams, describeType, metadataList, modelReads, referenceReads,
@@ -21,8 +21,7 @@ const governancePageQuery = {
 const effectiveAccessCountOutputs = {
   entryCount: { kind: "scalar", type: "number" },
   systemInterfaceCount: { kind: "scalar", type: "number" },
-  productObjectCount: { kind: "scalar", type: "number" },
-  capabilityObjectCount: { kind: "scalar", type: "number" },
+  objectCount: { kind: "scalar", type: "number" },
   businessDataCount: { kind: "scalar", type: "number" },
   workflowStepCount: { kind: "scalar", type: "number" },
   totalCount: { kind: "scalar", type: "number" },
@@ -49,8 +48,9 @@ export const governanceTypes: Readonly<Record<string, OwnerObjectDeclaration>> =
       ...modelReads,
       effectivePermissions: { source: "object", parameterMode: "fixed", params: {}, result: sdkResults.panelRecord },
       ...effectiveAccessReads,
+      effectiveGrantSources: { source: "object", parameterMode: "fixed", params: {}, result: sdkResults.panelRecordList },
       effectiveOrgShares: { source: "object", parameterMode: "fixed", params: {}, result: sdkResults.panelRecordList },
-      effectiveManagementOperations: { source: "object", parameterMode: "fixed", params: {}, result: sdkResults.panelRecordList },
+      effectiveManagementGroups: { source: "object", parameterMode: "fixed", params: {}, result: sdkResults.panelRecordList },
       effectiveSubjectDataPermissions: { source: "object", parameterMode: "fixed", params: {}, result: sdkResults.panelRecordList },
       effectiveManagedDataPermissions: { source: "object", parameterMode: "fixed", params: {}, result: sdkResults.panelRecordList },
       effectiveDataPermissions: { source: "object", parameterMode: "fixed", params: {}, result: sdkResults.panelRecordList },
@@ -60,9 +60,15 @@ export const governanceTypes: Readonly<Record<string, OwnerObjectDeclaration>> =
     },
     operations: [
       `${USER}.save`, REMOVE_USER, RESET_USER_PASSWORD, ADD_USER_MEMBER,
-      GENERATE_USER_API_KEY, REGENERATE_USER_API_KEY, REVOKE_USER_API_KEY, ISSUE_USER_API_KEY_BATCH,
+      REVOKE_USER_API_KEY, ISSUE_USER_API_KEY_BATCH,
       READ_MEMBER_ACCESS_CONTEXT, INSPECT_MEMBER_ACCESS, GRANT_MEMBER_ACCESS,
     ],
+  },
+  // Derived user attributes of the domain; the attribute name is the primary key and never changes.
+  [PERMISSION_ATTRIBUTE]: {
+    ...describeType("permissionAttribute"),
+    reads: { ...governancePageQuery, ...modelReads },
+    operations: [`${PERMISSION_ATTRIBUTE}.save`, DELETE_PERMISSION_ATTRIBUTE],
   },
   [ROLE]: {
     ...describeType("role", "governance"),
@@ -89,12 +95,12 @@ export const governanceTypes: Readonly<Record<string, OwnerObjectDeclaration>> =
     reads: {
       count: countRead,
       ...referenceReads,
+      objectPolicyOptions: { source: "type", parameterMode: "fixed", params: {}, result: sdkResults.panelOptionList },
       ...governancePageQuery,
       ...modelReads,
       objectGrantCandidates: {
         source: "object", parameterMode: "fixed",
         params: { field: "objectGrantField", values: "panelFormValues", keyword: "keyword" },
-        requiredParams: ["field"],
         result: sdkResults.panelOptionList,
       },
       dataClassCandidates: {
@@ -105,9 +111,7 @@ export const governanceTypes: Readonly<Record<string, OwnerObjectDeclaration>> =
     },
     operations: [
       `${PERMISSION_POLICY}.save`, DELETE_PERMISSION_POLICY,
-      PREVIEW_POLICY_ENTRY_GRANT, GRANT_POLICY_ENTRIES, REVOKE_POLICY_ENTRIES, PREVIEW_POLICY_ENTRY_REVOKE,
-      LIST_PENDING_POLICY_GRANTS, LIST_PENDING_POLICY_GRANTS_SUMMARY, RESOLVE_PENDING_POLICY_GRANT,
-      INSPECT_POLICY_ACCESS,
+      FILL_POLICY_ENTRY_GAPS, CHANGE_OBJECT_PERMISSION, INSPECT_POLICY_ACCESS,
     ],
   },
   [ORG_UNIT]: {

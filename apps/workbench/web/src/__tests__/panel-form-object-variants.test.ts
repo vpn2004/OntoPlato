@@ -3,7 +3,7 @@ import { createApp, nextTick, ref } from "vue";
 import { createI18n } from "vue-i18n";
 import { EditorView } from "../../../../../packages/foundation-ui/node_modules/@codemirror/view";
 import ElementPlus from "element-plus";
-import publicEn from "@ontomato/workbench-ui/locales/en";
+import publicEn from "@ontomato/platform-core/locales/en";
 import type { RuntimeJsonValue } from "@ontomato/contracts/agent-runtime-values";
 import type { DirectPanelManifest } from "@ontomato/contracts/panel-manifest";
 import type { DirectProjection } from "@ontomato/contracts/product-panels";
@@ -12,7 +12,7 @@ import type { PanelFormDescription, PanelFormField, PanelFormValues } from "@ont
 import type { PanelOperationOutcome } from "@ontomato/contracts/panel-agent";
 import { FUNCTION } from "@ontomato/contracts/platform-object-types";
 import { randomId } from "@ontomato/contracts/random-id";
-import { mountDirectPanel } from "../../../../../packages/apps-sdk/src/panel/direct-mount";
+import { mountDirectPanel } from "@ontomato/panel-runtime/core/direct-mount";
 import { directRun, noOperations } from "./panel-frame";
 
 /*
@@ -699,8 +699,8 @@ describe("ObjectForm discriminated object variants", () => {
       // Active variant subfield errors appear directly on their controls.
       await vi.waitFor(() => expect(harness.errorOf("/executor/ruleId")).toBe("Rule must exist"));
       expect(harness.errorOf("/steps/0/executor/agentId")).toBe("Step agent is required");
-      // Refusal footer counts the 2 active field errors and prints the 1 unplaced inactive-variant error in full.
-      expect(harness.element.querySelector(".sdk-owner-form-refusal-count")?.textContent?.trim()).toContain("2");
+      // Active variant errors are already visible on screen, so the footer omits the redundant count and prints only the unplaced error.
+      expect(harness.element.querySelector(".sdk-owner-form-refusal-count")).toBeNull();
       expect(harness.element.querySelector(".sdk-owner-form-refusal")?.textContent).toContain(
         "Inactive variant error falls back to footer",
       );

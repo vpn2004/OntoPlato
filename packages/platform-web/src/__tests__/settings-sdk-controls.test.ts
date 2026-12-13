@@ -11,13 +11,13 @@ import OperationResult from "../../../apps-sdk/src/base/OperationResult.vue";
 import ObjectForm from "../../../apps-sdk/src/base/ObjectForm.vue";
 import PageHeader from "../../../apps-sdk/src/base/PageHeader.vue";
 import { SdkButton } from "../../../apps-sdk/src/ui/SdkButton";
-import { panelContextKey, projectionKey, type PanelContext } from "../../../apps-sdk/src/panel/context";
-import { usePanelFormDraft } from "../../../apps-sdk/src/panel/form-draft";
-import { PanelFormAdapters } from "../../../apps-sdk/src/panel/forms";
-import { createPanelInstance, type PanelInstance, type PanelWriteResult } from "../../../apps-sdk/src/panel/instance";
-import { panelMemberKey, type PanelMemberContext } from "../../../apps-sdk/src/panel/member";
-import type { MemberOperationsState } from "../../../apps-sdk/src/panel/member-operations";
-import { createPanelState } from "../../../apps-sdk/src/panel/state";
+import { panelContextKey, projectionKey, type PanelContext } from "@ontomato/panel-runtime/core/context";
+import { usePanelFormDraft } from "@ontomato/panel-runtime/core/form-draft";
+import { PanelFormAdapters } from "@ontomato/panel-runtime/core/forms";
+import { createPanelInstance, type PanelInstance, type PanelWriteResult } from "@ontomato/panel-runtime/core/instance";
+import { panelMemberKey, type PanelMemberContext } from "@ontomato/panel-runtime/core/member";
+import type { MemberOperationsState } from "@ontomato/panel-runtime/core/member-operations";
+import { createPanelState } from "@ontomato/panel-runtime/core/state";
 
 function makeI18n() {
   return createI18n({
@@ -164,7 +164,7 @@ function mountObjectForm({
     scoped: true,
     operations: computed(() => operations.value),
     inputs: computed(() => ({})),
-    data: { read, observe: () => () => {}, use: () => computed(() => ({ status: "awaiting" })) },
+    data: { read, observe: () => () => {}, use: () => computed(() => ({ status: "awaiting" })), follow: () => {} },
   };
 
   const wrapper = mount(ObjectForm, {
@@ -414,7 +414,9 @@ describe("Settings & Data Adapter SDK controls (Package 1)", () => {
     await plainSaveBtn!.trigger("click");
     await flushPromises();
     expect(plain.wrapper.findComponent({ name: "ElAlert" }).exists()).toBe(false);
-    expect(plain.wrapper.find(".sdk-owner-form-refusal-count").exists()).toBe(true);
+    // When every errored field is already visible on screen, the footer omits the redundant "N fields need changing" count.
+    expect(plain.wrapper.find(".sdk-owner-form-refusal-count").exists()).toBe(false);
+    expect(plain.wrapper.findComponent({ name: "ElFormItem" }).props("error")).toBe("主机不能为空");
   });
 
   it("preserves unsaved per-branch edits locally when refreshOnChange switches branches (DA-09)", async () => {

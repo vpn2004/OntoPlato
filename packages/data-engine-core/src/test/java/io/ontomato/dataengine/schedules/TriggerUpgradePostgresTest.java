@@ -4,6 +4,7 @@ import static io.ontomato.dataengine.schedules.ScheduleJson.object;
 import static io.ontomato.dataengine.schedules.ScheduleJson.parse;
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.ontomato.dataengine.bean.function.Parameter;
 import io.ontomato.dataengine.test.PostgresTestDatabase;
 import java.util.UUID;
@@ -29,7 +30,6 @@ class TriggerUpgradePostgresTest extends PostgresTestDatabase {
     upgrade = new TriggerUpgrade(dataSource, node, "Asia/Shanghai");
     workbench.execute("""
         CREATE TABLE platform_home_preferences (domain_id text,user_id text,home_panel_id text,pinned_objects jsonb);
-        CREATE TABLE product_panels (domain_id text,id text,definition jsonb);
         CREATE TABLE product_panel_entry_dependencies (domain_id text,panel_id text,dependencies jsonb);
         """);
     jdbc.execute("""
@@ -58,6 +58,10 @@ class TriggerUpgradePostgresTest extends PostgresTestDatabase {
           PRIMARY KEY (domain_id,creator_id));
         CREATE TABLE ontology_schedule_reference (task_id uuid PRIMARY KEY REFERENCES platform_task(id));
         CREATE TABLE sys_application (id text PRIMARY KEY,domain_id text,panel_uses jsonb,panel_settings jsonb);
+        CREATE TABLE governed_product_object (domain_id text,kind text,id text,revision int,definition jsonb,updated_at timestamptz);
+        CREATE TABLE governed_product_reference (
+          domain_id text,source_kind text,source_id text,target_kind text,target_id text,usage text,
+          PRIMARY KEY (domain_id,source_kind,source_id,target_kind,target_id,usage));
         """);
   }
 
@@ -109,8 +113,10 @@ class TriggerUpgradePostgresTest extends PostgresTestDatabase {
     String literal = object("literal", object("className", "platform:ScheduledTask", "primaryKey", marked)).toString();
     jdbc.update("INSERT INTO sys_application VALUES ('custom',?,?::jsonb,'{}')", D1,
         "[{\"panelId\":\"" + OLD_PANEL + "\",\"inputs\":{\"selection\":" + literal + "}}]");
-    workbench.update("INSERT INTO product_panels VALUES (?,'custom',?::jsonb)", D1,
+    jdbc.update("INSERT INTO governed_product_object VALUES (?,'PANEL','custom',1,?::jsonb,now())", D1,
         object("panelId", OLD_PANEL, "selection", parse(literal), "title", "platform:ScheduledTask").toString());
+    jdbc.update("INSERT INTO governed_product_reference VALUES (?,'PANEL','custom','PANEL',?,'member.panel')",
+        D1, OLD_PANEL);
     workbench.update("INSERT INTO platform_home_preferences VALUES (?,'member',?,?::jsonb)", D1, OLD_PANEL,
         "[{\"className\":\"platform:ScheduledTask\",\"primaryKey\":\"" + marked + "\",\"title\":\"Old pinned\"}]");
     workbench.update("INSERT INTO product_panel_entry_dependencies VALUES (?,?,'[]')", D1, OLD_PANEL);
@@ -139,22 +145,25 @@ class TriggerUpgradePostgresTest extends PostgresTestDatabase {
     assertEquals("2030-08-16T08:30:00Z", ((java.sql.Timestamp) original.get("next_run_at")).toInstant().toString());
     assertEquals("2030-08-15T08:30:00Z", ((java.sql.Timestamp) original.get("last_fired_at")).toInstant().toString());
     assertEquals("coauthor", parse(original.get("coauthor_ids").toString()).get(0).textValue());
-    assertEquals(2, parse(original.get("content").toString()).at("/inputs/quantity").intValue());
+    assertEquals(2, parse(original.get("content").toString()).at("/activation/inputs/quantity").intValue());
     var action = loadDefinition(actionTask.toString());
     assertEquals("wrap", action.get("target_id"));
     assertEquals(7L, action.get("revision"));
     assertEquals("task-owner", action.get("executor_id"));
     var actionContent = parse(action.get("content").toString());
-    assertEquals("start", actionContent.at("/runStartParameters/0").textValue());
-    assertFalse(actionContent.path("parameters").has("start"));
-    assertEquals("2026-11-26T01:30:00Z", actionContent.at("/parameters/day").textValue());
-    assertEquals(2.5, actionContent.at("/parameters/numbers/1").doubleValue());
+    assertEquals("start", actionContent.at("/activation/runStartParameters/0").textValue());
+    assertFalse(actionContent.at("/activation/parameters").has("start"));
+    assertEquals("2026-11-26T01:30:00Z", actionContent.at("/activation/parameters/day").textValue());
+    assertEquals(2.5, actionContent.at("/activation/parameters/numbers/1").doubleValue());
     var agent = loadDefinition(agentTask.toString());
     assertEquals("credential_invalid", agent.get("pause_code"));
     assertEquals("owner@example.test", agent.get("notify_email"));
     assertEquals("task-owner", agent.get("notify_email_set_by"));
     assertEquals("application", agent.get("target_kind"));
     assertEquals("form-a", agent.get("form_revision"));
+    var agentContent = parse(agent.get("content").toString());
+    assertEquals("agent-1", agentContent.at("/activation/values/agentId").textValue());
+    assertEquals("Write report", agentContent.at("/activation/values/instruction").textValue());
     assertEquals("ciphertext", jdbc.queryForObject("SELECT sealed_key FROM platform_task_credential WHERE domain_id=? AND NOT valid", String.class, D2));
     var history = jdbc.queryForMap("SELECT * FROM trigger_run WHERE id=?", run);
     assertEquals("flow-trigger", history.get("task_id"));
@@ -166,19 +175,28 @@ class TriggerUpgradePostgresTest extends PostgresTestDatabase {
     assertTrue(snapshot.path("notifyEmailSetBy").isNull());
     assertEquals("owner@example.test", snapshot.at("/definition/notifyEmail").textValue());
     assertEquals("Old failed execution", snapshot.at("/definition/title").textValue());
-    assertEquals(before.at("/definition/content"), snapshot.at("/definition/content"));
+    var expectedSnapshotContent = object(
+        "source", object("kind", "schedule"),
+        "activation", object(
+            "kind", "application",
+            "id", "ontology",
+            "formRevision", "former-form",
+            "values", before.at("/definition/content").deepCopy()));
+    assertEquals(expectedSnapshotContent, snapshot.at("/definition/content"));
     var restored = new TaskStore(jdbc, dataSource).run(run);
     assertEquals("flow-trigger", restored.taskId());
     assertNull(restored.snapshot().executorId());
     assertNull(restored.snapshot().notifyEmailSetBy());
-    assertEquals(before.at("/definition/content"), restored.snapshot().definition().content());
+    assertEquals(expectedSnapshotContent, restored.snapshot().definition().content());
     assertEquals("/schedules?taskId=flow-trigger&runId=" + run, parse(history.get("result_link").toString()).path("path").textValue());
     var app = parse(jdbc.queryForObject("SELECT panel_uses::text FROM sys_application", String.class));
     assertEquals(PANEL, app.at("/0/panelId").textValue());
     assertEquals("platform:Trigger", app.at("/0/inputs/selection/literal/className").textValue());
     assertEquals("flow-trigger", app.at("/0/inputs/selection/literal/primaryKey").textValue());
     assertEquals("flow-trigger", workbench.queryForObject("SELECT pinned_objects->0->>'primaryKey' FROM platform_home_preferences", String.class));
-    assertEquals("platform:ScheduledTask", workbench.queryForObject("SELECT definition->>'title' FROM product_panels", String.class));
+    assertEquals("platform:ScheduledTask", jdbc.queryForObject("SELECT definition->>'title' FROM governed_product_object", String.class));
+    assertEquals(PANEL, jdbc.queryForObject("SELECT target_id FROM governed_product_reference", String.class));
+    assertEquals(2, jdbc.queryForObject("SELECT revision FROM governed_product_object", Integer.class));
     assertEquals(OLD_PANEL, workbench.queryForObject("SELECT panel_id FROM product_panel_entry_dependencies", String.class));
   }
 

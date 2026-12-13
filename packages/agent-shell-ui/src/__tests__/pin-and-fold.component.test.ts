@@ -36,7 +36,7 @@ afterEach(() => {
 });
 
 const response = (key: string, running: boolean): ResponseItem => ({
-  kind: "response", key, runId: key, workspaceCommit: null, running, end: null, answerMessageId: null, answerText: "",
+  kind: "response", key, runId: key, running, end: null, answerMessageId: null, answerText: "",
   reviews: [], startedAt: null, finishedAt: null,
   process: [{ kind: "steps", key: `${key}:0`, active: running, steps: [{
     key: `${key}:0`, kind: "thinking", text: "Reading the question", toolName: "", skill: null, activity: "other", status: running ? "streaming" : "done", output: "",
@@ -61,7 +61,7 @@ async function mountConversation() {
   document.body.append(root);
   app = createApp({
     render: () => h(ShellConversation, {
-      ...props, sessionId: "s", agent: { id: "agent", name: "Assistant", description: "", icon: null, enabled: true, applicationId: "agents" },
+      ...props, sessionId: "s", agent: { id: "agent", name: "Assistant", description: "", icon: null, enabled: true, applicationId: "agents", attachments: { files: true, images: true } },
       loading: false, loadError: null, hasOlder: false, loadingOlder: false, olderError: null, historyRevision: 0,
       sendError: null, sending: false, onSend: (text: string) => (props.pendingInput = text),
     }),

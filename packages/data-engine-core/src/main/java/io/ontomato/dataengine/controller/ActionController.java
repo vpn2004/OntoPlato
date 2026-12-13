@@ -1,5 +1,7 @@
 package io.ontomato.dataengine.controller;
 
+import io.ontomato.dataengine.productstorage.CoreAssetProductReferences;
+import io.ontomato.dataengine.productstorage.CoreAssetProductReferences.Asset;
 import io.ontomato.dataengine.service.authorization.ManagementRequestAccess.Owned;
 
 import io.ontomato.dataengine.bean.function.Function;
@@ -40,6 +42,9 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.ontomato.dataengine.bean.PythonExecuteResult;
 import io.ontomato.dataengine.bean.action.Action;
+import io.ontomato.dataengine.service.FunctionPackage;
+import io.ontomato.dataengine.service.impl.ABCProgramServiceImpl;
+import io.ontomato.dataengine.service.impl.ActionDefinitionProjector;
 import io.ontomato.dataengine.config.BusinessConfig;
 import io.ontomato.dataengine.config.ControllerConst;
 import io.ontomato.dataengine.core.bean.User;
@@ -50,6 +55,7 @@ import io.ontomato.dataengine.service.ActionPreconditionService.CallerScopeDenie
 import io.ontomato.dataengine.service.ActionService;
 import io.ontomato.dataengine.service.ActionTrialService;
 import io.ontomato.dataengine.service.ActionTrialStore;
+import io.ontomato.dataengine.service.FunctionExplanationStatus;
 import io.ontomato.dataengine.service.ActionDerivedPanelPresentation;
 import io.ontomato.dataengine.service.LangService;
 import io.ontomato.dataengine.service.OwnerFieldRefusal;
@@ -57,15 +63,14 @@ import io.ontomato.dataengine.service.OwnerRefusal;
 import io.ontomato.dataengine.service.PanelFormFields;
 import io.ontomato.dataengine.service.PreviewExecution;
 import io.ontomato.dataengine.service.SandboxPermissionPresentation;
-import io.ontomato.dataengine.service.SubjectDirectory;
+import io.ontomato.dataengine.service.sys.impl.MemberSubjectDirectory;
 import io.ontomato.dataengine.service.agent.ActionCreationService;
 import io.ontomato.dataengine.service.agent.OntologyAgentAccess;
 import io.ontomato.dataengine.service.impl.ActionDraftService;
 import io.ontomato.dataengine.service.BusinessConfigService;
-import io.ontomato.dataengine.service.CapabilityGrantLookup.Admission;
-import io.ontomato.dataengine.service.IdentityService;
+import io.ontomato.dataengine.service.sys.impl.MemberCapabilityGrantLookup.Admission;
+import io.ontomato.dataengine.service.identity.SaTokenIdentityService;
 import io.ontomato.dataengine.service.authorization.ActionAuthorization;
-import io.ontomato.dataengine.service.authorization.AuthorizationService;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.Standalone;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.WorkflowStep;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.SubjectContext;
@@ -96,7 +101,7 @@ public class ActionController {
     }
 
 	@Autowired
-    private IdentityService identityService;
+    private SaTokenIdentityService identityService;
 	
 	@Autowired
 	private BusinessConfigService businessConfigService;
@@ -120,6 +125,9 @@ public class ActionController {
 	private LangService langService;
 
 	@Autowired
+	private CoreAssetProductReferences productReferences;
+
+	@Autowired
 	private SandboxPermissionPresentation sandboxPermissionPresentation;
 
 	@Autowired
@@ -129,8 +137,10 @@ public class ActionController {
 
 	@Autowired private ActionTrialStore actionTrialStore;
 
+	@Autowired(required = false) private FunctionExplanationStatus explanationStatus;
+
 	@Autowired
-	private SubjectDirectory subjectDirectory;
+	private MemberSubjectDirectory subjectDirectory;
 
 	@Autowired
 	private ObjectMapper objectMapper;
@@ -336,11 +346,7 @@ public class ActionController {
                 var subject = authorization.subject(user);
                 boolean publicationReview = "publication-review".equals(param.getString("purpose"));
                 ObjectNode display = readDefinition(action, user.getDomainId(), lang, subject, publicationReview);
-				if (publicationReview) {
-					display.set("sandboxTrialLabel", display.get("trialStatusLabel"));
-					if (action.getCodeSegments() == null || action.getCodeSegments().isEmpty())
-						display.put("explanationMissingLabel", langService.get(lang, "Action.explanationMissing"));
-				}
+				if (publicationReview) addPublicationReview(display, action, lang);
 				ret.put("data", display);
 			}
 		} catch (OwnerRefusal e) {
@@ -432,9 +438,7 @@ public class ActionController {
 
 	public String productGraphLabel(SubjectContext subject, String id) {
 		Action action = ownedAction(id, subject.identity().domainId());
-		if (action == null) return null;
-		authorization.requireDefinition(subject, action);
-		return action.getName();
+		return action != null && authorization.allowsDefinition(subject, action) ? action.getName() : null;
 	}
 
 	@Bean
@@ -445,18 +449,34 @@ public class ActionController {
 	@Bean
 	WorkbenchPanelRead actionPanelTrialInput() {
 		return new WorkbenchPanelRead("platform:Action", "trialInput", (subject, parameters) -> {
-			String domain = subject.identity().domainId();
-			Action action = ownedAction((String) parameters.get("primaryKey"), domain);
+			Action action = actionForTrialInput(subject, (String) parameters.get("primaryKey"));
 			if (action == null) return null;
-			authorization.requireDefinition(subject, action);
-			Function function = action.getFunction();
-			List<JSONObject> paramDefs = function == null || function.getParameters() == null
-					? List.of()
-					: function.getParameters().stream()
+			List<JSONObject> paramDefs = trialParameters(action).stream()
 							.map(parameter -> JSONObject.of("name", parameter.getName(), "type", parameter.getType(),
 									"description", parameter.getDescription()))
 							.toList();
 			return JSONObject.of("parameters", paramDefs, "maxFileBytes", ActionExecutionFiles.MAX_FILE_BYTES);
+		});
+	}
+
+	private Action actionForTrialInput(SubjectContext subject, String id) {
+		Action action = ownedAction(id, subject.identity().domainId());
+		if (action != null) authorization.requireDefinition(subject, action);
+		return action;
+	}
+
+	private static List<Parameter> trialParameters(Action action) {
+		Function function = action.getFunction();
+		return function == null || function.getParameters() == null ? List.of() : function.getParameters();
+	}
+
+	@Bean
+	WorkbenchPanelRead actionPanelTrialInputDescription() {
+		return new WorkbenchPanelRead(ActionPanelOperations.TYPE, ActionPanelOperations.TRIAL_INPUT, (subject, parameters) -> {
+			Action action = actionForTrialInput(subject, (String) parameters.get("primaryKey"));
+			if (action == null) return null;
+			return ActionPanelOperations.trialInputDescription(trialParameters(action), ActionExecutionFiles.MAX_FILE_BYTES,
+					LocaleContextHolder.getLocale().toLanguageTag());
 		});
 	}
 
@@ -501,8 +521,10 @@ public class ActionController {
 	}
 
 	@Bean
-	WorkbenchPanelRead actionPanelCreateForm() {
-		return WorkbenchPanelRead.form("platform:Action", true, actionService::definitionForm);
+	WorkbenchPanelRead actionPanelStatusInputDescription() {
+		var statusForm = WorkbenchPanelRead.form("platform:Action", true, actionService::definitionForm).handler();
+		return new WorkbenchPanelRead(ActionPanelOperations.TYPE, ActionPanelOperations.STATUS_INPUT, (subject, parameters) ->
+				ActionPanelOperations.statusInputDescription((JSONObject) statusForm.read(subject, parameters)));
 	}
 
 	@Bean
@@ -650,7 +672,8 @@ public class ActionController {
 		var outputs = objectMapper.createObjectNode();
 		outputs.set("actionStatus", action.get("status"));
 		for (String key : List.of("trialStatus", "trialStatusLabel", "lastTrialAt", "lastTrialError",
-				"publishBlockedCode", "publishBlockedReason"))
+				"publishBlockedCode", "publishBlockedReason", "explanationStatus", "explanationError",
+				"writeScopeDrift", "writeScopeDriftDetail"))
 			outputs.set(key, action.get(key));
 		return outputs;
 	}
@@ -658,11 +681,24 @@ public class ActionController {
 	private ObjectNode actionTrialSummary(ObjectNode action, String lang) {
 		var record = actionRecordIdentity(action);
 		var labels = record.putObject("fieldLabels");
+		labels.put("writeScope", langService.get(lang, "panels.action.trial.fields.writeScope"));
 		labels.put("trialStatus", langService.get(lang, "panels.action.trial.fields.status"));
 		labels.put("lastTrialAt", langService.get(lang, "panels.action.trial.fields.testedAt"));
 		labels.put("trialDetail", langService.get(lang, "panels.action.trial.fields.detail"));
 		var outputs = actionTrialOutputs(action);
 		var fields = record.putObject("fields");
+		JsonNode effectiveWriteClasses = action.path("effectiveWriteClasses");
+		boolean published = Action.STATUS_PUBLISHED.equals(outputs.path("actionStatus").asText());
+		boolean writeScopeKnown = published
+				? !action.path("frozenWriteClasses").isMissingNode() && !action.path("frozenWriteClasses").isNull()
+				: "ready".equals(outputs.path("explanationStatus").asText());
+		if (effectiveWriteClasses.isArray() && !effectiveWriteClasses.isEmpty()) {
+			record.putObject("tags").set("writeScope", effectiveWriteClasses);
+		} else if (writeScopeKnown) {
+			fields.put("writeScope", langService.get(lang, "panels.action.trial.writeScopeNone"));
+		} else {
+			fields.put("writeScope", langService.get(lang, "panels.action.trial.writeScopePending"));
+		}
 		fields.set("trialStatus", outputs.get("trialStatusLabel"));
 		fields.put("lastTrialAt", outputs.get("lastTrialAt").asText("—"));
 		String trialStatus = outputs.get("trialStatus").asText();
@@ -711,6 +747,66 @@ public class ActionController {
 		if (publicationReview) authorization.requireEdit(subject, action);
 		else authorization.requireDefinition(subject, action);
 		return withDisplay(action, subjectNames(domain, List.of(action)), lang);
+	}
+
+	private void addPublicationReview(ObjectNode display, Action action, String lang) {
+		display.set("sandboxTrialLabel", display.get("trialStatusLabel"));
+		if (!FunctionPackage.isExplanationReady(action.getFunction()))
+			display.put("explanationMissingLabel", langService.get(lang, "Action.explanationMissing"));
+		String writeScopeSummary = writeScopeSummaryLabel(action, lang);
+		if (writeScopeSummary != null) display.put("writeScopeSummaryLabel", writeScopeSummary);
+	}
+
+	@PostMapping(ActionPanelOperations.DELETE_IMPACT_PATH)
+	public JSONObject inspectPanelDelete(@RequestHeader(value = ControllerConst.LANG_HEADER_KEY, defaultValue = "en") String lang,
+			@RequestBody CoreAssetDeleteImpact.Selection request) {
+		var ids = request.ids(ActionPanelOperations.TYPE);
+		var user = SystemUtils.getCurUser();
+		var subject = authorization.subject(user);
+		var objects = new ArrayList<JSONObject>();
+		for (String id : ids) {
+			Action action = ownedAction(id, subject.identity().domainId());
+			if (action == null) return JSONObject.of("success", false,
+					"code", "ACTION_NOT_FOUND", "message", langService.get(lang, "Action.notFound"));
+			authorization.requireEdit(subject, action);
+			objects.add(CoreAssetDeleteImpact.object(ActionPanelOperations.TYPE, id, action.getName()));
+		}
+		var references = productReferences.find(subject, Asset.ACTION, ids);
+		var impact = references.present()
+				? CoreAssetDeleteImpact.referenced(ActionPanelOperations.deleteImpactText(lang, true),
+						objects, references, productReferences, lang)
+				: CoreAssetDeleteImpact.impact(ActionPanelOperations.deleteImpactText(lang, false), objects);
+		return JSONObject.of("success", true, "data", impact);
+	}
+
+	@PostMapping(ActionPanelOperations.PUBLISH_IMPACT)
+	public JSONObject inspectActionPublication(@RequestHeader(value = ControllerConst.LANG_HEADER_KEY, defaultValue = "en") String lang,
+			@RequestBody JSONObject request) {
+		var calls = request.getJSONArray("calls");
+		if (calls == null || calls.isEmpty())
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected action operations");
+		var user = SystemUtils.getCurUser();
+		var objects = new JSONArray();
+		for (int i = 0; i < calls.size(); i++) {
+			var call = calls.getJSONObject(i);
+			var input = call.getJSONObject("input");
+			var target = call.getJSONObject("target");
+			if (input == null || target == null || !ActionPanelOperations.TYPE.equals(target.get("objectType"))
+					|| !(target.get("primaryKey") instanceof String id) || id.isBlank())
+				throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected action targets and status inputs");
+			if (!Action.STATUS_PUBLISHED.equals(input.getString("status"))) continue;
+			Action action = ownedAction(id, user.getDomainId());
+			if (action == null) return JSONObject.of("success", false,
+					"code", "ACTION_NOT_FOUND", "message", langService.get(lang, "Action.notFound"));
+			ObjectNode display = readDefinition(action, user.getDomainId(), lang, authorization.subject(user), true);
+			addPublicationReview(display, action, lang);
+			String label = Stream.of("name", "writeScopeSummaryLabel", "sandboxTrialLabel", "explanationMissingLabel")
+					.map(field -> display.path(field).asText(""))
+					.filter(text -> !text.isEmpty()).collect(Collectors.joining(" · "));
+			objects.add(JSONObject.of("target", JSONObject.of("objectType", ActionPanelOperations.TYPE, "primaryKey", id), "label", label));
+		}
+		return JSONObject.of("success", true, "data", objects.isEmpty() ? null
+				: JSONObject.of("summary", ActionPanelOperations.publishImpactText(lang), "objects", objects, "total", objects.size()));
 	}
 
 	private ArrayNode readDefinitions(SubjectContext subject, String status, String className, String lang) {
@@ -762,7 +858,7 @@ public class ActionController {
                 "status", action.getStatus(), "description", action.getDescription(),
                 "codeHash", action.getCodeHash(), "approvalMode", action.getApprovalMode(),
                 "agentAvailable", !hasFileParam,
-                "definition", JSONObject.of("affects", action.getDefinition().get("affects")),
+                "definition", JSONObject.of("affects", executionAffects(action)),
                 "function", function == null ? null : JSONObject.of("parameters", function.getParameters()));
         if (hasFileParam) {
             def.put("maxFileBytes", ActionExecutionFiles.MAX_FILE_BYTES);
@@ -931,7 +1027,7 @@ public class ActionController {
                 actionDef.put("status", action.getStatus());
 				actionDef.put("parameters", action.getFunction().getParameters());
 				actionDef.put("returnDef", action.getFunction().getReturnDef());
-				actionDef.put("definition", JSONObject.of("affects", action.getDefinition().get("affects")));
+				actionDef.put("definition", JSONObject.of("affects", executionAffects(action)));
                 actionDef.put("agentAvailable", !hasFileParam);
                 if (hasFileParam) {
                     actionDef.put("maxFileBytes", ActionExecutionFiles.MAX_FILE_BYTES);
@@ -1078,6 +1174,30 @@ public class ActionController {
 		BusinessConfig config = businessConfigService.get(user.getDomainId());
 		return Math.max(1, (int) (config.getDslCookerTimeout() / 60000));
 	}
+    /** JSON callers share Action admission without treating large parameters as multipart form fields. */
+    public record JsonExecutionRequest(String id, Object param) {}
+
+    @PostMapping(value = "/action/execute", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public JSONObject executeJson(@RequestHeader(ControllerConst.LANG_HEADER_KEY) String lang,
+            jakarta.servlet.http.HttpServletRequest executionRequest, @RequestBody JsonExecutionRequest body) {
+        String id = body.id();
+        if (id == null || id.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected an Action id and parameters");
+        }
+        Object parameters = body.param();
+        if (!(parameters instanceof Map<?, ?>) && !(parameters instanceof String)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Action parameters must be an object or JSON object string");
+        }
+        String serialized = parameters instanceof String text ? text : JSONObject.toJSONString(parameters, com.alibaba.fastjson2.JSONWriter.Feature.LargeObject);
+        try {
+            if (!(com.alibaba.fastjson2.JSON.parse(serialized) instanceof JSONObject))
+                throw new IllegalArgumentException();
+        } catch (RuntimeException invalid) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Action parameters must be a JSON object");
+        }
+        return execute(lang, executionRequest, id, serialized, null, null);
+    }
+
 	@PostMapping("/action/execute")
     @ResponseBody
     public JSONObject execute(@RequestHeader(ControllerConst.LANG_HEADER_KEY) String lang,
@@ -1168,9 +1288,68 @@ public class ActionController {
 		item.put("lastTrialError", "failed".equals(trialStatus) ? latest.error() : null);
 		item.put("publishBlockedCode", block == null ? null : block.code());
 		item.put("publishBlockedReason", block == null ? null : block.reason());
+		item.put("explanationStatus", FunctionExplanationStatus.statusOf(explanationStatus, action.getFunction()));
+		item.put("explanationError", FunctionExplanationStatus.visibleError(explanationStatus, action.getFunction()));
+		Function fn = action.getFunction();
+		List<String> frozenWriteClasses = fn == null ? null : fn.getFrozenWriteClasses();
+		List<String> explainedWriteClasses = FunctionPackage.isExplanationReady(fn)
+				? ActionDefinitionProjector.writeClasses(fn.getCodeSegments())
+				: null;
+		List<String> effectiveWriteClasses = ABCProgramServiceImpl.writeClassScope(action);
+		boolean writeScopeDrift = frozenWriteClasses != null && explainedWriteClasses != null
+				&& !java.util.Set.copyOf(frozenWriteClasses).equals(java.util.Set.copyOf(explainedWriteClasses));
+		item.set("frozenWriteClasses", objectMapper.valueToTree(frozenWriteClasses));
+		item.set("explainedWriteClasses", objectMapper.valueToTree(explainedWriteClasses));
+		item.set("effectiveWriteClasses", objectMapper.valueToTree(effectiveWriteClasses));
+		item.put("writeScopeDrift", writeScopeDrift);
+		item.put("writeScopeDriftDetail", writeScopeDrift
+				? writeScopeDriftDetail(explainedWriteClasses, frozenWriteClasses, lang) : null);
 		labelKinds(item.path("codeSegments"), lang);
 		labelKinds(item.path("definition").path("effects"), lang);
 		return item;
+	}
+
+	private static Object executionAffects(Action action) {
+		Function function = action.getFunction();
+		if (function != null) {
+			if (Action.STATUS_PUBLISHED.equals(action.getStatus())) {
+				return ABCProgramServiceImpl.writeClassScope(action);
+			}
+			if (FunctionPackage.isExplanationReady(function)) {
+				return ABCProgramServiceImpl.writeClassScope(action);
+			}
+		}
+		return action.getDefinition() == null ? List.of() : action.getDefinition().get("affects");
+	}
+
+	private String writeScopeSummaryLabel(Action action, String lang) {
+		Function fn = action.getFunction();
+		if (fn == null) return null;
+		boolean published = Action.STATUS_PUBLISHED.equals(action.getStatus());
+		boolean known = published ? fn.getFrozenWriteClasses() != null : FunctionPackage.isExplanationReady(fn);
+		if (!known) return null;
+		List<String> scope = ABCProgramServiceImpl.writeClassScope(action);
+		if (scope.isEmpty()) {
+			return langService.get(lang, "Action.writeScopeNone");
+		}
+		String separator = lang != null && lang.toLowerCase(java.util.Locale.ROOT).startsWith("zh") ? "、" : ", ";
+		String joined = String.join(separator, scope);
+		String template = langService.get(lang, "Action.writeScopeSummary");
+		if (template != null && template.contains("{0}")) return template.replace("{0}", joined);
+		return (template == null || template.isBlank() ? "Action.writeScopeSummary" : template) + ": " + joined;
+	}
+
+	private String writeScopeDriftDetail(List<String> explained, List<String> frozen, String lang) {
+		String separator = lang != null && lang.toLowerCase(java.util.Locale.ROOT).startsWith("zh") ? "、" : ", ";
+		String none = langService.get(lang, "panels.action.trial.writeScopeNone");
+		String explainedText = explained == null || explained.isEmpty() ? none : String.join(separator, explained);
+		String frozenText = frozen == null || frozen.isEmpty() ? none : String.join(separator, frozen);
+		String template = langService.get(lang, "Action.writeScopeDriftDetail");
+		if (template != null && template.contains("{0}")) {
+			return template.replace("{0}", explainedText).replace("{1}", frozenText);
+		}
+		return (template == null || template.isBlank() ? "Action.writeScopeDriftDetail" : template)
+				+ " (" + explainedText + " / " + frozenText + ")";
 	}
 
 	/** Each explained code segment at every depth, and each derived effect, named by its kind in the reader's language. */

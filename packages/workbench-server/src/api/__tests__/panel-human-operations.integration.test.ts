@@ -12,9 +12,8 @@ import { EXECUTION_CONTEXT_HEADER, PREVIEW_WRITE_MESSAGE, previewExecutionContex
 import { panelHumanOperationPreparationSchema } from "@ontomato/contracts/panel-agent";
 import { platformTaskRunSchema, platformTaskSchema } from "@ontomato/contracts/platform-schedules";
 import scheduleExamples from "../../../../contracts/examples/platform-schedules.json";
-import { installContentLayout } from "../../content/layout";
-import { configureI18n } from "../../i18n";
-import { en, enLocaleMeta } from "../../i18n/locales/en";
+import { overrideContentPaths } from "../../content/layout";
+import { en } from "../../i18n/locales/en";
 import { ensurePanelOperationsSchema } from "../../infrastructure/postgres-migrations/20261118-panel-operations/schema";
 
 const state = vi.hoisted(() => ({ pool: undefined as pg.Pool | undefined, schema: "", base: "" }));
@@ -62,16 +61,12 @@ const ownerWrites: { credential: string | undefined; idempotencyKey: string | un
 const previewRuns: (string | undefined)[] = [];
 
 beforeAll(async () => {
-  configureI18n({
-    defaultLocale: "en", appTextLocale: "en", languageSwitchEnabled: false,
-    packs: { en: { ...enLocaleMeta, messages: en } },
-  });
   state.schema = `panel_human_operations_${randomUUID().replaceAll("-", "")}`;
   state.pool = new pg.Pool({ connectionString: database });
   await state.pool.query(`CREATE SCHEMA "${state.schema}"`);
   await ensurePanelOperationsSchema(state.pool);
   contentRoot = await mkdtemp(path.join(os.tmpdir(), "panel-human-operations-"));
-  installContentLayout({ runtimeRoot: contentRoot, skillsRoot: contentRoot, prompts: [], knowledgeRoot: contentRoot, runtimeResources: [] });
+  overrideContentPaths({ runtimeRoot: contentRoot, skillsRoot: contentRoot, prompts: [], knowledgeRoot: contentRoot, runtimeResources: [] });
   const { panelOperationsRouter } = await import("../routes/product-panels");
 
   const app = express();
@@ -90,15 +85,15 @@ beforeAll(async () => {
     ownerReads += 1;
     res.json(task);
   });
-  app.post("/platform/triggers/:taskId/runs", (req, res) => {
-    if (req.params.taskId !== task.id || req.header("tk") !== "alice") { res.sendStatus(403); return; }
+  app.post("/platform/triggers/panel-operation/run-now", (req, res) => {
+    if (req.body.target.primaryKey !== task.id || req.header("tk") !== "alice") { res.sendStatus(403); return; }
     if (req.header(EXECUTION_CONTEXT_HEADER) !== undefined) {
       previewRuns.push(req.header(EXECUTION_CONTEXT_HEADER));
-      res.status(422).json({ error: { code: "PREVIEW_WRITE_FORBIDDEN", message: PREVIEW_WRITE_MESSAGE }, correlationId: "fixture" });
+      res.status(422).json({ kind: "refusal", code: "PREVIEW_WRITE_FORBIDDEN", message: PREVIEW_WRITE_MESSAGE });
       return;
     }
     ownerWrites.push({ credential: req.header("tk"), idempotencyKey: req.header("Idempotency-Key") });
-    res.json(run);
+    res.status(202).json({ kind: "success", data: run, message: "The run has started." });
   });
   app.use("/api", (req, _res, next) => {
     const userId = req.header("tk");

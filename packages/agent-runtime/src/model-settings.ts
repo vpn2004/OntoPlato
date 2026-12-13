@@ -2,7 +2,7 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { isMaskedSecret, maskModelKey, modelSettingsConfigurationSchema,
   modelSettingsWriteSchema, modelDescriptionRequestSchema, reasoningSelectionSchema,
-  DEFAULT_CHAT_CONTEXT_WINDOW, modelProviderSchema, requiresApiBase, supportsEmbeddings,
+  DEFAULT_CHAT_CONTEXT_WINDOW, modelProviderSchema, requiresApiBase, resolveApiBase, supportsEmbeddings,
   type ChatModelSelectionInput, type ModelDescription, type ModelDescriptionResponse, type ModelEntry, type ModelEntryChat, type ModelOption, type ModelOptions,
   type ModelSettingsData, type ModelSettingsWrite, type ReasoningSelection } from "@ontomato/contracts/model-settings";
 import { legacyEmbeddingImportSchema, type ModelMigrationMap } from "@ontomato/contracts/model-migration";
@@ -102,7 +102,9 @@ export class RuntimeModelSettings {
     const models = Object.entries(data.models).map(([name, model]): ModelOption => {
       if (model.type === "embedding") return { name, type: model.type, dimensions: model.dimensions };
       const { provider, apiBase } = data.connections[model.connection]!;
-      return { name, type: model.type, levels: ["default", ...describe(provider, apiBase, model).levels] };
+      const { levels, capabilities } = describe(provider, apiBase, model);
+      // The same judgment as a resolved model's supportsVision.
+      return { name, type: model.type, levels: ["default", ...levels], vision: capabilities.includes("vision") };
     });
     return { models, defaultModel: data.defaultModel, defaultReasoningLevel: data.defaultReasoningLevel ?? "default",
       embeddingModel: data.embeddingModel };
@@ -230,7 +232,9 @@ export class RuntimeModelSettings {
   async discoveryDraft(domain: string, body: unknown) {
     const draft = runtimeModelDiscoveryRequestSchema.parse(body);
     const saved = isMaskedSecret(draft.connection.apiKey) ? await this.read(domain) : emptyModelSettings();
+    const apiBase = resolveApiBase(draft.connection.provider, draft.connection.apiBase);
     return { ...draft, connection: { ...draft.connection,
+      ...(apiBase ? { apiBase } : {}),
       apiKey: this.restoreKey(draft.connectionName, draft.connection.apiKey, saved) } };
   }
   async migrationMap(domain: string): Promise<ModelMigrationMap> {

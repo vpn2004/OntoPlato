@@ -8,7 +8,7 @@ import { definitionVisibleInRange } from "../product-panels/access";
 import type { JavaPanelReadResult, JavaPanelViewer } from "../product-panels/java-panel-reads";
 import {
   knowledgeDirectorySchema, workflowDirectorySchema, workflowStepFactsSchema,
-  normalizeOntologySubjectId, ontologyApplicationName, orgGrantInstanceDirectorySchema,
+  ontologyApplicationName, orgGrantInstanceDirectorySchema,
   modelNeighborFactsSchema, modelScopeFactsSchema, modelNeighborsRead,
   PlatformOntologyOwnerReaders, readOntologyOwnerFact, readOntologyRoleNameFacts, readOntologyVisibilityFact,
   type OntologyReadFact, type OwnerReadResult, type ProjectionBindingSource, type RawDefinition, type RawProductPanel, type RawProductProjection,
@@ -41,7 +41,6 @@ const governanceCenter = z.object({ names: z.array(nameSchema), emptyDirectory: 
 const provenanceNames = z.object({ names: z.array(z.string()), total: z.number().int().nonnegative() });
 const userProvenance = z.record(z.object({ created: provenanceNames, reviewed: provenanceNames }));
 const userProvenanceSources = [ACTION, WORKFLOW, METRIC_VIEW] as const;
-const subjectsCount = z.object({ total: z.number().int().nonnegative() });
 const orgGrantRoleNames = ["orgGrantRoleDirectoryNames", "orgGrantWorkflowRoleNames"] as const;
 const workflowStepRelation = "role.owns-workflow-step";
 const workflowActionRelation = "workflow.step-references-action";
@@ -56,7 +55,10 @@ const policyObjectRelation = "permission-policy.can-use-object";
 const objectGrantPoliciesRead = "objectGrantPolicies";
 const objectGrantPoliciesSchema = z.object({ names: nameSchema.array(), createKinds: policyCreateKindsSchema });
 const policyObjectSharedRead = "policyObjectSharedUses";
-const policyObjectSharedSchema = z.object({ PANEL: id.array().optional(), AGENT: id.array().optional() });
+const DOMAIN_SHARED_OBJECT_KINDS = new Set([
+  "PANEL", "PROJECTION", "COMPONENT", "AGENT", "METRIC", "READ_FUNCTION", "TRIGGER", "ACTION",
+]);
+const policyObjectSharedSchema = z.record(z.string(), id.array());
 const policyObjectJavaNames = [
   [FUNCTION, "policyObjectFunctionNames"], [METRIC_VIEW, "policyObjectMetricNames"],
   [WORKFLOW, "policyObjectWorkflowNames"], [TRIGGER, "policyObjectTriggerNames"],
@@ -247,8 +249,14 @@ export async function prepareRegisteredOntologyNeighbors(owner: JavaPanelViewer,
       call: { type: ONTOLOGY_TYPE, name, parameters: objectScope(kinds) },
     }) }] : [];
   }) : [];
-  const sharedObjectKinds = objectOutgoing ? objectTargets.map(([kind]) => kind)
-    .filter(kind => kind === "PANEL" || kind === "AGENT") : [];
+  const sharedObjectKinds = objectOutgoing
+    ? [
+        ...new Set([
+          ...objectTargets.map(([kind]) => kind).filter(kind => DOMAIN_SHARED_OBJECT_KINDS.has(kind)),
+          ...(policyAction ? ["ACTION"] : []),
+        ]),
+      ]
+    : [];
   const objectShared = sharedObjectKinds.length ? add({
     call: { type: ONTOLOGY_TYPE, name: policyObjectSharedRead, parameters: objectScope(sharedObjectKinds) },
   }) : undefined;
@@ -340,10 +348,6 @@ export async function prepareRegisteredOntologyNeighbors(owner: JavaPanelViewer,
   const executionMember = executionUserId ? add({
     call: { type: ONTOLOGY_TYPE, name: "governanceCenter", parameters: { className: USER, primaryKey: executionUserId } },
   }) : undefined;
-  // The scoped member lookup reports directory emptiness only when it looks up the viewer.
-  const executionMemberCount = executionUserId === "admin" && owner.userId === "system" ? add({
-    call: { type: ONTOLOGY_TYPE, name: "subjectsCount", parameters: {} },
-  }) : undefined;
 
   return {
     facts,
@@ -385,15 +389,20 @@ export async function prepareRegisteredOntologyNeighbors(owner: JavaPanelViewer,
         agentSharing: agentSharing === undefined ? undefined : results[agentSharing],
         executionUserId,
         executionMember: executionMember === undefined ? undefined : results[executionMember],
-        executionMemberCount: executionMemberCount === undefined ? undefined : results[executionMemberCount],
         relations: new Map([...relationPositions].map(([key, index]) => [key, results[index]])),
       }),
   };
 }
 
-function projectionObjects(rows: OwnerReadResult<RawProductProjection[]>): OwnerObjectsResult {
+function projectionObjects(
+  rows: OwnerReadResult<RawProductProjection[]>,
+  sharedIds?: ReadonlySet<string>,
+  locale?: string,
+): OwnerObjectsResult {
   return rows.ok ? { ok: true, data: rows.data.map(row => ({
-    node: { className: PRODUCT_PROJECTION, primaryKey: row.id }, label: row.name, detail: row.componentId,
+    node: { className: PRODUCT_PROJECTION, primaryKey: row.id },
+    label: row.name,
+    detail: withDomainSharedDetail(row.componentId, sharedIds?.has(row.id) === true, locale),
   })) } : rows;
 }
 
@@ -420,7 +429,7 @@ async function presentNeighbors(
     panelSharing?: JavaPanelReadResult; appSharing?: JavaPanelReadResult;
     panelScope?: JavaPanelReadResult; projectionScope?: JavaPanelReadResult;
     agentScope?: JavaPanelReadResult; agentSharing?: JavaPanelReadResult;
-    executionUserId: string | null; executionMember?: JavaPanelReadResult; executionMemberCount?: JavaPanelReadResult;
+    executionUserId: string | null; executionMember?: JavaPanelReadResult;
     relations: ReadonlyMap<string, JavaPanelReadResult>;
   },
 ) {
@@ -440,6 +449,17 @@ async function presentNeighbors(
   const policyObject = facts.relations.has(policyObjectRelation);
   const objectGrantPolicies = ownerFact(facts.objectGrantPolicies, objectGrantPoliciesSchema, objectGrantPoliciesRead);
   const objectShared = facts.objectShared && ownerFact(facts.objectShared, policyObjectSharedSchema, policyObjectSharedRead);
+  const sharedForKind = (kind: string): ReadonlySet<string> =>
+    new Set(objectShared?.ok ? (objectShared.data[kind] ?? []) : []);
+  const sharedProjections = sharedForKind("PROJECTION");
+  const sharedComponents = sharedForKind("COMPONENT");
+  const decorateObjectName = (type: string, row: Name): Name => {
+    const kind = type === FUNCTION ? "READ_FUNCTION" : type === METRIC_VIEW ? "METRIC" : type === TRIGGER ? "TRIGGER" : type === ACTION ? "ACTION" : undefined;
+    if (!kind) return row;
+    const shared = sharedForKind(kind).has(row.id);
+    if (!shared) return row;
+    return { ...row, detail: withDomainSharedDetail(row.detail ?? undefined, true, credentials.locale) };
+  };
   const policyName = (row: Name): Name => objectGrantPolicies.ok ? {
     ...row, detail: policyCreationDetail(objectGrantPolicies.data.createKinds, row.id, credentials.locale),
   } : row;
@@ -488,12 +508,6 @@ async function presentNeighbors(
     return userOntologyObject(member, summarizeUserProvenance(combine("created"), combine("reviewed"), credentials.locale));
   }
   const executionMember = ownerFact(facts.executionMember, governanceCenter, "execution user");
-  const normalizeSubjectId = (id: string) => normalizeOntologySubjectId(id, viewer.userId, () => {
-    if (className === USER) return directory.ok && directory.data.emptyDirectory;
-    if (!executionMember.ok) return false;
-    const count = ownerFact(facts.executionMemberCount, subjectsCount, "subjectsCount");
-    return count.ok && count.data.total === 0;
-  });
 
   const agentRange = readOntologyVisibilityFact(facts.agentScope, "AGENT", "VIEW");
   const agentSharing = ownerFact(facts.agentSharing, z.array(id), "domainSharedUse");
@@ -537,9 +551,9 @@ async function presentNeighbors(
     if (className === FUNCTION || className === ACTION || className === METRIC_VIEW)
       return dependencyObjects(className, facts.dependencyCenter, facts.objectTypeDependencyKind);
     if (className === PRODUCT_PANEL) return panelObjects(panels);
-    if (className === PRODUCT_PROJECTION) return projectionObjects(await projectionCenter());
+    if (className === PRODUCT_PROJECTION) return projectionObjects(await projectionCenter(), sharedProjections, credentials.locale);
     if (className === SDK_COMPONENT)
-      return policyObject ? sdkComponentObjects(await readers.sdkComponents([primaryKey])) : sdkDirectory.read();
+      return policyObject ? sdkComponentObjects(await readers.sdkComponents([primaryKey]), sharedComponents, credentials.locale) : sdkDirectory.read();
     if (className === AGENT_DEFINITION) return agentObjects([primaryKey]);
     if (className === ORG_GRANT) {
       const grants = ownerFact(facts.grantCenter, orgGrantInstanceDirectorySchema, "orgGrantCenter");
@@ -592,20 +606,20 @@ async function presentNeighbors(
           if (!centerRows.ok) return centerRows;
           const others = ids.filter(id => id !== primaryKey);
           if (others.length === 0) return centerRows;
-          const rows = projectionObjects(await readProjections({ ids: others }));
+          const rows = projectionObjects(await readProjections({ ids: others }), sharedProjections, credentials.locale);
           return rows.ok ? { ok: true, data: [...centerRows.data, ...rows.data] } : rows;
         }
         if (reverseBindingRows?.ok) {
           const known = new Map(reverseBindingRows.data.map(row => [row.id, row]));
           const missing = ids.filter(id => !known.has(id));
-          if (missing.length === 0) return projectionObjects(reverseBindingRows);
+          if (missing.length === 0) return projectionObjects(reverseBindingRows, sharedProjections, credentials.locale);
           const extra = await readProjections({ ids: missing });
-          return projectionObjects(extra.ok ? { ok: true, data: [...known.values(), ...extra.data] } : extra);
+          return projectionObjects(extra.ok ? { ok: true, data: [...known.values(), ...extra.data] } : extra, sharedProjections, credentials.locale);
         }
-        return projectionObjects(await (className === SDK_COMPONENT ? componentProjections() : readProjections({ ids })));
+        return projectionObjects(await (className === SDK_COMPONENT ? componentProjections() : readProjections({ ids })), sharedProjections, credentials.locale);
       }
       if (type === SDK_COMPONENT) return className === SDK_COMPONENT ? centerRows
-        : policyObject ? sdkComponentObjects(await readers.sdkComponents(ids)) : sdkDirectory.read();
+        : policyObject ? sdkComponentObjects(await readers.sdkComponents(ids), sharedComponents, credentials.locale) : sdkDirectory.read();
       if (type === AGENT_DEFINITION) return className === AGENT_DEFINITION ? centerRows : agentObjects(ids);
       if (type === USER && className === AGENT_DEFINITION) {
         return executionMember.ok ? {
@@ -674,7 +688,7 @@ async function presentNeighbors(
           if (objectGrantPolicies.ok) addNames(PERMISSION_POLICY, objectGrantPolicies.data.names.map(policyName));
           for (const { type, name, reply } of facts.objectNames) {
             const labels = ownerFact(reply, nameSchema.array(), name);
-            if (labels.ok) addNames(type, labels.data);
+            if (labels.ok) addNames(type, labels.data.map(row => decorateObjectName(type, row)));
           }
         }
         return evaluatePolicyObjectGrants(input.node, result, credentials.locale);
@@ -685,7 +699,7 @@ async function presentNeighbors(
           const outgoing = className === PERMISSION_POLICY;
           const labels = ownerFact(facts.actionEndpointNames, nameSchema.array(),
             outgoing ? "policyGrantActionNames" : "actionGrantPolicyNames");
-          if (labels.ok) addNames(outgoing ? ACTION : PERMISSION_POLICY, labels.data);
+          if (labels.ok) addNames(outgoing ? ACTION : PERMISSION_POLICY, outgoing ? labels.data.map(row => decorateObjectName(ACTION, row)) : labels.data);
         }
         return evaluatePolicyActionGrants(input.node, result, credentials.locale);
       }
@@ -731,10 +745,9 @@ async function presentNeighbors(
           ? { ok: true as const, data: [{ id: primaryKey, executionUserId: facts.executionUserId }] }
           : await readers.agentExecutionUserRelations(undefined, {
             view: agentRange.data,
-            executionUserIds: primaryKey === "system" && await normalizeSubjectId("admin") === primaryKey
-              ? [primaryKey, "admin"] : [primaryKey],
+            executionUserIds: [primaryKey],
           });
-        return evaluateAgentExecutionUser(input.node, agents, normalizeSubjectId);
+        return evaluateAgentExecutionUser(input.node, agents);
       }
       if (spec.id === "projection.uses-component") {
         const projections = className === SDK_COMPONENT ? await componentProjections() : await projectionCenter();

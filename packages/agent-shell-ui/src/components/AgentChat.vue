@@ -8,6 +8,7 @@ import { displayQuestions, shellContextKey, shellQuestions, type ShellContext } 
 import { displayLink, type ConversationDisplay } from "../conversation-display";
 import { conversationStreamShell, pageSessionStream } from "../session-run-notices";
 import type { ComposerEntry } from "../page-composer-entry";
+import { latestReportPathInConversation } from "../shortcuts";
 import { registeredConversationItems } from "../view";
 import type {
   ArtifactRendererOverride,
@@ -61,6 +62,9 @@ watch(display, (current, _, onCleanup) => {
 }, { immediate: true });
 
 const items = computed(() => registeredConversationItems(props.conversation));
+const latestReportPath = computed(() =>
+  latestReportPathInConversation(props.conversation.messages, props.conversation.artifacts),
+);
 const artifactRevision = ref(0);
 watch(() => props.conversation.artifacts.map((artifact) => artifact.id).join(":"), () => {
   artifactRevision.value++;
@@ -101,6 +105,16 @@ const questions = shellQuestions(
   computed(() => props.conversation.sending),
   (requestId, text, selectedOption) => props.actions.answerQuestion(requestId, text, selectedOption),
 );
+watch(
+  [() => props.conversation.sessionId, () => props.conversation.pendingQuestions],
+  ([sessionId, pending]) => {
+    display()?.syncPendingQuestions?.(
+      sessionId,
+      new Set(pending.map((item) => item.requestId)),
+    );
+  },
+  { immediate: true },
+);
 provide(shellContextKey, {
   labels: toRef(props, "labels"),
   get workspaceId() { return props.conversation.session?.workspaceId ?? null; },
@@ -129,7 +143,13 @@ provide(shellContextKey, {
     const current = display();
     return current ? displayLink(current, props.pageLinks)(href) : props.pageLinks?.(href) ?? null;
   },
-  questions: displayQuestions(questions, display, () => props.conversation.sessionId, props.panelOperations),
+  questions: displayQuestions(
+    questions,
+    display,
+    () => props.conversation.sessionId,
+    props.panelOperations,
+    { onSettled: () => props.actions.retry() },
+  ),
 });
 </script>
 
@@ -160,6 +180,7 @@ provide(shellContextKey, {
       :description="description"
       :entry="entry"
       :question-dock="display()?.questionDock.value"
+      :latest-report-path="latestReportPath"
       v-model:draft="draft"
       @expand="emit('expand')"
       @send="actions.send"

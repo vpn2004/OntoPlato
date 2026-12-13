@@ -17,9 +17,9 @@ import { productPanelOperationsReadResponseSchema } from "@ontomato/contracts/pa
 import { panelHumanOperationPreparationSchema } from "@ontomato/contracts/panel-agent";
 import { writeBundledAppSdkFixture } from "../../__tests__/fixtures/bundled-app-sdk";
 import { mountEntryDependencyOwner } from "../../__tests__/fixtures/entry-dependency-owner";
-import { installContentLayout } from "../../content/layout";
-import { configureI18n } from "../../i18n";
-import { en, enLocaleMeta } from "../../i18n/locales/en";
+import { createFakeJavaProductStorage } from "../../__tests__/fixtures/java-product-storage";
+import { overrideContentPaths } from "../../content/layout";
+import { en } from "../../i18n/locales/en";
 import { ensureProductPanelsSchema } from "../../infrastructure/postgres-migrations/20261118-product-panels/schema";
 import { ensurePanelOperationsSchema } from "../../infrastructure/postgres-migrations/20261118-panel-operations/schema";
 
@@ -88,10 +88,6 @@ let server: Server;
 let contentRoot: string;
 
 beforeAll(async () => {
-  configureI18n({
-    defaultLocale: "en", appTextLocale: "en", languageSwitchEnabled: false,
-    packs: { en: { ...enLocaleMeta, messages: en } },
-  });
   state.schema = `object_actions_${randomUUID().replaceAll("-", "")}`;
   state.pool = new pg.Pool({ connectionString: database });
   await state.pool.query(`CREATE SCHEMA "${state.schema}"`);
@@ -99,7 +95,7 @@ beforeAll(async () => {
   await ensurePanelOperationsSchema(state.pool);
   contentRoot = await mkdtemp(path.join(os.tmpdir(), "object-actions-"));
   await writeBundledAppSdkFixture(contentRoot);
-  installContentLayout({ runtimeRoot: contentRoot, skillsRoot: contentRoot, prompts: [], knowledgeRoot: contentRoot, runtimeResources: [] });
+  overrideContentPaths({ runtimeRoot: contentRoot, skillsRoot: contentRoot, prompts: [], knowledgeRoot: contentRoot, runtimeResources: [] });
   vi.stubEnv("ONTOMATO_QUERY_SERVICE_TOKEN", "fixture-service");
   const { panelOperationsRouter, productPanelsRouter, productProjectionsRouter } = await import("../routes/product-panels");
 
@@ -108,6 +104,11 @@ beforeAll(async () => {
   mountEntryDependencyOwner(app, { token: "fixture-service", entries: domain => domain === "domain"
     ? [{ entryId: `${use.applicationId}/${use.useId}`, roots: { panelIds: ["panel-orders"], agentIds: [] } }] : [] });
   const grants = new Set<string>();
+  const fakeStorage = createFakeJavaProductStorage();
+  fakeStorage.mount(app, {
+    token: "fixture-service",
+    onUpsert: (_req, { record }) => { grants.add(record.id); },
+  });
   mountCurrentProductDecisions(app, {
     token: "fixture-service", domain: "domain",
     allow: (request, caller) => caller === "alice" &&

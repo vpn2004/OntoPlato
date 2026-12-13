@@ -26,7 +26,7 @@ export function buildWorkbenchPanels(root) {
   const require = createRequire(join(root, "apps/workbench/package.json"));
   const product = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).name;
   execFileSync(process.execPath, [join(root, "apps/workbench/node_modules/@ontomato/apps-sdk/build.mjs"),
-    "web/src/sdk-edition.ts", join(root, "dist/apps-sdk")], {
+    join(root, "dist/apps-sdk")], {
     cwd: join(root, "apps/workbench"), stdio: "inherit",
     env: { ...process.env, APPS_SDK_BUILD: JSON.stringify({ product, release: false }) },
   });
@@ -66,7 +66,7 @@ export function configuration(mode, { root }, inherited = process.env) {
   return { env, tool, args, cwd };
 }
 
-export async function waitForWorkbench(url, timeout = 120_000) {
+export async function waitForWorkbench(url, timeout = 300_000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     try {
@@ -205,5 +205,5 @@ if (
   process.argv[1] &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
-  void runCli({ root: ROOT, runtimeDatabase: "data_agent" });
+  void runCli({ root: ROOT, runtimeDatabase: "ontoplato" });
 }

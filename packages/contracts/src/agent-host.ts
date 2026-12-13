@@ -4,6 +4,7 @@ import { panelObjectIdentitySchema } from "./panel-manifest";
 import { panelCompletedOperationSchema, panelOperationAffectedSchema } from "./panel-operations";
 import { z } from "zod";
 import { pageSkillContextSchema } from "./page-context";
+import { agentAttachmentSupportSchema, userAttachmentsSchema } from "./user-attachments";
 import {
   runtimeMessageRecordSchema,
   runtimeRunSnapshotSchema,
@@ -28,6 +29,16 @@ import {
   runtimeTimestampSchema,
   sessionOriginSchema,
 } from "./agent-runtime-values";
+/** Localized composer shortcut resolved from an agent's bound skills. */
+export const agentSkillShortcutSchema = z
+  .object({
+    id: z.string().min(1).max(160),
+    label: z.string().min(1).max(80),
+    prompt: z.string().min(1).max(2000),
+    promptWithLatestReport: z.string().min(1).max(2000).optional(),
+  })
+  .strict();
+
 /** Application-neutral metadata for the shell's read-only agent selector. */
 export const agentHostAgentSchema = z
   .object({
@@ -40,6 +51,8 @@ export const agentHostAgentSchema = z
     applicationId: z.string().nullable(),
     kind: runtimeKeySchema.optional(),
     workspaceBound: z.boolean().optional(),
+    attachments: agentAttachmentSupportSchema,
+    shortcuts: z.array(agentSkillShortcutSchema).optional(),
   })
   .strict();
 export const agentHostAgentListSchema = z
@@ -167,13 +180,21 @@ export const agentHostSendRequestSchema = z
     message: z.string().refine((v) => v.trim().length > 0),
     replyTo: runtimeIdSchema.optional(),
     selectedOption: z.number().int().nonnegative().optional(),
-    /** Only a new human run can use the binding; steering does not change the running view. */
+    /** Refreshes the conversation's bound live page view; steering updates the binding for subsequent runs without swapping an in-flight run's callback. */
     presentationBinding: presentationBindingSchema.optional(),
     pageSkillContext: pageSkillContextSchema.optional(),
     /** Structured variables supplied by an external workflow or integration. */
     variables: z.record(z.unknown()).optional(),
+    /** Files already uploaded to this conversation's `inputs/`, sent with the message. */
+    attachments: userAttachmentsSchema.optional(),
   })
-  .strict().refine(value => value.selectedOption === undefined || value.replyTo !== undefined, "A selection requires replyTo");
+  .strict()
+  .superRefine((value, context) => {
+    if (value.selectedOption !== undefined && value.replyTo === undefined)
+      context.addIssue({ code: z.ZodIssueCode.custom, message: "A selection requires replyTo" });
+    if (value.attachments !== undefined && value.replyTo !== undefined)
+      context.addIssue({ code: z.ZodIssueCode.custom, message: "An answer to a question carries no attachments" });
+  });
 export const agentHostSendResultSchema = z
   .object({ delivery: agentInputDeliverySchema, input: agentHostMessageSchema, snapshot: agentHostRunSnapshotSchema.nullable(), pendingQuestions: z.array(agentPendingQuestionSchema), replayed: z.boolean() })
   .strict();
@@ -215,6 +236,7 @@ export const agentHostErrorSchema = z
   })
   .strict();
 export const agentHostStreamFrameSchema = runtimeStreamFrameSchema;
+export type AgentSkillShortcut = z.infer<typeof agentSkillShortcutSchema>;
 export type AgentHostAgent = z.infer<typeof agentHostAgentSchema>;
 export type AgentHostAgentList = z.infer<typeof agentHostAgentListSchema>;
 export type AgentHostRun = z.infer<typeof agentHostRunSchema>;

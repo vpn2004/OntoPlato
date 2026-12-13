@@ -1,3 +1,4 @@
+import { panelServerOperation } from "../server-operations";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_SESSION, FAVORITE, RECENT_VISIT, RENAME_AGENT_SESSION } from "@ontomato/contracts/platform-object-types";
 import type { AgentHostRunStatus } from "@ontomato/contracts/agent-host";
@@ -5,10 +6,9 @@ import type { CatalogApplication } from "@ontomato/contracts/platform-identity";
 import type { PanelRecord } from "@ontomato/contracts/panel-projection";
 import type { ProductProjection } from "@ontomato/contracts/product-panels";
 import { assistantStore } from "../../assistant/store";
-import { configureI18n } from "../../../i18n";
 import { HttpError } from "../../../utils/errors";
 import { isFavoriteTarget } from "../../platform-home/service";
-import { en, enLocaleMeta } from "../../../i18n/locales/en";
+import { en } from "../../../i18n/locales/en";
 import type { PanelOperationHost, PanelRecordTarget } from "../server-operations";
 
 const state = vi.hoisted(() => ({
@@ -80,22 +80,12 @@ vi.mock("../../personal-workspace/store", () => ({
   },
 }));
 
-import {
-  agentSessionServerOperations,
-  cleanSessionDisplayTitle,
-  createAgentSessionReadAdapter,
-  formatShortDateTime,
-} from "../agent-session-panel";
+import { cleanSessionDisplayTitle, formatShortDateTime } from "../../assistant/session-display";
+import { createAgentSessionReadAdapter } from "../agent-session-panel";
 import { recentVisitDataReadRegistrations } from "../../personal-workspace/recent-visits";
 import { PanelReadBatchCache } from "../member-path";
 import type { RegisteredDataReadContext } from "../registered-data-read";
 
-configureI18n({
-  defaultLocale: "en",
-  appTextLocale: "en",
-  languageSwitchEnabled: false,
-  packs: { en: { ...enLocaleMeta, messages: en } },
-});
 
 const owner = { domainId: "domain-1", userId: "user-1" };
 const viewer = { token: "tok", locale: "en" };
@@ -154,7 +144,7 @@ describe("platform:AgentSession and platform:RecentVisit panel reads and rename"
 
     expect((await adapter.record(rows[0]!.primaryKey)).fields.running).toBe(true);
 
-    const renameOp = agentSessionServerOperations.find(op => op.handlerRef === RENAME_AGENT_SESSION)!;
+    const renameOp = panelServerOperation(RENAME_AGENT_SESSION);
     const target: PanelRecordTarget = { kind: "object", objectType: AGENT_SESSION, primaryKey: "11111111-1111-4111-8111-111111111111" };
     const result = await renameOp.execute(host, target as never, { title: "Q4 Board Review" }, "i-1");
     expect(result).toMatchObject({

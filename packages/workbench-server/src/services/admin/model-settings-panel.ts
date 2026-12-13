@@ -10,13 +10,10 @@ import {
   modelConnectionWriteSchema,
   modelEntrySchema,
   modelNameSchema,
-  modelSelectionSchema,
   modelProviderSchema,
   modelSettingsSchema,
   modelSettingsWriteSchema,
-  ontologyAgentModelSchema,
-  ontologyAgentModelsSchema,
-  ontologyAgentModelWriteSchema,
+  defaultApiBase,
   requiresApiBase,
   supportsEmbeddings,
   type ModelDescription,
@@ -24,113 +21,49 @@ import {
   type ModelConnection,
   type ModelConnectionWrite,
   type ModelEntry,
-  type ModelOverrides,
   type ModelProvider,
-  type ModelSelection,
-  type ReasoningSelection,
   type ModelSettingsData,
-  type ModelSettingsWrite,
-  type OntologyAgentModel,
 } from "@ontomato/contracts/model-settings";
-import {
-  runtimeModelDiscoveryRequestSchema,
-  runtimeModelDiscoveryResponseSchema,
-  runtimeModelTestRequestSchema,
-  runtimeModelTestResponseSchema,
-} from "@ontomato/contracts/runtime-model-test";
 import { runtimeJsonObjectSchema, type RuntimeJsonValue } from "@ontomato/contracts/agent-runtime-values";
 import type { FormFieldError, PanelFormOption } from "@ontomato/contracts/form-fields";
-import { DATA_QUERY_GATEWAY } from "@ontomato/contracts/panel-client-requests";
-import { panelFormTargetSchema } from "@ontomato/contracts/panel-manifest";
 import {
-  panelFormSaveInputSchema,
   panelFormValuesSchema,
   type PanelFormDescription,
   type PanelFormField,
   type PanelFormRequest,
 } from "@ontomato/contracts/panel-projection";
 import {
-  ADD_MODEL_ENTRY,
-  DELETE_MODEL_CONNECTION,
-  DELETE_MODEL_ENTRY,
-  DISCOVER_MODEL_CONNECTION,
   MODEL_CONNECTION,
   MODEL_ENTRY,
   MODEL_USAGE,
-  PAUSE_VECTOR_REBUILD,
-  REBUILD_VECTORS,
-  TEST_MODEL_CONNECTION,
 } from "@ontomato/contracts/platform-object-types";
 import { tForLocale } from "../../i18n";
-import { RuntimeClient } from "../../infrastructure/agent-runtime/client";
+import { zodIssuesToFieldErrors } from "../../utils/zod-field-errors";
 import { HttpError } from "../../utils/errors";
 import { cachedZodToRuntimeJsonSchema } from "../../utils/zod-json-schema";
-import {
-  affected,
-  ownerEnvelopeSchema,
-  ownerWriteFailure,
-  type DataQueryOperationHost,
-} from "../product-panels/data-query-operations";
-import { readViaJava, type JavaPanelRead } from "../product-panels/java-panel-reads";
+import type { JavaPanelRead } from "../product-panels/java-panel-reads";
 import { defaultReadRegistration, ownerFactsRegistration, ownerReadRegistration, readyPayload, type RegisteredDataReadContext, type RegisteredDataReadRegistration } from "../product-panels/registered-data-read";
-import { operationHost } from "../product-panels/operation-host";
-import type {
-  PanelImpactInspector,
-  PanelOperationActor,
-  PanelOperationHost,
-  PanelOperationTarget,
-  PanelReadServerOperation,
-  PanelRecordTarget,
-  PanelServerOperation,
-  SinglePanelOperationOutcome,
-} from "../product-panels/server-operations";
 
 /*
- * Domain model settings owner for the two platform-admin built-in panels (`model-connections` and `model-usage`).
- * Java's `ModelSettingsController` and `BusinessConfigController` authorize settings reads, writes, discovery, and tests.
+ * Model forms render the facts supplied by the Java settings owner.
  */
 
-const DOMAIN_KEY = "domain";
-const SAVE_CONNECTION_OP = `${MODEL_CONNECTION}.save`;
-const SAVE_MODEL_OP = `${MODEL_ENTRY}.save`;
-const SAVE_USAGE_OP = `${MODEL_USAGE}.save`;
-const BACKGROUND_TASK_KINDS = ["quality", "describe", "explain", "metric"] as const;
-type BackgroundTaskKind = (typeof BACKGROUND_TASK_KINDS)[number];
-const NO_MODEL_SELECTED = "@none";
+const REQUIRED_API_BASE_PLACEHOLDERS: Partial<Record<ModelProvider, string>> = {
+  azure: "https://<resource>.openai.azure.com",
+  custom_openai: "https://api.example.com/v1",
+};
 
-function isBackgroundTaskKind(kind: string): kind is BackgroundTaskKind {
-  return (BACKGROUND_TASK_KINDS as readonly string[]).includes(kind);
-}
-
-function ontologyAgentDisplayName(agent: OntologyAgentModel, locale?: string): string {
-  if (isBackgroundTaskKind(agent.kind)) {
-    return tForLocale(locale, `panels.modelSettings.usage.tasks.${agent.kind}.label`);
-  }
-  return tForLocale(locale, `panels.agentDefinition.${agent.kind}Name`);
-}
-
-function decodeOptionalModelSelection(value: unknown): unknown {
-  return value === null || value === undefined || value === "" || value === NO_MODEL_SELECTED ? null : value;
-}
-
-/** Per-provider UI labels and default base URL placeholders. Validation rules live in `@ontomato/contracts/model-settings`. */
+/** Per-provider UI labels and base URL placeholders sourced from `@ontomato/contracts/model-settings`. */
 export const PROVIDER_SPECS: Record<ModelProvider, {
   labelKey: string;
   apiBasePlaceholder: string;
-}> = {
-  openai: { labelKey: "panels.modelSettings.providers.openai", apiBasePlaceholder: "https://api.openai.com/v1" },
-  azure: { labelKey: "panels.modelSettings.providers.azure", apiBasePlaceholder: "https://<resource>.openai.azure.com" },
-  bigmodel: { labelKey: "panels.modelSettings.providers.bigmodel", apiBasePlaceholder: "https://open.bigmodel.cn/api/paas/v4" },
-  volcengine: { labelKey: "panels.modelSettings.providers.volcengine", apiBasePlaceholder: "https://ark.cn-beijing.volces.com/api/v3" },
-  deepseek: { labelKey: "panels.modelSettings.providers.deepseek", apiBasePlaceholder: "https://api.deepseek.com" },
-  dashscope: { labelKey: "panels.modelSettings.providers.dashscope", apiBasePlaceholder: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
-  moonshot: { labelKey: "panels.modelSettings.providers.moonshot", apiBasePlaceholder: "https://api.moonshot.cn/v1" },
-  custom_openai: { labelKey: "panels.modelSettings.providers.custom_openai", apiBasePlaceholder: "https://api.example.com/v1" },
-  anthropic: { labelKey: "panels.modelSettings.providers.anthropic", apiBasePlaceholder: "https://api.anthropic.com" },
-  gemini: { labelKey: "panels.modelSettings.providers.gemini", apiBasePlaceholder: "https://generativelanguage.googleapis.com/v1beta" },
-};
-
-const vectorRebuildAvailabilitySchema = z.object({ canRebuild: z.boolean() });
+}> = Object.fromEntries(modelProviderSchema.options.map((provider) => [
+  provider,
+  {
+    labelKey: `panels.modelSettings.providers.${provider}`,
+    apiBasePlaceholder: defaultApiBase(provider) ?? REQUIRED_API_BASE_PLACEHOLDERS[provider] ?? "",
+  },
+])) as Record<ModelProvider, { labelKey: string; apiBasePlaceholder: string }>;
 
 const headerRowSchema = z.object({ name: z.string(), value: z.string() }).strict();
 const connectionFormValuesSchema = z.object({
@@ -175,161 +108,19 @@ const modelFormValuesSchema = z.object({
 }).strict();
 type ModelFormValues = z.infer<typeof modelFormValuesSchema>;
 
-const usageFormValuesSchema = z.object({
-  defaultSelection: modelSelectionSchema.optional(),
-  embeddingModel: z.string().nullable().optional(),
-  taskSelections: z.record(modelSelectionSchema).optional(),
-}).strict();
-
-const saveInputSchema = panelFormSaveInputSchema.omit({ revision: true }).strict();
-const emptyInputSchema = z.object({}).strict();
-const savedKeySchema = z.object({ id: z.string().min(1) }).strict();
-
-const connectionTargetSchema = z.object({
-  kind: z.literal("object"),
-  objectType: z.literal(MODEL_CONNECTION),
-  primaryKey: modelConnectionNameSchema,
-}).strict();
-const connectionSaveTargetSchema = z.discriminatedUnion("kind", [connectionTargetSchema, panelFormTargetSchema.options[1]]);
-const modelTargetSchema = z.object({
-  kind: z.literal("object"),
-  objectType: z.literal(MODEL_ENTRY),
-  primaryKey: modelNameSchema,
-}).strict();
-const usageTargetSchema = z.object({
-  kind: z.literal("object"),
-  objectType: z.literal(MODEL_USAGE),
-  primaryKey: z.literal(DOMAIN_KEY),
-}).strict();
-
-const discoverInputSchema = z.object({
-  draft: panelFormValuesSchema,
-  parameters: runtimeJsonObjectSchema.optional(),
-}).strict();
-const draftTestInputSchema = z.object({
-  draft: panelFormValuesSchema,
-  parameters: z.object({
-    modelName: modelNameSchema,
-    prompt: z.string().optional(),
-  }).strict(),
-}).strict();
-const rowTestInputSchema = z.object({
-  modelName: modelNameSchema,
-  prompt: z.string().optional(),
-}).strict();
-const testInputSchema = z.union([draftTestInputSchema, rowTestInputSchema]);
-
-async function requestOwnerEnvelope(
-  host: DataQueryOperationHost,
-  path: string,
-  body?: unknown,
-  method?: "GET" | "POST" | "PUT",
-) {
-  const init = body === undefined
-    ? { method: method ?? "GET" }
-    : { method: method ?? "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
-  const response = await host.request(`${DATA_QUERY_GATEWAY}${path}`, init);
-  const envelope = ownerEnvelopeSchema.parse(await response.json());
-  const { status } = response;
-  if (status === 401 || status === 403) {
-    const code = typeof envelope.code === "string" ? envelope.code : (status === 401 ? "UNAUTHENTICATED" : "FORBIDDEN");
-    throw new HttpError(status, envelope.message ?? `Owner request failed: ${path}`, code);
-  }
-  return { status, envelope };
-}
-
-async function ownerData<T>(
-  host: DataQueryOperationHost,
-  path: string,
-  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
-  body?: unknown,
-): Promise<T> {
-  const { status, envelope } = await requestOwnerEnvelope(host, path, body);
-  if (!envelope.success) {
-    const failure = ownerWriteFailure(envelope, "MODEL_SETTINGS_UNAVAILABLE", `Owner request failed: ${path}`);
-    throw new HttpError(status >= 400 ? status : 422, failure.message, failure.code);
-  }
-  return schema.parse(envelope.data);
-}
-
-async function ownerWrite(
-  host: DataQueryOperationHost,
-  path: string,
-  body: unknown,
-  failureCode: string,
-  fallbackMessage: string,
-): Promise<{ ok: true; data: unknown } | { ok: false; outcome: Extract<SinglePanelOperationOutcome, { kind: "refusal" | "failure" }> }> {
-  const { envelope } = await requestOwnerEnvelope(host, path, body);
-  if (!envelope.success) return { ok: false, outcome: ownerWriteFailure(envelope, failureCode, fallbackMessage) };
-  return { ok: true, data: envelope.data };
-}
-
-async function readSettings(host: DataQueryOperationHost): Promise<ModelSettingsData> {
-  return ownerData(host, "/model-settings", modelSettingsSchema);
-}
-
-async function saveSettings(
-  host: DataQueryOperationHost,
-  write: ModelSettingsWrite,
-): Promise<{ ok: true; data: ModelSettingsData } | { ok: false; outcome: Extract<SinglePanelOperationOutcome, { kind: "refusal" | "failure" }> }> {
-  const result = await ownerWrite(host, "/model-settings/save", write, "MODEL_SETTINGS_SAVE_FAILED", "Unable to save model settings");
-  if (!result.ok) return result;
-  return { ok: true, data: modelSettingsSchema.parse(result.data) };
-}
-
-async function readOntologyAgents(host: DataQueryOperationHost): Promise<OntologyAgentModel[]> {
-  return (await ownerData(host, "/ontology/ai/agent-models", ontologyAgentModelsSchema)).agents;
-}
-
-async function saveOntologyAgentModel(
-  host: DataQueryOperationHost,
-  agentId: string,
-  modelSelection: ModelSelection,
-): Promise<{ ok: true; data: OntologyAgentModel } | { ok: false; outcome: Extract<SinglePanelOperationOutcome, { kind: "refusal" | "failure" }> }> {
-  const body = ontologyAgentModelWriteSchema.parse({ modelSelection });
-  const { envelope } = await requestOwnerEnvelope(
-    host,
-    `/ontology/ai/agent-models/${encodeURIComponent(agentId)}`,
-    body,
-    "PUT",
-  );
-  if (!envelope.success) {
-    return { ok: false, outcome: ownerWriteFailure(envelope, "MODEL_SETTINGS_SAVE_FAILED", "Unable to save task model selection") };
-  }
-  return { ok: true, data: ontologyAgentModelSchema.parse(envelope.data) };
-}
-
-function issueCode(issue: z.ZodIssue): FormFieldError["code"] {
-  if (
-    issue.code === z.ZodIssueCode.invalid_enum_value
-    || issue.code === z.ZodIssueCode.invalid_literal
-    || issue.code === z.ZodIssueCode.invalid_union_discriminator
-  ) {
-    return "invalid_option";
-  }
-  if (issue.code === z.ZodIssueCode.invalid_type) {
-    if (issue.received === "undefined" || issue.received === "null") return "required";
-    if (issue.expected === "number") return "invalid_number";
-    if (issue.expected === "array") return "invalid_array";
-    if (issue.expected === "object") return "invalid_object";
-  }
-  if (issue.code === z.ZodIssueCode.too_small && issue.type === "string" && issue.minimum === 1) return "required";
-  if ((issue.code === z.ZodIssueCode.too_small || issue.code === z.ZodIssueCode.too_big) && issue.type === "number") {
-    return "invalid_number";
-  }
-  if (issue.code === z.ZodIssueCode.too_big && issue.type === "string") return "value_too_long";
-  return "invalid_format";
-}
-
 function mapZodIssues(
   issues: readonly z.ZodIssue[],
-  fieldFor: (path: readonly (string | number)[]) => string = (path) => `/${path.join("/")}`,
+  fieldFor: (path: readonly (string | number)[]) => string | undefined = (path) => `/${path.join("/")}`,
+  locale?: string,
 ): FormFieldError[] {
-  return issues.map((issue) => ({
-    field: fieldFor(issue.path),
-    code: issueCode(issue),
-    message: issue.message,
-  }));
+  return zodIssuesToFieldErrors(issues, { locale, fieldFor, issueMessages: "panels.modelSettings.errors" });
+}
+
+/** A format error on a field this panel explains in its own words. */
+function withFormatMessage(errors: readonly FormFieldError[], field: string, key: string, locale?: string): FormFieldError[] {
+  return errors.map((error) => error.field === field && error.code === "invalid_format"
+    ? { ...error, message: tForLocale(locale, `panels.modelSettings.errors.${key}`) }
+    : error);
 }
 
 function parseExtraHeaders(rawHeaders: unknown, locale?: string): {
@@ -343,7 +134,7 @@ function parseExtraHeaders(rawHeaders: unknown, locale?: string): {
   if (!rows.success) {
     return {
       headerIndexByName,
-      errors: mapZodIssues(rows.error.issues, (path) => `/extraHeaders${path.length ? `/${path.join("/")}` : ""}`),
+      errors: mapZodIssues(rows.error.issues, (path) => `/extraHeaders${path.length ? `/${path.join("/")}` : ""}`, locale),
     };
   }
   const errors: FormFieldError[] = [];
@@ -411,7 +202,7 @@ function parseConnectionDraft(
   if (creating) {
     const parsedName = modelConnectionNameSchema.safeParse(values.name);
     if (!parsedName.success) {
-      errors.push(...mapZodIssues(parsedName.error.issues, () => "/name"));
+      errors.push(...withFormatMessage(mapZodIssues(parsedName.error.issues, () => "/name", locale), "/name", "connectionNameFormat", locale));
     } else if (Object.hasOwn(settings.connections, parsedName.data)) {
       errors.push({
         field: "/name",
@@ -432,13 +223,11 @@ function parseConnectionDraft(
     apiKey: connectionDraftApiKey(values.apiKey, existingName === null ? undefined : settings.connections[existingName]),
   });
   if (!parsed.success) {
-    for (const issue of parsed.error.issues) {
-      const field = issue.path.length > 0 ? `/${issue.path.join("/")}` : "/apiKey";
-      const code = issue.code === z.ZodIssueCode.custom && issue.path[0] === "apiBase" && apiBase === undefined
-        ? "required"
-        : issueCode(issue);
-      errors.push({ field, code, message: issue.message });
-    }
+    errors.push(...withFormatMessage(mapZodIssues(
+      parsed.error.issues,
+      (path) => (path.length > 0 ? `/${path.join("/")}` : "/apiKey"),
+      locale,
+    ), "/apiBase", "invalidUrl", locale));
   }
 
   if (!creating && existingName && parsed.success && !supportsEmbeddings(parsed.data.provider)) {
@@ -460,7 +249,7 @@ function buildConnectionForm(
   creating: boolean,
   existingName: string | null,
   settings: ModelSettingsData,
-  inputs: Pick<PanelFormRequest, "values">,
+  inputs: Partial<Pick<PanelFormRequest, "values" | "changedField">>,
   locale?: string,
 ): PanelFormDescription {
   const baseValues: ConnectionFormValues = creating
@@ -538,8 +327,7 @@ function buildConnectionForm(
 
   ];
 
-  // Report errors only once the user has started editing (or on existing invalid values).
-  const errors = inputs.values ? evaluated.errors : [];
+  const errors = inputs.values ? [...evaluated.errors] : [];
   return {
     values: evaluated.values as Record<string, RuntimeJsonValue>,
     fields,
@@ -598,23 +386,6 @@ function normalizeDraftDirectoryValues(raw: Record<string, unknown>, changedFiel
     .map(field => [field, null])) };
 }
 
-async function normalizeSavedOverrides(
-  host: PanelOperationHost, target: { kind: "connection" | "model"; name: string }, entry: ModelEntry,
-): Promise<ModelEntry> {
-  if (entry.type !== "chat" || !entry.overrides) return entry;
-  const { owner, credentials } = host.executor;
-  const { results } = await readViaJava(owner, [{
-    source: { kind: "direct" },
-    call: { type: MODEL_CONNECTION, name: "describe", parameters: { target, model: entry } },
-  }], credentials);
-  const { description } = modelDescriptionResponseSchema.parse(readyPayload(results[0]!).payload);
-  const baseline = directoryValues(description);
-  const overrides = Object.fromEntries(Object.entries(entry.overrides)
-    .filter(([key, value]) => !sameDirectoryValue(value, baseline[key as keyof ModelOverrides])));
-  const { overrides: _overrides, ...model } = entry;
-  return Object.keys(overrides).length ? { ...model, overrides } : model;
-}
-
 function parseModelEntryDraft(raw: Record<string, unknown>, connectionName: string, locale?: string) {
   const defined = (value: unknown) => value !== null && value !== undefined;
   const errors: FormFieldError[] = [];
@@ -623,12 +394,16 @@ function parseModelEntryDraft(raw: Record<string, unknown>, connectionName: stri
   let additionalRequestParameters: RuntimeJsonValue | undefined;
   const requestParameters = z.string().optional().safeParse(raw.additionalRequestParameters);
   if (!requestParameters.success) {
-    errors.push(...mapZodIssues(requestParameters.error.issues, () => "/additionalRequestParameters"));
+    errors.push(...mapZodIssues(requestParameters.error.issues, () => "/additionalRequestParameters", locale));
   } else if (requestParameters.data?.trim()) {
     try {
       additionalRequestParameters = JSON.parse(requestParameters.data);
-    } catch (error) {
-      errors.push({ field: "/additionalRequestParameters", code: "invalid_format", message: (error as SyntaxError).message });
+    } catch {
+      errors.push({
+        field: "/additionalRequestParameters",
+        code: "invalid_format",
+        message: tForLocale(locale, "validation.field.invalidJson"),
+      });
     }
   }
   const overrides = {
@@ -670,7 +445,7 @@ function parseModelEntryDraft(raw: Record<string, unknown>, connectionName: stri
         return `/extraHeaders/${headers.headerIndexByName.get(second)}/value`;
       if (first === "overrides") return `/${second}`;
       return `/${path.length ? path.join("/") : "type"}`;
-    }));
+    }, locale));
   }
 
   return { parsedEntry, errors };
@@ -692,7 +467,7 @@ function parseModelDraft(
   const parsedName = modelNameSchema.safeParse(raw.name);
   let modelName = "";
   if (!parsedName.success) {
-    errors.push(...mapZodIssues(parsedName.error.issues, () => "/name"));
+    errors.push(...mapZodIssues(parsedName.error.issues, () => "/name", locale));
   } else if (parsedName.data !== existingModelName && Object.hasOwn(settings.models, parsedName.data)) {
     errors.push({
       field: "/name",
@@ -714,16 +489,9 @@ function parseModelDraft(
       embeddingModel: null,
     });
     if (!check.success) {
-      for (const issue of check.error.issues) {
-        if (issue.path[0] === "models" && issue.path[1] === modelName && issue.path.length > 2) {
-          const rest = issue.path.slice(2);
-          errors.push({
-            field: `/${rest.join("/")}`,
-            code: rest[0] === "type" ? "invalid_option" : issueCode(issue),
-            message: issue.message,
-          });
-        }
-      }
+      errors.push(...mapZodIssues(check.error.issues, (path) => (
+        path[0] === "models" && path[1] === modelName && path.length > 2 ? `/${path.slice(2).join("/")}` : undefined
+      ), locale));
     }
   }
 
@@ -1074,7 +842,7 @@ function buildModelForm(
     },
   ];
 
-  const errors = inputs.values ? evaluated.errors : [];
+  const errors = inputs.values ? [...evaluated.errors] : [];
   return {
     values: {
       ...draftValues,
@@ -1099,7 +867,7 @@ function buildModelForm(
   };
 }
 
-type ModelSettingsReadParams = Pick<PanelFormRequest, "values"> & { primaryKey: string };
+type ModelSettingsReadParams = Partial<Pick<PanelFormRequest, "values" | "changedField">> & { primaryKey: string };
 
 function presentModelConnectionForms(locale?: string) {
   return {
@@ -1109,15 +877,16 @@ function presentModelConnectionForms(locale?: string) {
       return buildConnectionForm(false, primaryKey, settings, inputs, locale);
     },
 
-    createForm(settings: ModelSettingsData, inputs: Pick<PanelFormRequest, "values">): PanelFormDescription {
+    createForm(settings: ModelSettingsData, inputs: Partial<Pick<PanelFormRequest, "values" | "changedField">>): PanelFormDescription {
       return buildConnectionForm(true, null, settings, inputs, locale);
     },
   };
 }
 
-function modelSettingsFormInputs(params: Record<string, unknown>): Pick<PanelFormRequest, "values"> {
+function modelSettingsFormInputs(params: Record<string, unknown>): Partial<Pick<PanelFormRequest, "values" | "changedField">> {
   const values = panelFormValuesSchema.optional().parse(params.values);
-  return { values };
+  const changedField = z.string().nullish().parse(params.changedField);
+  return { values, changedField: changedField ?? null };
 }
 
 function prepareModelSettingsRead(
@@ -1137,709 +906,6 @@ function prepareModelSettingsRead(
     present: (payload: unknown) => render(modelSettingsSchema.parse(payload), { primaryKey: primaryKey!, ...inputs }),
   };
 }
-
-function usageFormValues(
-  settings: ModelSettingsData,
-  agents: readonly OntologyAgentModel[],
-): z.infer<typeof usageFormValuesSchema> {
-  return {
-    defaultSelection: {
-      modelId: settings.defaultModel,
-      ...(settings.defaultReasoningLevel !== undefined && { reasoningLevel: settings.defaultReasoningLevel }),
-    },
-    embeddingModel: settings.embeddingModel ?? NO_MODEL_SELECTED,
-    taskSelections: Object.fromEntries(agents.map(({ kind, modelSelection }) => [kind, modelSelection])),
-  };
-}
-
-function unsupportedReasoning(level: unknown, levels: readonly ReasoningSelection[]) {
-  return level != null && level !== "default" && !levels.some(option => option === level);
-}
-
-function reasoningError(field: string, locale?: string): FormFieldError {
-  return { field, code: "invalid_option", message: tForLocale(locale, "panels.modelSettings.usage.reasoningUnavailable") };
-}
-
-/** The usage form field a settings or selection issue belongs to: each chat selection is one field. */
-function usageField(path: readonly (string | number)[]) {
-  if (path[0] === "taskSelections") return `/taskSelections/${path[1]}`;
-  if (path[0] === "defaultModel" || path[0] === "defaultReasoningLevel") return "/defaultSelection";
-  return `/${path[0]}`;
-}
-
-async function parseUsageDraft(
-  raw: Record<string, unknown>,
-  settings: ModelSettingsData,
-  agents: readonly OntologyAgentModel[],
-  runtime: RuntimeClient,
-  submittedFields?: readonly string[],
-  locale?: string,
-): Promise<{
-  next?: ModelSettingsWrite;
-  taskUpdates: Array<{ agent: OntologyAgentModel; selection: ModelSelection }>;
-  errors: FormFieldError[];
-}> {
-  const taskUpdates: Array<{ agent: OntologyAgentModel; selection: ModelSelection }> = [];
-  const form = usageFormValuesSchema.safeParse(raw);
-  if (!form.success) {
-    return {
-      taskUpdates,
-      errors: form.error.issues.map(issue => ({ field: usageField(issue.path), code: "invalid_option", message: issue.message })),
-    };
-  }
-  const submitted = (field: string, parent?: string) => submittedFields === undefined
-    || submittedFields.includes(field) || (parent !== undefined && submittedFields.includes(parent));
-  const { defaultSelection, embeddingModel, taskSelections } = form.data;
-  // A submitted selection left out of the values was cleared: no default model, or following the domain default.
-  const chat = submitted("/defaultSelection")
-    ? defaultSelection ?? { modelId: null }
-    : { modelId: settings.defaultModel, reasoningLevel: settings.defaultReasoningLevel };
-  const checked = modelSettingsWriteSchema.safeParse({
-    ...settingsWriteFromData(settings),
-    defaultModel: chat.modelId,
-    defaultReasoningLevel: chat.modelId === null ? undefined : chat.reasoningLevel,
-    embeddingModel: submitted("/embeddingModel") ? decodeOptionalModelSelection(embeddingModel) : settings.embeddingModel,
-  });
-  if (!checked.success) {
-    return {
-      taskUpdates,
-      errors: checked.error.issues.map(issue => ({
-        field: usageField(issue.path),
-        code: issue.code === z.ZodIssueCode.custom ? "invalid_option" : issueCode(issue),
-        message: issue.message,
-      })),
-    };
-  }
-
-  const errors: FormFieldError[] = [];
-  const next = checked.data;
-  const levelsFor = (name: string | null) => name === null ? [] : settings.descriptions?.[name]?.levels ?? [];
-  if ((next.defaultModel !== settings.defaultModel || next.defaultReasoningLevel !== settings.defaultReasoningLevel)
-    && unsupportedReasoning(next.defaultReasoningLevel, levelsFor(next.defaultModel))) {
-    errors.push(reasoningError("/defaultSelection", locale));
-  }
-
-  const drafts = agents.map(agent => {
-    const path = `/taskSelections/${agent.kind}`;
-    const incoming = submittedFields === undefined ? taskSelections?.[agent.kind]
-      : submitted(path, "/taskSelections") ? taskSelections?.[agent.kind] ?? { modelId: null } : undefined;
-    return { agent, previous: agent.modelSelection, selection: incoming ?? agent.modelSelection, path };
-  });
-  const changed = (selection: ModelSelection, previous: ModelSelection) =>
-    selection.modelId !== previous.modelId || selection.reasoningLevel !== previous.reasoningLevel;
-  const explicit = [...new Set(drafts.flatMap(({ selection, previous }) =>
-    selection.modelId !== null && changed(selection, previous) ? [selection.modelId] : []))];
-  const checks = explicit.length === 0 ? []
-    : await runtime.checkChatModelSelections(explicit.map(modelId => ({ modelId })));
-  const allowed = new Map(explicit.map((modelId, index) => [modelId, checks[index]!.modelAllowed]));
-  for (const { agent, previous, selection, path } of drafts) {
-    const updated = changed(selection, previous);
-    if (updated && selection.modelId !== null && !allowed.get(selection.modelId)) {
-      errors.push({
-        field: path,
-        code: "invalid_option",
-        message: tForLocale(locale, "panels.modelSettings.usage.missingWarning", { name: selection.modelId }),
-      });
-      continue;
-    }
-    // Following the domain default takes its level too; only a named model takes a level of its own.
-    if (updated && selection.modelId === null && selection.reasoningLevel !== undefined) {
-      errors.push({ field: path, code: "invalid_option", message: tForLocale(locale, "panels.modelSettings.usage.followLevelUnavailable") });
-      continue;
-    }
-    if (updated && selection.modelId !== null && unsupportedReasoning(selection.reasoningLevel, levelsFor(selection.modelId))) {
-      errors.push(reasoningError(path, locale));
-      continue;
-    }
-    if (updated) taskUpdates.push({ agent, selection });
-  }
-
-  return { next, taskUpdates, errors };
-}
-
-function buildConnectionDraftFromForm(
-  draft: Record<string, unknown>,
-  settings: ModelSettingsData,
-): { connectionName: string; connection: ModelConnectionWrite } {
-  const apiBase = draft.apiBase === "" || draft.apiBase === null || draft.apiBase === undefined
-    ? undefined
-    : draft.apiBase;
-  const saved = typeof draft.name === "string" ? settings.connections[draft.name] : undefined;
-  const parsed = runtimeModelDiscoveryRequestSchema.safeParse({
-    connectionName: draft.name,
-    connection: {
-      provider: draft.provider,
-      ...(apiBase !== undefined ? { apiBase } : {}),
-      apiKey: connectionDraftApiKey(draft.apiKey, saved),
-    },
-  });
-  if (!parsed.success) {
-    throw new HttpError(400, parsed.error.issues[0]?.message ?? "Invalid connection draft", "INVALID_REQUEST");
-  }
-  return { connectionName: parsed.data.connectionName, connection: parsed.data.connection };
-}
-
-const deleteConnectionImpact: PanelImpactInspector = {
-  handlerRef: `${DELETE_MODEL_CONNECTION}.inspect-impact`,
-  async inspect(host, calls) {
-    const target = calls[0]!.target as PanelRecordTarget;
-    const [settings, agents] = await Promise.all([
-      readSettings(host),
-      readOntologyAgents(host),
-    ]);
-    const removedModels = modelsForConnection(settings, target.primaryKey).map(([name]) => name);
-    const removedSet = new Set(removedModels);
-    const notes: string[] = [];
-    if (removedModels.length > 0) {
-      notes.push(tForLocale(host.locale, "panels.modelSettings.impact.connectionModels", { count: removedModels.length }));
-    }
-    if (settings.defaultModel && removedSet.has(settings.defaultModel)) {
-      notes.push(tForLocale(host.locale, "panels.modelSettings.impact.clearsDefaultChat", { name: settings.defaultModel }));
-    }
-    if (settings.embeddingModel && removedSet.has(settings.embeddingModel)) {
-      notes.push(tForLocale(host.locale, "panels.modelSettings.impact.clearsEmbedding", { name: settings.embeddingModel }));
-    }
-    const affectedAgents = agents.filter((agent) => agent.modelSelection.modelId && removedSet.has(agent.modelSelection.modelId));
-    if (affectedAgents.length > 0) {
-      notes.push(tForLocale(host.locale, "panels.modelSettings.impact.affectedAgents", { names: affectedAgents.map((a) => ontologyAgentDisplayName(a, host.locale)).join(", ") }));
-    }
-    const base = tForLocale(host.locale, "panels.modelSettings.impact.deleteConnection", { name: target.primaryKey });
-    return {
-      summary: notes.length > 0 ? `${base} ${notes.join(" ")}` : base,
-      objects: [{ target: { objectType: MODEL_CONNECTION, primaryKey: target.primaryKey }, label: target.primaryKey }],
-      total: 1,
-    };
-  },
-};
-
-const deleteModelImpact: PanelImpactInspector = {
-  handlerRef: `${DELETE_MODEL_ENTRY}.inspect-impact`,
-  async inspect(host, calls) {
-    const target = calls[0]!.target as PanelRecordTarget;
-    const [settings, agents] = await Promise.all([
-      readSettings(host),
-      readOntologyAgents(host),
-    ]);
-    const notes: string[] = [];
-    if (settings.defaultModel === target.primaryKey) {
-      notes.push(tForLocale(host.locale, "panels.modelSettings.impact.clearsDefaultChat", { name: target.primaryKey }));
-    }
-    if (settings.embeddingModel === target.primaryKey) {
-      notes.push(tForLocale(host.locale, "panels.modelSettings.impact.clearsEmbedding", { name: target.primaryKey }));
-    }
-    const affectedAgents = agents.filter((agent) => agent.modelSelection.modelId === target.primaryKey);
-    if (affectedAgents.length > 0) {
-      notes.push(tForLocale(host.locale, "panels.modelSettings.impact.affectedAgents", { names: affectedAgents.map((a) => ontologyAgentDisplayName(a, host.locale)).join(", ") }));
-    }
-    const base = tForLocale(host.locale, "panels.modelSettings.impact.deleteModel", { name: target.primaryKey });
-    return {
-      summary: notes.length > 0 ? `${base} ${notes.join(" ")}` : base,
-      objects: [{ target: { objectType: MODEL_ENTRY, primaryKey: target.primaryKey }, label: target.primaryKey }],
-      total: 1,
-    };
-  },
-};
-
-const saveModelImpact: PanelImpactInspector = {
-  handlerRef: `${SAVE_MODEL_OP}.inspect-impact`,
-  async inspect(host, calls) {
-    const call = calls[0]!;
-    if (!call.target || call.target.kind !== "object") return null;
-    const currentName = call.target.primaryKey;
-    const [settings, agents] = await Promise.all([
-      readSettings(host),
-      readOntologyAgents(host),
-    ]);
-    const existing = settings.models[currentName];
-    if (!existing) return null;
-    const { values } = saveInputSchema.parse(call.input);
-    const evaluated = parseModelDraft(
-      { ...toModelFormValues(currentName, existing), ...values },
-      existing.connection,
-      currentName,
-      settings,
-      host.locale,
-    );
-    if (!evaluated.entry) return null;
-    const nextName = evaluated.modelName;
-    const nextEntry = evaluated.entry;
-    const notes: string[] = [];
-    if (nextEntry.type !== existing.type) {
-      if (settings.defaultModel === currentName && nextEntry.type !== "chat") {
-        notes.push(tForLocale(host.locale, "panels.modelSettings.impact.clearsDefaultChat", { name: currentName }));
-      }
-      if (settings.embeddingModel === currentName && nextEntry.type !== "embedding") {
-        notes.push(tForLocale(host.locale, "panels.modelSettings.impact.clearsEmbedding", { name: currentName }));
-      }
-    }
-    if (
-      existing.type === "embedding" &&
-      nextEntry.type === "embedding" &&
-      settings.embeddingModel === currentName &&
-      nextEntry.dimensions !== existing.dimensions
-    ) {
-      notes.push(tForLocale(host.locale, "panels.modelSettings.impact.embeddingDimensionsChanged"));
-    }
-    if (nextName !== currentName) {
-      const affectedAgents = agents.filter((agent) => agent.modelSelection.modelId === currentName);
-      if (affectedAgents.length > 0) {
-        notes.push(tForLocale(host.locale, "panels.modelSettings.impact.renameAffectsAgents", {
-          from: currentName,
-          to: nextName,
-          names: affectedAgents.map((a) => ontologyAgentDisplayName(a, host.locale)).join(", "),
-        }));
-      }
-    }
-    if (notes.length === 0) return null;
-    return {
-      summary: notes.join(" "),
-      objects: [{ target: { objectType: MODEL_ENTRY, primaryKey: currentName }, label: currentName }],
-      total: 1,
-    };
-  },
-};
-
-const saveUsageImpact: PanelImpactInspector = {
-  handlerRef: `${SAVE_USAGE_OP}.inspect-impact`,
-  async inspect(host, calls) {
-    const settings = await readSettings(host);
-    const { values, submittedFields } = saveInputSchema.parse(calls[0]!.input);
-    const evaluated = await parseUsageDraft(values, settings, [],
-      new RuntimeClient(host.executor.owner.domainId), submittedFields, host.locale);
-    if (!evaluated.next || evaluated.errors.length > 0) return null;
-    const nextDefault = evaluated.next.defaultModel;
-    const nextEmbedding = evaluated.next.embeddingModel;
-    const notes: string[] = [];
-    if (nextDefault !== settings.defaultModel) {
-      notes.push(
-        nextDefault === null
-          ? tForLocale(host.locale, "panels.modelSettings.impact.clearDefaultChat")
-          : tForLocale(host.locale, "panels.modelSettings.impact.changeDefaultChat", { name: nextDefault }),
-      );
-    }
-    if (nextEmbedding !== settings.embeddingModel) {
-      notes.push(
-        nextEmbedding === null
-          ? tForLocale(host.locale, "panels.modelSettings.impact.embeddingClear")
-          : settings.embeddingModel === null
-            ? tForLocale(host.locale, "panels.modelSettings.impact.embeddingSet", { name: nextEmbedding })
-            : tForLocale(host.locale, "panels.modelSettings.impact.embeddingChange", { name: nextEmbedding }),
-      );
-    }
-    if (notes.length === 0) return null;
-    return {
-      summary: notes.join(" "),
-      objects: [{ target: { objectType: MODEL_USAGE, primaryKey: DOMAIN_KEY }, label: tForLocale(host.locale, "panels.modelSettings.usageTitle") }],
-      total: 1,
-    };
-  },
-};
-
-const rebuildVectorsImpact: PanelImpactInspector = {
-  handlerRef: `${REBUILD_VECTORS}.inspect-impact`,
-  async inspect(host) {
-    const availability = await ownerData(host, "/businessConfig/vectorRebuildStatus", vectorRebuildAvailabilitySchema);
-    if (!availability.canRebuild) return null;
-    return {
-      summary: tForLocale(host.locale, "panels.modelSettings.impact.rebuildVectors"),
-      objects: [{ target: { objectType: MODEL_USAGE, primaryKey: DOMAIN_KEY }, label: tForLocale(host.locale, "panels.modelSettings.usageTitle") }],
-      total: 1,
-    };
-  },
-};
-
-function settingsWriteFromData(settings: ModelSettingsData): ModelSettingsWrite {
-  return {
-    connections: { ...settings.connections },
-    models: { ...settings.models },
-    defaultModel: settings.defaultModel,
-    defaultReasoningLevel: settings.defaultReasoningLevel,
-    embeddingModel: settings.embeddingModel,
-  };
-}
-
-export const modelSettingsServerOperations: readonly PanelServerOperation[] = [
-  {
-    handlerRef: SAVE_CONNECTION_OP,
-    labelKey: "panels.modelSettings.operations.saveConnection",
-    kind: "form.save",
-    effect: "write",
-    batch: false,
-    binding: { kind: "PlatformObjectType", id: MODEL_CONNECTION },
-    targetType: MODEL_CONNECTION,
-    targetSchema: connectionSaveTargetSchema,
-    inputSchema: saveInputSchema,
-    resultSchema: savedKeySchema,
-    draftInput: (input) => saveInputSchema.parse(input).values,
-    create: true,
-    async execute(host: PanelOperationHost, target: PanelOperationTarget, input: Record<string, unknown>): Promise<SinglePanelOperationOutcome> {
-      const settings = await readSettings(host);
-      const { values } = saveInputSchema.parse(input);
-      const creating = target.kind === "draft";
-      const existingName = target.kind === "object" ? target.primaryKey : null;
-      if (!creating && !settings.connections[existingName!]) {
-        return { kind: "refusal", code: "NOT_FOUND", message: `Connection '${existingName}' not found` };
-      }
-      const base = creating ? {} : toConnectionFormValues(existingName!, settings.connections[existingName!]!);
-      const evaluated = parseConnectionDraft({ ...base, ...values }, creating, existingName, settings, host.locale);
-      if (evaluated.errors.length > 0 || !evaluated.connection) {
-        return {
-          kind: "refusal",
-          code: "INVALID_CONNECTION",
-          message: evaluated.errors[0]?.message ?? "Invalid connection",
-          errors: evaluated.errors,
-        };
-      }
-      const next = settingsWriteFromData(settings);
-      next.connections[evaluated.connectionName] = evaluated.connection;
-      const checked = modelSettingsWriteSchema.safeParse(next);
-      if (!checked.success) {
-        return { kind: "refusal", code: "INVALID_MODEL_SETTINGS", message: checked.error.issues[0]?.message ?? "Invalid model settings" };
-      }
-      const saved = await saveSettings(host, checked.data);
-      if (!saved.ok) return saved.outcome;
-      return {
-        kind: "success",
-        data: { id: evaluated.connectionName },
-        ...(creating && { created: { objectType: MODEL_CONNECTION, primaryKey: evaluated.connectionName } }),
-        affected: affected(MODEL_CONNECTION, evaluated.connectionName, [MODEL_CONNECTION, MODEL_ENTRY, MODEL_USAGE]),
-      };
-    },
-  },
-  {
-    handlerRef: DELETE_MODEL_CONNECTION,
-    labelKey: "panels.modelSettings.operations.deleteConnection",
-    kind: "action",
-    effect: "write",
-    batch: false,
-    binding: { kind: "PlatformOperation", id: DELETE_MODEL_CONNECTION },
-    targetType: MODEL_CONNECTION,
-    targetSchema: connectionTargetSchema,
-    inputSchema: emptyInputSchema,
-    resultSchema: emptyInputSchema,
-    targetInput: "connection",
-    inspectImpact: deleteConnectionImpact,
-    targetLabel: async (_host, target) => target.primaryKey,
-    async execute(host: PanelOperationHost, target: PanelOperationTarget): Promise<SinglePanelOperationOutcome> {
-      if (target.kind !== "object") throw new Error("Deleting a connection requires a selected connection");
-      const settings = await readSettings(host);
-      if (!settings.connections[target.primaryKey]) {
-        return { kind: "refusal", code: "NOT_FOUND", message: `Connection '${target.primaryKey}' not found` };
-      }
-      const next = settingsWriteFromData(settings);
-      delete next.connections[target.primaryKey];
-      const removed = new Set<string>();
-      for (const [modelName, entry] of Object.entries(next.models)) {
-        if (entry.connection === target.primaryKey) {
-          delete next.models[modelName];
-          removed.add(modelName);
-        }
-      }
-      if (next.defaultModel && removed.has(next.defaultModel)) next.defaultModel = null;
-      if (next.embeddingModel && removed.has(next.embeddingModel)) next.embeddingModel = null;
-      const saved = await saveSettings(host, next);
-      if (!saved.ok) return saved.outcome;
-      return {
-        kind: "success",
-        data: {},
-        affected: {
-          ...affected(MODEL_CONNECTION, target.primaryKey, [MODEL_CONNECTION, MODEL_ENTRY, MODEL_USAGE]),
-          removed: [{ objectType: MODEL_CONNECTION, primaryKey: target.primaryKey }],
-        },
-      };
-    },
-  },
-  {
-    handlerRef: DISCOVER_MODEL_CONNECTION,
-    labelKey: "panels.modelSettings.operations.discoverModels",
-    kind: "action",
-    effect: "read",
-    batch: false,
-    binding: { kind: "PlatformOperation", id: DISCOVER_MODEL_CONNECTION },
-    target: { source: "none" },
-    targetSchema: z.undefined(),
-    inputSchema: discoverInputSchema,
-    resultSchema: z.object({ kind: z.literal("json"), value: runtimeModelDiscoveryResponseSchema }).strict(),
-    async execute(host: PanelOperationHost, call) {
-      const settings = await readSettings(host);
-      const { draft } = discoverInputSchema.parse(call.input);
-      const request = buildConnectionDraftFromForm(draft, settings);
-      const value = await ownerData(host, "/model-settings/discover", runtimeModelDiscoveryResponseSchema, request);
-      return { kind: "json", value };
-    },
-  } satisfies PanelReadServerOperation,
-  {
-    handlerRef: TEST_MODEL_CONNECTION,
-    labelKey: "panels.modelSettings.operations.testModel",
-    kind: "action",
-    effect: "read",
-    batch: false,
-    binding: { kind: "PlatformOperation", id: TEST_MODEL_CONNECTION },
-    target: { source: "none" },
-    targetSchema: z.undefined(),
-    inputSchema: testInputSchema,
-    resultSchema: z.object({ kind: z.literal("json"), value: runtimeModelTestResponseSchema }).strict(),
-    async execute(host: PanelOperationHost, call) {
-      const settings = await readSettings(host);
-      const parsed = testInputSchema.parse(call.input);
-      let connectionName: string;
-      let connection: ModelConnectionWrite;
-      let modelName: string;
-      let prompt: string | undefined;
-      if ("draft" in parsed) {
-        const built = buildConnectionDraftFromForm(parsed.draft, settings);
-        connectionName = built.connectionName;
-        connection = built.connection;
-        modelName = parsed.parameters.modelName;
-        prompt = parsed.parameters.prompt;
-      } else {
-        modelName = parsed.modelName;
-        prompt = parsed.prompt;
-        const targetModel = settings.models[modelName];
-        if (!targetModel) throw new HttpError(404, `Model '${modelName}' not found`, "NOT_FOUND");
-        const savedConnection = settings.connections[targetModel.connection];
-        if (!savedConnection) throw new HttpError(404, `Connection '${targetModel.connection}' not found`, "NOT_FOUND");
-        connectionName = targetModel.connection;
-        connection = savedConnection;
-      }
-      const existing = settings.models[modelName];
-      if (!existing) throw new HttpError(404, `Model '${modelName}' not found`, "NOT_FOUND");
-      const request = runtimeModelTestRequestSchema.parse({
-        connectionName,
-        connection,
-        model: { ...existing, connection: connectionName },
-        ...(prompt ? { prompt } : {}),
-      });
-      const value = await ownerData(host, "/model-settings/test", runtimeModelTestResponseSchema, request);
-      return { kind: "json", value };
-    },
-  } satisfies PanelReadServerOperation,
-  {
-    handlerRef: ADD_MODEL_ENTRY,
-    labelKey: "panels.modelSettings.operations.addModel",
-    kind: "form.save",
-    effect: "write",
-    batch: false,
-    binding: { kind: "PlatformOperation", id: ADD_MODEL_ENTRY },
-    targetType: MODEL_CONNECTION,
-    targetSchema: connectionTargetSchema,
-    inputSchema: saveInputSchema,
-    resultSchema: savedKeySchema,
-    draftInput: (input) => saveInputSchema.parse(input).values,
-    async execute(host: PanelOperationHost, target: PanelOperationTarget, input: Record<string, unknown>): Promise<SinglePanelOperationOutcome> {
-      if (target.kind !== "object") throw new Error("Adding a model requires a selected connection");
-      const settings = await readSettings(host);
-      if (!settings.connections[target.primaryKey]) {
-        return { kind: "refusal", code: "NOT_FOUND", message: `Connection '${target.primaryKey}' not found` };
-      }
-      const { values } = saveInputSchema.parse(input);
-      const evaluated = parseModelDraft(values, target.primaryKey, null, settings, host.locale);
-      if (evaluated.errors.length > 0 || !evaluated.entry) {
-        return {
-          kind: "refusal",
-          code: "INVALID_MODEL",
-          message: evaluated.errors[0]?.message ?? "Invalid model",
-          errors: evaluated.errors,
-        };
-      }
-      const next = settingsWriteFromData(settings);
-      next.models[evaluated.modelName] = await normalizeSavedOverrides(host, { kind: "connection", name: target.primaryKey }, evaluated.entry);
-      const checked = modelSettingsWriteSchema.safeParse(next);
-      if (!checked.success) {
-        return { kind: "refusal", code: "INVALID_MODEL_SETTINGS", message: checked.error.issues[0]?.message ?? "Invalid model settings" };
-      }
-      const saved = await saveSettings(host, checked.data);
-      if (!saved.ok) return saved.outcome;
-      return {
-        kind: "success",
-        data: { id: evaluated.modelName },
-        created: { objectType: MODEL_ENTRY, primaryKey: evaluated.modelName },
-        affected: affected(MODEL_CONNECTION, target.primaryKey, [MODEL_CONNECTION, MODEL_ENTRY, MODEL_USAGE]),
-      };
-    },
-  },
-  {
-    handlerRef: SAVE_MODEL_OP,
-    labelKey: "panels.modelSettings.operations.saveModel",
-    kind: "form.save",
-    effect: "write",
-    batch: false,
-    binding: { kind: "PlatformObjectType", id: MODEL_ENTRY },
-    targetType: MODEL_ENTRY,
-    targetSchema: modelTargetSchema,
-    inputSchema: saveInputSchema,
-    resultSchema: savedKeySchema,
-    draftInput: (input) => saveInputSchema.parse(input).values,
-    inspectImpact: saveModelImpact,
-    async execute(host: PanelOperationHost, target: PanelOperationTarget, input: Record<string, unknown>): Promise<SinglePanelOperationOutcome> {
-      if (target.kind !== "object") throw new Error("Updating a model requires a selected model");
-      const settings = await readSettings(host);
-      const existing = settings.models[target.primaryKey];
-      if (!existing) return { kind: "refusal", code: "NOT_FOUND", message: `Model '${target.primaryKey}' not found` };
-      if (!settings.connections[existing.connection]) {
-        return { kind: "refusal", code: "NOT_FOUND", message: `Connection '${existing.connection}' not found` };
-      }
-      const { values } = saveInputSchema.parse(input);
-      const merged = { ...toModelFormValues(target.primaryKey, existing), ...values };
-      const evaluated = parseModelDraft(merged, existing.connection, target.primaryKey, settings, host.locale);
-      if (evaluated.errors.length > 0 || !evaluated.entry) {
-        return {
-          kind: "refusal",
-          code: "INVALID_MODEL",
-          message: evaluated.errors[0]?.message ?? "Invalid model",
-          errors: evaluated.errors,
-        };
-      }
-      const next = settingsWriteFromData(settings);
-      if (evaluated.modelName !== target.primaryKey) {
-        delete next.models[target.primaryKey];
-        if (next.defaultModel === target.primaryKey) next.defaultModel = evaluated.modelName;
-        if (next.embeddingModel === target.primaryKey) next.embeddingModel = evaluated.modelName;
-      }
-      next.models[evaluated.modelName] = await normalizeSavedOverrides(host, { kind: "model", name: target.primaryKey }, evaluated.entry);
-      if (next.defaultModel && next.models[next.defaultModel]?.type !== "chat") next.defaultModel = null;
-      if (next.embeddingModel && next.models[next.embeddingModel]?.type !== "embedding") next.embeddingModel = null;
-
-      const checked = modelSettingsWriteSchema.safeParse(next);
-      if (!checked.success) {
-        return { kind: "refusal", code: "INVALID_MODEL_SETTINGS", message: checked.error.issues[0]?.message ?? "Invalid model settings" };
-      }
-      const saved = await saveSettings(host, checked.data);
-      if (!saved.ok) return saved.outcome;
-      return {
-        kind: "success",
-        data: { id: evaluated.modelName },
-        affected: affected(MODEL_ENTRY, evaluated.modelName, [MODEL_CONNECTION, MODEL_ENTRY, MODEL_USAGE]),
-      };
-    },
-  },
-  {
-    handlerRef: DELETE_MODEL_ENTRY,
-    labelKey: "panels.modelSettings.operations.deleteModel",
-    kind: "action",
-    effect: "write",
-    batch: false,
-    binding: { kind: "PlatformOperation", id: DELETE_MODEL_ENTRY },
-    targetType: MODEL_ENTRY,
-    targetSchema: modelTargetSchema,
-    inputSchema: emptyInputSchema,
-    resultSchema: emptyInputSchema,
-    targetInput: "model",
-    inspectImpact: deleteModelImpact,
-    targetLabel: async (_host, target) => target.primaryKey,
-    async execute(host: PanelOperationHost, target: PanelOperationTarget): Promise<SinglePanelOperationOutcome> {
-      if (target.kind !== "object") throw new Error("Deleting a model requires a selected model");
-      const settings = await readSettings(host);
-      if (!settings.models[target.primaryKey]) {
-        return { kind: "refusal", code: "NOT_FOUND", message: `Model '${target.primaryKey}' not found` };
-      }
-      const next = settingsWriteFromData(settings);
-      delete next.models[target.primaryKey];
-      if (next.defaultModel === target.primaryKey) next.defaultModel = null;
-      if (next.embeddingModel === target.primaryKey) next.embeddingModel = null;
-      const saved = await saveSettings(host, next);
-      if (!saved.ok) return saved.outcome;
-      return {
-        kind: "success",
-        data: {},
-        affected: {
-          ...affected(MODEL_ENTRY, target.primaryKey, [MODEL_CONNECTION, MODEL_ENTRY, MODEL_USAGE]),
-          removed: [{ objectType: MODEL_ENTRY, primaryKey: target.primaryKey }],
-        },
-      };
-    },
-  },
-  {
-    handlerRef: SAVE_USAGE_OP,
-    labelKey: "panels.modelSettings.operations.saveUsage",
-    kind: "form.save",
-    effect: "write",
-    batch: false,
-    binding: { kind: "PlatformObjectType", id: MODEL_USAGE },
-    targetType: MODEL_USAGE,
-    targetSchema: usageTargetSchema,
-    inputSchema: saveInputSchema,
-    resultSchema: usageFormValuesSchema,
-    draftInput: (input) => saveInputSchema.parse(input).values,
-    inspectImpact: saveUsageImpact,
-    async execute(host: PanelOperationHost, _target: PanelOperationTarget, input: Record<string, unknown>): Promise<SinglePanelOperationOutcome> {
-      const [settings, ontologyAgents] = await Promise.all([
-        readSettings(host),
-        readOntologyAgents(host),
-      ]);
-      const { values, submittedFields } = saveInputSchema.parse(input);
-      const evaluated = await parseUsageDraft(values, settings, ontologyAgents,
-        new RuntimeClient(host.executor.owner.domainId), submittedFields, host.locale);
-      if (evaluated.errors.length > 0 || !evaluated.next) {
-        return {
-          kind: "refusal",
-          code: "INVALID_MODEL_USAGE",
-          message: evaluated.errors[0]?.message ?? "Invalid model selection",
-          errors: evaluated.errors,
-        };
-      }
-      let savedSettings = settings;
-      const defaultsChanged = evaluated.next.defaultModel !== settings.defaultModel
-        || evaluated.next.defaultReasoningLevel !== settings.defaultReasoningLevel
-        || evaluated.next.embeddingModel !== settings.embeddingModel;
-      if (defaultsChanged) {
-        const saved = await saveSettings(host, evaluated.next);
-        if (!saved.ok) return saved.outcome;
-        savedSettings = saved.data;
-      }
-      const updatedAgents = new Map(ontologyAgents.map(agent => [agent.id, agent]));
-      for (const update of evaluated.taskUpdates) {
-        const savedTask = await saveOntologyAgentModel(host, update.agent.id, update.selection);
-        if (!savedTask.ok) return savedTask.outcome;
-        updatedAgents.set(update.agent.id, savedTask.data);
-      }
-      return {
-        kind: "success",
-        data: usageFormValues(savedSettings, [...updatedAgents.values()]),
-        affected: affected(MODEL_USAGE, DOMAIN_KEY, [MODEL_USAGE, MODEL_CONNECTION]),
-      };
-    },
-  },
-  {
-    handlerRef: REBUILD_VECTORS,
-    labelKey: "panels.modelSettings.operations.rebuildVectors",
-    kind: "action",
-    effect: "write",
-    batch: false,
-    binding: { kind: "PlatformOperation", id: REBUILD_VECTORS },
-    targetType: MODEL_USAGE,
-    targetSchema: usageTargetSchema,
-    inputSchema: emptyInputSchema,
-    resultSchema: emptyInputSchema,
-    targetInput: "usage",
-    targetLabel: async (host) => tForLocale(host.locale, "panels.modelSettings.usageTitle"),
-    inspectImpact: rebuildVectorsImpact,
-    async execute(host: PanelOperationHost): Promise<SinglePanelOperationOutcome> {
-      const result = await ownerWrite(host, "/businessConfig/rebuildVectors", {}, "VECTOR_REBUILD_FAILED", "Unable to start vector rebuild");
-      if (!result.ok) return result.outcome;
-      return { kind: "success", data: {}, affected: affected(MODEL_USAGE, DOMAIN_KEY, [MODEL_USAGE]) };
-    },
-  },
-  {
-    handlerRef: PAUSE_VECTOR_REBUILD,
-    labelKey: "panels.modelSettings.operations.pauseVectorRebuild",
-    kind: "action",
-    effect: "write",
-    batch: false,
-    binding: { kind: "PlatformOperation", id: PAUSE_VECTOR_REBUILD },
-    targetType: MODEL_USAGE,
-    targetSchema: usageTargetSchema,
-    inputSchema: emptyInputSchema,
-    resultSchema: emptyInputSchema,
-    targetInput: "usage",
-    targetLabel: async (host) => tForLocale(host.locale, "panels.modelSettings.usageTitle"),
-    async execute(host: PanelOperationHost): Promise<SinglePanelOperationOutcome> {
-      const result = await ownerWrite(host, "/businessConfig/pauseVectorRebuild", {}, "VECTOR_REBUILD_PAUSE_FAILED", "Unable to pause vector rebuild");
-      if (!result.ok) return result.outcome;
-      return { kind: "success", data: {}, affected: affected(MODEL_USAGE, DOMAIN_KEY, [MODEL_USAGE]) };
-    },
-  },
-];
 
 function prepareRegisteredModelSettingsRead(context: RegisteredDataReadContext) {
   return prepareModelSettingsRead(context.selection, context.params, context.credentials.locale);

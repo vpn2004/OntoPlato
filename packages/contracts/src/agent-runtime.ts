@@ -1,5 +1,4 @@
 import { agentRunContextSchema, agentAuthoritySchema, agentPendingQuestionSchema, agentExecutionActorRefSchema, agentRefSchema } from "./agent-channel";
-import { workspaceCommitSchema } from "./workspaces";
 import { serviceLogCorrelationSchema } from "./service-logging";
 import { z } from "zod";
 import { modelSelectionSchema } from "./model-settings";
@@ -122,8 +121,6 @@ const runtimeRunFields = {
    * when that message has text and no tool call; otherwise null. Every other message is process.
    */
   answerMessageId: runtimeIdSchema.nullable(),
-  /** Commit created by this run, never the workspace HEAD from another run. */
-  workspaceCommit: workspaceCommitSchema.nullable(),
   channel: agentRunContextSchema.optional(),
   executionUserId: runtimeKeySchema.nullable().optional(),
   resolvedSkills: z.array(runtimeRegisteredSkillSchema),
@@ -151,7 +148,6 @@ export const runtimeRunViewSchema = z.object({
   stopReason: runtimeRunFields.stopReason,
   errorMessage: runtimeRunFields.errorMessage,
   answerMessageId: runtimeRunFields.answerMessageId,
-  workspaceCommit: runtimeRunFields.workspaceCommit,
   createdAt: runtimeRunFields.createdAt,
   finishedAt: runtimeRunFields.finishedAt,
   resolvedSkills: runtimeRunFields.resolvedSkills,
@@ -256,6 +252,21 @@ export const runtimeRunMessagesResponseSchema = z
   })
   .strict();
 export type RuntimeRunMessages = z.infer<typeof runtimeRunMessagesResponseSchema>["runs"];
+/** Case-insensitive search of the given runs' message text; a run outside the caller's scope matches nothing. */
+export const runtimeRunMessageSearchRequestSchema = z
+  .object({
+    runIds: z.array(runtimeIdSchema),
+    text: z.string().min(1),
+  })
+  .strict();
+export const runtimeRunMessageSearchResponseSchema = z
+  .object({
+    // Runs whose first user message contains the text.
+    firstUserMessageRunIds: z.array(runtimeIdSchema),
+    // Messages whose text contains it: a string content or the text parts, never the message's JSON structure.
+    messageIds: z.array(runtimeIdSchema),
+  })
+  .strict();
 /** Without waitFor the current state is returned at once; with it, at stop or after timeoutMs. */
 export const runtimeRunStatusQuerySchema = z
   .object({

@@ -7,7 +7,7 @@ import io.ontomato.dataengine.bean.metricView.MetricView;
 import io.ontomato.dataengine.bean.trigger.Trigger;
 import io.ontomato.dataengine.bean.workflow.Workflow;
 import io.ontomato.dataengine.core.bean.User;
-import io.ontomato.dataengine.service.IdentityService;
+import io.ontomato.dataengine.service.identity.SaTokenIdentityService;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.*;
 import java.util.List;
 import org.springframework.http.HttpStatus;
@@ -21,9 +21,9 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class CapabilityDefinitions {
     private final AuthorizationService authorization;
-    private final IdentityService identity;
+    private final SaTokenIdentityService identity;
 
-    public CapabilityDefinitions(AuthorizationService authorization, IdentityService identity) {
+    public CapabilityDefinitions(AuthorizationService authorization, SaTokenIdentityService identity) {
         this.authorization = authorization;
         this.identity = identity;
     }
@@ -46,12 +46,7 @@ public class CapabilityDefinitions {
     }
 
     private Decision readDecision(SubjectContext subject, ObjectAccess use) {
-        var decision = decide(subject, use);
-        if (decision.allowed()) return decision;
-        var view = decide(subject, new ObjectAccess(use.target(), Verb.VIEW, use.ownerFacts()));
-        if (view.allowed()) return view;
-        var edit = decide(subject, new ObjectAccess(use.target(), Verb.EDIT, use.ownerFacts()));
-        return edit.allowed() ? edit : decision;
+        return decide(subject, new ObjectAccess(use.target(), Verb.VIEW, use.ownerFacts()));
     }
 
     public boolean allows(SubjectContext subject, Request request) {

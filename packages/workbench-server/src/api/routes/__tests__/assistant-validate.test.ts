@@ -1,17 +1,14 @@
 import express, { type NextFunction, type Request, type Response } from "express";
 import { createServer, type Server } from "node:http";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { configureI18n } from "../../../i18n";
-import { en, enLocaleMeta } from "../../../i18n/locales/en";
-import type { WorkbenchIdentity } from "../../../identity/types";
-import { installWorkbenchIdentity } from "../../../identity/installed";
+import { en } from "../../../i18n/locales/en";
 import { EXECUTION_CONTEXT_HEADER } from "@ontomato/contracts/execution-context";
 import { AGENT_DEFINITION } from "@ontomato/contracts/platform-object-types";
 import { errorHandler } from "../../middleware/error-handler";
 import { HttpError } from "../../../utils/errors";
 
 const mocks = vi.hoisted(() => ({ model: vi.fn(), skills: vi.fn(), references: vi.fn(),
-  grant: vi.fn(), canEdit: vi.fn(), setting: vi.fn(), options: vi.fn(), skillView: vi.fn(), hiddenSkills: vi.fn(), visibleSkills: vi.fn(), prepare: vi.fn(), agent: vi.fn(), pool: vi.fn(), choices: vi.fn() }));
+  grant: vi.fn(), canEdit: vi.fn(), setting: vi.fn(), options: vi.fn(), skillView: vi.fn(), hiddenSkills: vi.fn(), visibleSkills: vi.fn(), prepare: vi.fn(), agent: vi.fn(), pool: vi.fn(), choices: vi.fn(), firstPublicationOptions: vi.fn() }));
 vi.mock("../../../platform/agent-runtime/model-selection", () => ({ validateModelSelection: mocks.model }));
 vi.mock("../../../services/assistant/skills", () => ({
   readAssistantSkillView: mocks.skillView,
@@ -34,12 +31,29 @@ vi.mock("../../../services/assistant/authorization", () => ({
     if (token === "bob") throw new HttpError(403, "Denied", "CREATE_FORBIDDEN");
   },
 }));
+vi.mock("../../../services/product-governance/authorization", async original => ({
+  ...await original<typeof import("../../../services/product-governance/authorization")>(),
+  readFirstPublicationOptions: mocks.firstPublicationOptions,
+}));
 import assistantRouter from "../assistant";
 
-configureI18n({ defaultLocale: "en", appTextLocale: "en", languageSwitchEnabled: false, packs: { en: { messages: en, ...enLocaleMeta } } });
 const followChoice = { value: { modelId: null }, label: "Follow domain default", description: null, disabled: false, disabledReason: null };
+const defaultFirstPublicationOptions = {
+  defaultKind: "self" as const,
+  fieldLabel: "Visible to on first publication",
+  fieldHelp: "Only applies on first publication.",
+  policyFieldLabel: "Permission policy",
+  noPoliciesHelp: "No permission policies.",
+  canSelectPolicy: false,
+  options: [
+    { kind: "self" as const, label: "Only me", description: null, disabled: false, disabledReason: null },
+    { kind: "domain" as const, label: "Everyone in domain", description: null, disabled: false, disabledReason: null },
+  ],
+  policies: [],
+};
 beforeEach(() => {
   mocks.choices.mockResolvedValue({ options: [followChoice] });
+  mocks.firstPublicationOptions.mockResolvedValue(defaultFirstPublicationOptions);
   mocks.skillView.mockResolvedValue({});
   mocks.canEdit.mockResolvedValue(true);
   mocks.hiddenSkills.mockReturnValue(false);
@@ -50,19 +64,6 @@ afterEach(async () => {
   for (const server of servers.splice(0)) await new Promise<void>((resolve) => server.close(() => resolve()));
   vi.resetAllMocks();
 });
-installWorkbenchIdentity({
-  requireDomainId: (identity: { domainId?: string | null }) => identity.domainId ?? "domain",
-  async assertPermission({ token }: { token?: string }) {
-    if (token === "bob") throw new HttpError(403, "Denied", "FORBIDDEN");
-  },
-  requirePermission: () => (req: Request, res: Response, next: NextFunction) => {
-    if ((req as { userId?: string }).userId !== "alice") {
-      res.status(403).json({ error: { code: "FORBIDDEN", message: "Denied" } });
-      return;
-    }
-    next();
-  },
-} as unknown as WorkbenchIdentity);
 const createDraftTarget = { objectType: AGENT_DEFINITION };
 const form = { name: "Agent", description: "", icon: null, enabled: true, systemPrompt: "Prompt", skills: [] };
 async function app() {
@@ -128,9 +129,13 @@ it("opens a create form in preview without validating empty values", async () =>
   expect(response.status).toBe(200);
   const opened = await response.json();
   expect(opened).toMatchObject({
-    values: { name: "", enabled: true, modelSelection: { modelId: null }, skills: [], classNames: [], executionUserId: null },
+    values: { name: "", enabled: true, modelSelection: { modelId: null }, skills: [], classNames: [], executionUserId: null, publicationAccess: { kind: "self" } },
     save: { method: "POST", path: "/assistant/agent-definitions" },
   });
+  expect(opened.fields).toContainEqual(expect.objectContaining({
+    path: "/publicationAccess/kind",
+    defaultValue: "self",
+  }));
   expect(opened.values).not.toHaveProperty("sortOrder");
   expect(opened.save.bodySchema.properties).not.toHaveProperty("sortOrder");
   expect(opened.fields).toContainEqual(expect.objectContaining({

@@ -7,6 +7,7 @@ import { usePageCounter } from "../page-counter";
 import { entryAgent, servePageComposerKey, type ComposerEntry, type PageComposerExpand, type PageComposerRequest } from "../page-composer-entry";
 import AgentPicker from "./AgentPicker.vue";
 import ShellComposer from "./ShellComposer.vue";
+import { createAttachmentTray } from "../composer-attachments";
 
 /**
  * The composer at the foot of a page at its own address: the conversation's own composer, with the agent the counter
@@ -20,7 +21,7 @@ import ShellComposer from "./ShellComposer.vue";
 const props = defineProps<{
   /** The page's address, as the counter opens it beside the message. */
   page: string;
-  labels: Pick<ShellLabels, "placeholder" | "send" | "stop" | "agent" | "pageAgentUnavailable" | "collapseComposer" | "expandComposer">;
+  labels: Pick<ShellLabels, "placeholder" | "send" | "stop" | "agent" | "pageAgentUnavailable" | "collapseComposer" | "expandComposer" | "attachments" | "shortcuts">;
   /** The page's own skill declaration, when it has one; it is the one the page hands its conversation too. */
   pageSkill?: PageSkillContext;
 }>();
@@ -100,6 +101,12 @@ watch(
 );
 /** The agent the message goes to: the one chosen here, else the one selected when the page opened. */
 const agentId = computed(() => chosen.value ?? agents.value[0]?.id ?? null);
+const selectedAgent = computed(() => agents.value.find((agent) => agent.id === agentId.value) ?? null);
+/** The files the message carries, as that agent can use them; another agent starts without them. */
+const tray = createAttachmentTray(() => selectedAgent.value?.attachments ?? null);
+watch(agentId, () => tray.clear());
+/** A message carrying files is on its way while they upload; the box holds the next one back. */
+const asking = ref(false);
 
 /** Whether a candidate read refusal is a permission denial (403 / FORBIDDEN) rather than a load or config failure. */
 function isForbiddenError(reason: unknown): boolean {
@@ -120,14 +127,18 @@ function candidatesFailureReason(reason: unknown, own: string): string {
 
 async function ask(text: string) {
   if (!agentId.value) return;
+  const attachments = tray.items.length ? tray : undefined;
+  asking.value = true;
   try {
-    if (preview) await counter.ask(agentId.value, text, props.page, { submit: true, newSession: true, pageSkill: props.pageSkill, preview: true });
-    else if (newSession) await counter.ask(agentId.value, text, props.page, { submit: true, newSession: true, pageSkill: props.pageSkill });
-    else await counter.ask(agentId.value, text, props.page);
+    if (preview) await counter.ask(agentId.value, text, props.page, { submit: true, newSession: true, pageSkill: props.pageSkill, preview: true }, attachments);
+    else if (newSession) await counter.ask(agentId.value, text, props.page, { submit: true, newSession: true, pageSkill: props.pageSkill }, attachments);
+    else await counter.ask(agentId.value, text, props.page, undefined, attachments);
     newSession = false;
     preview = false;
   } catch (reason) {
     emit("error", reason instanceof Error ? reason.message : String(reason));
+  } finally {
+    asking.value = false;
   }
 }
 
@@ -180,9 +191,9 @@ onBeforeUnmount(() => withdraw?.());
 </script>
 
 <template>
-  <div v-if="agents.length || candidatesError !== null" class="page-ask" :class="{ 'page-ask-failed': candidatesError !== null }">
+  <div v-if="agents.length || candidatesError !== null" class="page-ask">
     <p v-if="candidatesError" class="page-ask-error" role="alert">{{ candidatesError }}</p>
-    <ShellComposer floating :busy="false" :disabled="!agentId" :labels="labels" :entry="entry" @send="ask">
+    <ShellComposer floating :busy="false" :sending="asking" :disabled="!agentId" :labels="labels" :tray="tray" :shortcuts="selectedAgent?.shortcuts" :entry="entry" @send="ask">
       <template v-if="agents.length" #agent>
         <AgentPicker variant="pill" :agents="agents" :agent-id="agentId" :label="labels.agent" @select="chosen = $event" />
       </template>
@@ -194,8 +205,8 @@ onBeforeUnmount(() => withdraw?.());
 /*
  * Floating at the foot of the page, the platform's one composer: what a message asks about is the page behind it. It
  * stays one row high until the message needs more, and stands as far above the page's bottom edge as the conversation's
- * composer does above its own — one value for both. Its visible height is measured for the page only while it is on the
- * bottom line; folded or dragged upward, it floats over the page without that room.
+ * composer does above its own — one value for both. It floats over the page, folded or not, and the page keeps no room
+ * for it.
  */
 .page-ask {
   display: flex;
@@ -205,21 +216,6 @@ onBeforeUnmount(() => withdraw?.());
   background: none;
   box-sizing: border-box;
   pointer-events: none;
-}
-/* Dragged away from the bottom, the composer's placement is zero high and the foot no longer leaves even its bottom room. */
-.page-ask:has(.composer-placement.off-bottom) {
-  padding-bottom: 0;
-}
-/* Folded into its round corner button, the floating foot owns no height at all; the absolute button floats over the page. */
-.page-ask:has(.composer-unfold) {
-  height: 0;
-  padding: 0;
-  background: none;
-}
-/* Keep the failure message visible in place even when the floating composer was previously folded. */
-.page-ask.page-ask-failed {
-  height: auto;
-  padding: 0 0 var(--shell-composer-foot);
 }
 .page-ask-error {
   pointer-events: auto;

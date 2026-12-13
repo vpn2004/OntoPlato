@@ -1,17 +1,18 @@
+import "@ontomato/apps-sdk/direct";
 import { flushPromises, mount } from "@vue/test-utils";
 import type { ProductPanelReadResponse } from "@ontomato/contracts/panel-host";
 import type { DirectProjection as DirectProjectionRecord } from "@ontomato/contracts/product-panels";
-import publicEn from "@ontomato/workbench-ui/locales/en";
+import publicEn from "@ontomato/platform-core/locales/en";
 import { computed, h, nextTick, ref, shallowRef } from "vue";
 import { createI18n } from "vue-i18n";
 import { expect, it, vi } from "vitest";
 import InfoBanner from "../../../apps-sdk/src/base/InfoBanner.vue";
-import { createDirectPanelInstance, type MemberInputs } from "../../../apps-sdk/src/panel/direct";
-import DirectProjection, { directMountKey } from "../../../apps-sdk/src/panel/direct-projection";
-import { panelMemberKey, type PanelMemberContext } from "../../../apps-sdk/src/panel/member";
-import type { MemberDataState } from "../../../apps-sdk/src/panel/member-data-state";
-import PanelMember from "../../../apps-sdk/src/panel/PanelMember.vue";
-import { createPanelText } from "../../../apps-sdk/src/panel/text";
+import { createDirectPanelInstance, type MemberInputs } from "@ontomato/panel-runtime/core/direct";
+import DirectProjection, { directMountKey } from "@ontomato/panel-runtime/core/direct-projection";
+import { panelMemberKey, type PanelMemberContext } from "@ontomato/panel-runtime/core/member";
+import type { MemberDataState } from "@ontomato/panel-runtime/core/member-data-state";
+import PanelMember from "@ontomato/panel-runtime/core/PanelMember.vue";
+import { createPanelText } from "@ontomato/panel-runtime/core/text";
 
 it("shows a record-driven banner only when its field has content and still renders static banners", async () => {
   const i18n = createI18n({
@@ -48,7 +49,7 @@ it("shows a record-driven banner only when its field has content and still rende
     },
     inputs: computed(() => ({})),
     operations: computed(() => ({ status: "ready", value: {} })),
-    data: { use: () => datum, observe: () => () => {}, read: async () => datum.value },
+    data: { use: () => datum, observe: () => () => {}, read: async () => datum.value, follow: () => {} },
   };
   const global = { plugins: [i18n], provide: { [panelMemberKey as symbol]: () => member } };
   const bodyNotice = mount(InfoBanner, { props: { field: "reason", titleKey: "noticeTitle", hideWhenEmpty: true }, global });
@@ -100,7 +101,7 @@ it("hides a template banner whose bound field has no value, and draws it once th
     },
     inputs: computed(() => ({})),
     operations: computed(() => ({ status: "ready", value: {} })),
-    data: { use: () => datum, observe: () => () => {}, read: async () => datum.value },
+    data: { use: () => datum, observe: () => () => {}, read: async () => datum.value, follow: () => {} },
   };
   const global = { plugins: [i18n], provide: { [panelMemberKey as symbol]: () => member } };
   // The personal workspace board's notice as its panel declares it: a template sentence driven by `missingCount`, which
@@ -148,7 +149,7 @@ it("keeps a hideWhenEmpty template banner whose read failed, while forbidden, aw
     },
     inputs: computed(() => ({})),
     operations: computed(() => ({ status: "ready", value: {} })),
-    data: { use: () => computed(() => datum.value), observe: () => () => {}, read: async () => datum.value },
+    data: { use: () => computed(() => datum.value), observe: () => () => {}, read: async () => datum.value, follow: () => {} },
   };
   const notice = mount(InfoBanner, {
     props: { template: "{missingCount} followed cards are unavailable.", hideWhenEmpty: true },

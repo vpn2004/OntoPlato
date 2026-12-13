@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vu
 import { useI18n } from "vue-i18n";
 import { ElButton } from "element-plus/es/components/button/index";
 import { ElInput } from "element-plus/es/components/input/index";
-import { confirmDanger } from "@ontomato/platform-shell";
+import { confirmDanger } from "@ontomato/foundation-ui/overlay";
 import { DataState, type DataStateResult } from "@ontomato/foundation-ui/data-state";
 import type { FormFieldRejection } from "@ontomato/contracts/agent-presentation";
 import type { RuntimeJsonValue } from "@ontomato/contracts/agent-runtime-values";
@@ -16,23 +16,23 @@ import {
 } from "@ontomato/contracts/panel-projection";
 import { randomId } from "@ontomato/contracts/random-id";
 import { panelSecretValuePresent, splitPanelSecrets } from "@ontomato/contracts/panel-secrets";
-import { slotInputState, usePanelContext, useProjectionForm, useProjectionObjectRefresh, useProjectionSlot } from "../panel/context";
-import type { FormSubmitOverride, InvalidFormText, PanelFormDraft } from "../panel/forms";
-import { jsonValuesEqual, valueAt, withValueAt } from "../panel/form-values";
+import { slotInputState, usePanelContext, useProjectionForm, useProjectionSlot } from "@ontomato/panel-runtime/core/context";
+import type { FormSubmitOverride, InvalidFormText, PanelFormDraft } from "@ontomato/panel-runtime/core/forms";
+import { jsonValuesEqual, valueAt, withValueAt } from "@ontomato/panel-runtime/core/form-values";
 import {
   classifyDispatchResponseForAction,
   PanelConfirmationDeferred,
   PanelOperationDeferred,
   type PanelAgentActionContext,
-} from "../panel/instance";
+} from "@ontomato/panel-runtime/core/instance";
 import {
   computeDraftBaselineHash,
   objectDraftKey,
   stripSecretDraftValues,
   typeDraftKey,
   useLocalDraftStore,
-} from "../panel/local-drafts";
-import { useMember, useMemberOutput } from "../panel/member";
+} from "@ontomato/panel-runtime/core/local-drafts";
+import { useMember, useMemberObjectRefresh, useMemberOutput } from "@ontomato/panel-runtime/core/member";
 import {
   editedInput,
   formSave,
@@ -41,20 +41,20 @@ import {
   MemberDataUnavailable,
   type FormSaveResult,
   type FormSource,
-} from "../panel/member-forms";
-import { missingOperationDescriptorResult } from "../panel/member-operations";
+} from "@ontomato/panel-runtime/core/member-forms";
+import { missingOperationDescriptorResult } from "@ontomato/panel-runtime/core/member-operations";
 import {
   matchesExpectedTarget,
   PanelSubmissionStaleError,
   type SubmissionCheckPhase,
   type SubmissionEvaluator,
-} from "../panel/operation-binding";
-import { PlatformObjectRefusal, selectedKey } from "../panel/platform-objects";
-import { projectionElement } from "../panel/projection-element";
-import type { PanelFieldValue } from "../panel/state";
-import { useDataStateLabels } from "./data-state-labels";
+} from "@ontomato/panel-runtime/core/operation-binding";
+import { PlatformObjectRefusal, selectedKey } from "@ontomato/panel-runtime/core/platform-objects";
+import { projectionElement } from "@ontomato/panel-runtime/core/projection-element";
+import type { PanelFieldValue } from "@ontomato/panel-runtime/core/state";
+import { useDataStateLabels } from "@ontomato/panel-runtime/core/data-state-labels";
 import { formSecretPaths } from "./form-secret-fields";
-import type { ObjectFormUnsavedSwitchMode } from "./object-form-types";
+import type { ObjectFormUnsavedSwitchMode } from "@ontomato/panel-runtime/core/object-form-types";
 import {
   clampPaneWidth,
   extractDefaultJudgment,
@@ -391,12 +391,15 @@ function syncLocalDraft() {
   });
 }
 
+let editGeneration = 0;
+
 function applyValuesState(nextValues: PanelFormValues, options?: { syncJson?: boolean }) {
   const nextName = typeof nextValues.name === "string" ? nextValues.name : "";
   const nextCases = extractTestcases(nextValues, defaultJudgment.value);
   caseSetName.value = nextName;
   cases.value = nextCases;
   values.value = toCaseSetFormValues(nextName, nextCases, nextValues);
+  editGeneration += 1;
   if (nextCases.length === 0) {
     selectedCaseIndex.value = -1;
   } else if (selectedCaseIndex.value < 0 || selectedCaseIndex.value >= nextCases.length) {
@@ -502,6 +505,7 @@ function load(next: PanelFormTarget | null) {
     jsonError.value = "";
     restoredDraftState.value = null;
     draftBaselineHash = null;
+    editGeneration += 1;
     loading.value = false;
     return;
   }
@@ -581,6 +585,7 @@ function commitCasesMutation(nextCases: TestcaseEntry[], options?: { syncJson?: 
   cases.value = nextCases;
   values.value = toCaseSetFormValues(caseSetName.value, nextCases, values.value);
   submitted.value = new Set([...submitted.value, "/cases"]);
+  editGeneration += 1;
   refusal.value = null;
   if (options?.syncJson !== false && !isEditingJson.value) {
     jsonText.value = serializeTestcasesJson(nextCases);
@@ -659,6 +664,7 @@ function handleJsonInput(event: Event) {
   const parsed = parseTestcasesJson(nextText, defaultJudgment.value);
   if (!parsed.ok) {
     jsonError.value = parsed.error;
+    editGeneration += 1;
     return;
   }
   jsonError.value = "";
@@ -868,7 +874,7 @@ watch(effectivePersistDraft, (enabled) => {
   if (enabled) syncLocalDraft();
 });
 
-useProjectionObjectRefresh((id) => id === key.value, () => {
+useMemberObjectRefresh((id) => id === key.value, () => {
   pendingRefresh = true;
   refreshWhenClean();
 });
@@ -985,6 +991,7 @@ useProjectionForm({
     restore: (draft) => restoreRollback(draft as PanelFormDraft),
     clearLocalDraft: () => clearLocalDraft(target.value),
   },
+  revision: () => editGeneration,
   snapshot() {
     if (!ownerOpened.value) return null;
     const currentTarget = target.value;

@@ -1,0 +1,334 @@
+{
+  "manifest": {
+    "state": {
+      "selected": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:BusinessKnowledge"
+        },
+        "deepLink": true
+      },
+      "search": {
+        "type": {
+          "kind": "scalar",
+          "type": "string"
+        },
+        "deepLink": true
+      },
+      "status": {
+        "type": {
+          "kind": "scalar",
+          "type": "string"
+        },
+        "deepLink": true,
+        "default": "all"
+      },
+      "checked": {
+        "type": {
+          "kind": "list",
+          "items": {
+            "kind": "object",
+            "objectType": "platform:BusinessKnowledge"
+          }
+        },
+        "default": []
+      },
+      "formTarget": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:BusinessKnowledge"
+        }
+      },
+      "mode": {
+        "type": {
+          "kind": "scalar",
+          "type": "string"
+        },
+        "default": "view"
+      }
+    },
+    "members": {
+      "domainCount": {
+        "component": "ObjectCount",
+        "type": "platform:BusinessKnowledge",
+        "data": {
+          "rows": {
+            "read": "query",
+            "params": {}
+          }
+        },
+        "config": {
+          "appearance": "badge"
+        },
+        "id": "builtin-product-0e3c78d1-5b9a-4e82-9d63-41f8c2a6b701"
+      },
+      "tabs": {
+        "component": "SegmentedControl",
+        "type": "platform:BusinessKnowledge",
+        "data": {
+          "counts": {
+            "read": "counts",
+            "params": {
+              "by": {
+                "literal": "status"
+              },
+              "search": {
+                "state": "search"
+              }
+            }
+          }
+        },
+        "state": {
+          "value": "status"
+        },
+        "id": "builtin-product-593d865b-b0e2-44d7-b1a9-b7a0933f4f66"
+      },
+      "list": {
+        "component": "ObjectList",
+        "type": "platform:BusinessKnowledge",
+        "data": {
+          "rows": {
+            "read": "query",
+            "params": {
+              "status": {
+                "state": "status"
+              }
+            }
+          }
+        },
+        "state": {
+          "selected": "selected",
+          "checked": "checked",
+          "search": "search"
+        },
+        "config": {
+          "statusField": "status",
+          "statusStyle": "dot",
+          "tagsField": "knowledgeTags",
+          "fallbackToFirst": true,
+          "showFooter": false,
+          "subtitleLines": 2,
+          "searchable": false,
+          "emptyText": "panel.empty",
+          "noMatchText": "panel.noMatch"
+        },
+        "id": "builtin-product-16a4ae34-1731-4890-9484-30a2835f146f"
+      },
+      "detail": {
+        "component": "ObjectSummary",
+        "target": "selected",
+        "data": {
+          "record": {
+            "read": "record",
+            "params": {
+              "search": {
+                "state": "search"
+              }
+            }
+          }
+        },
+        "config": {
+          "layout": "article",
+          "statusField": "status",
+          "tagsField": "knowledgeTags",
+          "bodyField": "knowledgeText",
+          "emptyText": "panel.selectHint",
+          "missingText": "panel.missing"
+        },
+        "id": "builtin-product-44b10c95-3dd2-4372-8656-afb5a8b18de4"
+      },
+      "form": {
+        "component": "ObjectForm",
+        "target": "formTarget",
+        "data": {
+          "form": "form",
+          "createForm": "createForm"
+        },
+        "operation": "platform:BusinessKnowledge.save",
+        "config": {
+          "actions": "none"
+        },
+        "id": "builtin-product-02d94714-1db8-4cd9-84ae-abbc36df45d7"
+      },
+      "approve": {
+        "component": "OperationButton",
+        "operation": "knowledge.approve",
+        "target": "selected",
+        "config": {
+          "type": "primary",
+          "icon": "check",
+          "hideWhenUnavailable": true
+        },
+        "id": "builtin-product-e42f001a-b065-45af-aba9-b26c809b2297"
+      },
+      "remove": {
+        "component": "OperationButton",
+        "operation": "knowledge.delete",
+        "target": "selected",
+        "config": {
+          "type": "danger",
+          "plain": true,
+          "icon": "trash"
+        },
+        "id": "builtin-product-09d5ea58-017f-4354-aca0-9d4f54f4ef9c"
+      },
+      "approveAll": {
+        "component": "OperationButton",
+        "operation": "knowledge.approve",
+        "target": "checked",
+        "config": {
+          "size": "small",
+          "text": true,
+          "showBatchCount": false,
+          "icon": "check",
+          "hideWhenUnavailable": true
+        },
+        "id": "builtin-product-5bbc892f-1e45-47db-a991-23e7af1246dd"
+      },
+      "deleteAll": {
+        "component": "OperationButton",
+        "operation": "knowledge.delete",
+        "target": "checked",
+        "config": {
+          "type": "danger",
+          "size": "small",
+          "showBatchCount": false,
+          "icon": "trash"
+        },
+        "id": "builtin-product-ef4e17ed-f3a4-4fb8-bcf3-d9d285772c6b"
+      }
+    }
+  },
+  "content": {
+    "messages": {
+      "zh-CN": {
+        "panel.name": "业务知识",
+        "panel.description": "维护业务规则与术语，审核待确认的知识",
+        "panel.governance": "业务知识治理",
+        "panel.add": "添加知识",
+        "panel.editTitle": "编辑知识",
+        "panel.searchPlaceholder": "搜索标题、内容、标签，多个词用空格分隔",
+        "panel.edit": "编辑",
+        "panel.cancel": "取消",
+        "panel.save": "保存",
+        "panel.backToList": "返回列表",
+        "panel.empty": "暂无业务知识",
+        "panel.noMatch": "没有匹配的业务知识",
+        "panel.selectHint": "从左侧选择一条知识查看",
+        "panel.missing": "业务知识不存在或已删除"
+      },
+      "en": {
+        "panel.name": "Business knowledge",
+        "panel.description": "Maintain business rules and terminology, and review pending knowledge",
+        "panel.governance": "Knowledge Governance",
+        "panel.add": "Add Knowledge",
+        "panel.editTitle": "Edit Knowledge",
+        "panel.searchPlaceholder": "Search titles, content and tags; separate terms with spaces",
+        "panel.edit": "Edit",
+        "panel.cancel": "Cancel",
+        "panel.save": "Save",
+        "panel.backToList": "Back to list",
+        "panel.empty": "No business knowledge yet",
+        "panel.noMatch": "No matching business knowledge",
+        "panel.selectHint": "Select an entry on the left to read it",
+        "panel.missing": "Business knowledge does not exist or has been deleted"
+      },
+      "zh-TW": {
+        "panel.name": "業務知識",
+        "panel.description": "維護業務規則與術語，審核待確認的知識",
+        "panel.governance": "業務知識治理",
+        "panel.add": "新增知識",
+        "panel.editTitle": "編輯知識",
+        "panel.searchPlaceholder": "搜尋標題、內容、標籤，多個詞用空格分隔",
+        "panel.edit": "編輯",
+        "panel.cancel": "取消",
+        "panel.save": "儲存",
+        "panel.backToList": "返回列表",
+        "panel.empty": "暫無業務知識",
+        "panel.noMatch": "沒有符合的業務知識",
+        "panel.selectHint": "從左側選擇一條知識查看",
+        "panel.missing": "業務知識不存在或已刪除"
+      },
+      "ja": {
+        "panel.name": "業務知識",
+        "panel.description": "業務ルールと用語を管理し、確認待ちの知識を審査します",
+        "panel.governance": "ナレッジガバナンス",
+        "panel.add": "知識を追加",
+        "panel.editTitle": "知識を編集",
+        "panel.searchPlaceholder": "タイトル・内容・タグで検索（複数の語はスペースで区切る）",
+        "panel.edit": "編集",
+        "panel.cancel": "キャンセル",
+        "panel.save": "保存",
+        "panel.backToList": "一覧に戻る",
+        "panel.empty": "業務知識はまだありません",
+        "panel.noMatch": "一致する業務知識がありません",
+        "panel.selectHint": "左側から知識を選択して表示します",
+        "panel.missing": "業務知識が存在しないか、削除されました"
+      },
+      "ar": {
+        "panel.name": "معرفة الأعمال",
+        "panel.description": "صيانة قواعد الأعمال والمصطلحات، ومراجعة المعرفة قيد التأكيد",
+        "panel.governance": "حوكمة المعرفة",
+        "panel.add": "إضافة معرفة",
+        "panel.editTitle": "تحرير المعرفة",
+        "panel.searchPlaceholder": "ابحث في العناوين والمحتوى والوسوم؛ افصل بين الكلمات بمسافات",
+        "panel.edit": "تحرير",
+        "panel.cancel": "إلغاء",
+        "panel.save": "حفظ",
+        "panel.backToList": "العودة إلى القائمة",
+        "panel.empty": "لا توجد معرفة أعمال بعد",
+        "panel.noMatch": "لا توجد معرفة أعمال مطابقة",
+        "panel.selectHint": "اختر إدخالًا من القائمة لقراءته",
+        "panel.missing": "معرفة الأعمال غير موجودة أو تم حذفها"
+      },
+      "fr": {
+        "panel.name": "Connaissances métier",
+        "panel.description": "Gérer les règles et la terminologie métier, et examiner les connaissances en attente",
+        "panel.governance": "Gouvernance des connaissances",
+        "panel.add": "Ajouter une connaissance",
+        "panel.editTitle": "Modifier la connaissance",
+        "panel.searchPlaceholder": "Rechercher dans les titres, le contenu et les tags ; séparez les termes par des espaces",
+        "panel.edit": "Modifier",
+        "panel.cancel": "Annuler",
+        "panel.save": "Enregistrer",
+        "panel.backToList": "Retour à la liste",
+        "panel.empty": "Aucune connaissance métier pour le moment",
+        "panel.noMatch": "Aucune connaissance métier correspondante",
+        "panel.selectHint": "Sélectionnez une entrée à gauche pour la consulter",
+        "panel.missing": "Cette connaissance métier n’existe pas ou a été supprimée"
+      },
+      "de": {
+        "panel.name": "Geschäftswissen",
+        "panel.description": "Geschäftsregeln und Terminologie pflegen und ausstehendes Wissen prüfen",
+        "panel.governance": "Wissensverwaltung",
+        "panel.add": "Wissen hinzufügen",
+        "panel.editTitle": "Wissen bearbeiten",
+        "panel.searchPlaceholder": "Titel, Inhalt und Tags durchsuchen; Begriffe durch Leerzeichen trennen",
+        "panel.edit": "Bearbeiten",
+        "panel.cancel": "Abbrechen",
+        "panel.save": "Speichern",
+        "panel.backToList": "Zurück zur Liste",
+        "panel.empty": "Noch kein Geschäftswissen",
+        "panel.noMatch": "Kein passendes Geschäftswissen",
+        "panel.selectHint": "Wählen Sie links einen Eintrag aus, um ihn zu lesen",
+        "panel.missing": "Das Geschäftswissen existiert nicht oder wurde gelöscht"
+      },
+      "it": {
+        "panel.name": "Conoscenza aziendale",
+        "panel.description": "Gestisci regole e terminologia aziendali e rivedi le conoscenze in attesa",
+        "panel.governance": "Governance delle conoscenze",
+        "panel.add": "Aggiungi conoscenza",
+        "panel.editTitle": "Modifica conoscenza",
+        "panel.searchPlaceholder": "Cerca in titoli, contenuti e tag; separa i termini con spazi",
+        "panel.edit": "Modifica",
+        "panel.cancel": "Annulla",
+        "panel.save": "Salva",
+        "panel.backToList": "Torna all'elenco",
+        "panel.empty": "Nessuna conoscenza aziendale presente",
+        "panel.noMatch": "Nessuna conoscenza aziendale corrispondente",
+        "panel.selectHint": "Seleziona una voce a sinistra per leggerla",
+        "panel.missing": "La conoscenza aziendale non esiste o è stata eliminata"
+      }
+    }
+  }
+}

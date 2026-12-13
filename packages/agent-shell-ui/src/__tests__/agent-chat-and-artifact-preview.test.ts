@@ -42,6 +42,7 @@ function artifactPort(overrides: Partial<ConversationArtifacts> = {}): Conversat
   return {
     resolveArtifact: vi.fn(async (_sessionId, runId, path) => makeArtifact({ runId, path })),
     readArtifact: vi.fn(async () => new Blob(["# Hello\n\nSee [Child](outputs/child.md)"], { type: "text/markdown" })),
+    uploadInput: vi.fn(),
     ...overrides,
   };
 }
@@ -214,7 +215,7 @@ describe("AgentChat registered conversation rendering", () => {
         } },
       ],
       runs: [{ id: runId, status: "stopped", stopReason: "stop", errorMessage: null, answerMessageId: "answer",
-        workspaceCommit: "a".repeat(40), createdAt: date, finishedAt: date, process: [] }],
+        createdAt: date, finishedAt: date, process: [] }],
     };
   }
 
@@ -292,7 +293,7 @@ describe("AgentChat registered conversation rendering", () => {
       expect(root.querySelectorAll(".host-message-action")).toHaveLength(1);
       expect(root.querySelector('.response-footer .actions button[aria-label="Copy"]')).not.toBeNull();
       expect(received.at(-1)).toEqual({ sessionId: "sess-1", runId: "run-1", messageId: "answer",
-        text: "Panel updated.", workspaceId: "ws-1", workspaceCommit: "a".repeat(40) });
+        text: "Panel updated.", workspaceId: "ws-1" });
     } finally { app.unmount(); }
   });
 });

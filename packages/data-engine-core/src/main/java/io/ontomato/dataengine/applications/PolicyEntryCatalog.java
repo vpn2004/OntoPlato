@@ -1,8 +1,6 @@
 package io.ontomato.dataengine.applications;
 
-import io.ontomato.dataengine.service.authorization.AuthorizationSubjects;
-import io.ontomato.dataengine.service.authorization.AuthorizationTypes.Kind;
-import io.ontomato.dataengine.service.authorization.AuthorizationTypes.ObjectTarget;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -13,9 +11,10 @@ public final class PolicyEntryCatalog {
     private PolicyEntryCatalog() {}
 
     public record EntryRoot(String entryId, String appId, String useId, String label, List<String> panelIds,
-                            List<String> agentIds, boolean entryEntitlement) {}
+                            List<String> agentIds, boolean entryEntitlement,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) ApplicationEntryEvents.BoundPanelRoot boundPanelRoot) {}
 
-    public static List<EntryRoot> list(ApplicationCatalog catalog, AuthorizationSubjects subjects, String domainId,
+    public static List<EntryRoot> list(ApplicationCatalog catalog, String domainId,
             Set<String> entryIds, Locale locale) {
         var result = new ArrayList<EntryRoot>();
         for (var application : catalog.entriesInDomain(domainId)) {
@@ -27,9 +26,8 @@ public final class PolicyEntryCatalog {
                 var entryId = ApplicationEntryEvents.entryId(appId, use.id());
                 if (!entryIds.isEmpty() && !entryIds.contains(entryId)) continue;
                 var root = roots.getOrDefault(entryId, ApplicationEntryEvents.Roots.EMPTY);
-                var entitlement = subjects.entryEntitlement(new ObjectTarget(domainId, Kind.ENTRY, entryId));
                 result.add(new EntryRoot(entryId, appId, use.id(), use.displayName(locale),
-                        root.panelIds(), root.agentIds(), entitlement));
+                        root.panelIds(), root.agentIds(), false, root.boundPanelRoot()));
             }
         }
         return result;

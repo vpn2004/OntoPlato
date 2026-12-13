@@ -18,6 +18,8 @@ import io.ontomato.dataengine.dao.ActionDao;
 import io.ontomato.dataengine.dao.FunctionDao;
 import io.ontomato.dataengine.dao.MetricViewDao;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.ontomato.dataengine.productstorage.CoreAssetProductReferences.Asset;
+import io.ontomato.dataengine.productstorage.CoreAssetProductReferences;
 import io.ontomato.dataengine.service.impl.FunctionServiceImpl;
 import io.ontomato.dataengine.service.scheduling.OntologyScheduleReferences;
 import java.util.ArrayList;
@@ -28,9 +30,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
 
 /** The Function owner describes read and write forms, their controls, read-only rules and save shape. */
 class FunctionFormTest {
+  private final CoreAssetProductReferences products = mock(CoreAssetProductReferences.class);
   private final FunctionServiceImpl service = new FunctionServiceImpl();
   private final FunctionDao functionDao = mock(FunctionDao.class);
   private final MetricViewDao metricViewDao = mock(MetricViewDao.class);
@@ -41,16 +45,32 @@ class FunctionFormTest {
   @BeforeEach
   void setup() {
     ReflectionTestUtils.setField(service, "definitions", allowedDefinitions("domain-a", "user-1"));
-    ReflectionTestUtils.setField(service, "firstPublication", mock(io.ontomato.dataengine.service.authorization.DefinitionFirstPublication.class));
+    ReflectionTestUtils.setField(service, "firstPublication", mock(io.ontomato.dataengine.service.authorization.AuthorizationPolicies.class));
     ReflectionTestUtils.setField(service, "functionDao", functionDao);
+    ReflectionTestUtils.setField(service, "transactionManager", mock(PlatformTransactionManager.class));
     ReflectionTestUtils.setField(service, "metricViewDao", metricViewDao);
     ReflectionTestUtils.setField(service, "actionDao", actionDao);
     ReflectionTestUtils.setField(service, "scheduledTasks", scheduledTasks);
+    ReflectionTestUtils.setField(service, "productReferences", products);
     ReflectionTestUtils.setField(service, "langService", langService);
     when(langService.get(anyString(), anyString())).thenAnswer(call -> call.getArgument(1));
     when(metricViewDao.referencedFunctionIds()).thenReturn(Set.of());
     when(actionDao.queryList(any(), any(), any(), any())).thenReturn(List.of());
     when(scheduledTasks.references(anyString())).thenReturn(false);
+  }
+
+  @Test
+  void productReferencesBlockDeleteWithoutMakingTheFunctionReadOnly() {
+    when(functionDao.queryById("f1")).thenReturn(readFunction());
+    when(products.refusal(any(), eq(Asset.FUNCTION), eq("f1"), eq("en"), eq(false))).thenReturn("Clear the panel");
+
+    assertNull(service.deleteRefusal("f1", "en", subject("domain-a", "user-1")));
+    assertFalse(field(form(objectTarget("f1")), "/name").getBooleanValue("readOnly"));
+    assertFalse(field(form(objectTarget("f1")), "/files").getBooleanValue("readOnly"));
+    var refusal = assertThrows(OwnerRefusal.class, () -> service.delete("f1", "domain-a", "en"));
+    assertEquals("FUNCTION_REFERENCED", refusal.code());
+    assertEquals("Clear the panel", refusal.getMessage());
+    verify(functionDao, never()).delete("f1");
   }
 
   @Test
@@ -250,7 +270,7 @@ class FunctionFormTest {
             "PanelForm.parameter.type.file"),
         typeOptions.stream().map(opt -> ((JSONObject) opt).getString("label")).toList());
     assertEquals("string-array", field(control.getJSONArray("itemFields"), "/classNames").getJSONObject("control").getString("kind"));
-    assertEquals("string-array", field(form, "/returnDef/classNames").getJSONObject("control").getString("kind"));
+    assertNull(optionalField(form, "/returnDef/classNames"));
     JSONObject files = field(form, "/files");
     assertEquals("code-files", files.getJSONObject("control").getString("kind"));
     assertFalse(files.getBooleanValue("readOnly"));
@@ -325,7 +345,7 @@ class FunctionFormTest {
     assertCarries(values, form.getJSONObject("values"));
     assertEquals("code-files", field(form, "/files").getJSONObject("control").getString("kind"));
     assertEquals("object-array", field(form, "/parameters").getJSONObject("control").getString("kind"));
-    assertEquals("string-array", field(form, "/returnDef/classNames").getJSONObject("control").getString("kind"));
+    assertNull(optionalField(form, "/returnDef/classNames"));
     assertNull(optionalField(form, "/queryPackage"));
   }
 
@@ -386,12 +406,6 @@ class FunctionFormTest {
     values.put("operation", Function.OPERATION_WRITE);
     values.put("parameters", JSONArray.of(JSONObject.of("name", "amount", "type", "TYPE_BOOLEAN")));
     assertError(draftErrors(values), "/parameters/0/type", "invalid_option");
-
-    values = FunctionForm.defaultValues();
-    values.put("name", "New write");
-    values.put("operation", Function.OPERATION_WRITE);
-    values.getJSONObject("returnDef").put("classNames", "/Order");
-    assertError(draftErrors(values), "/returnDef/classNames", "invalid_array");
   }
 
   @Test
@@ -526,5 +540,28 @@ class FunctionFormTest {
       if (value instanceof JSONObject object && returned.get(key) instanceof JSONObject laid) assertCarries(object, laid);
       else assertEquals(JSON.parse(JSON.toJSONString(value)), JSON.parse(JSON.toJSONString(returned.get(key))), key);
     }
+  }
+
+  @Test
+  void unpublishedReadFunctionFormExposesOwnerFirstPublicationOptionsWithSelfDefault() {
+    var policies = mock(io.ontomato.dataengine.service.authorization.AuthorizationPolicies.class);
+    var options = new io.ontomato.dataengine.service.authorization.AuthorizationPolicies.FirstPublicationOptions(
+        io.ontomato.dataengine.service.authorization.AuthorizationPolicies.Audience.self,
+        "Access", "Help", "Policy", "No policies", false,
+        List.of(
+            new io.ontomato.dataengine.service.authorization.AuthorizationPolicies.FirstPublicationOption(
+                io.ontomato.dataengine.service.authorization.AuthorizationPolicies.Audience.self, "Only me", "desc", false, null),
+            new io.ontomato.dataengine.service.authorization.AuthorizationPolicies.FirstPublicationOption(
+                io.ontomato.dataengine.service.authorization.AuthorizationPolicies.Audience.domain, "Everyone in domain", "desc", false, null)),
+        List.of());
+    when(policies.firstPublicationOptions(any(), any())).thenReturn(options);
+    ReflectionTestUtils.setField(service, "firstPublication", policies);
+
+    JSONObject draft = service.form(JSONObject.of("target", JSONObject.of("kind", "draft")), "en", subject("domain-a", "user-1"));
+    JSONObject kindField = field(draft, "/publicationAccess/kind");
+    assertEquals("self", kindField.getString("defaultValue"));
+    assertEquals(List.of("self", "domain"), kindField.getJSONObject("valueSchema").getList("enum", String.class));
+    assertNull(optionalField(draft, "/publicationAccess/policyId"));
+    assertEquals("self", draft.getJSONObject("values").getJSONObject("publicationAccess").getString("kind"));
   }
 }

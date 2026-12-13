@@ -5,7 +5,7 @@ import { expect, expectTypeOf, it, vi } from "vitest";
 import { sessionRunNotices } from "@ontomato/agent-shell-ui";
 import type { AgentHostSessionRunFrame } from "@ontomato/contracts/agent-host";
 import type { AgentSessionReplyValue, useAgentSessionReader } from "@ontomato/apps-sdk/chat";
-import type { PanelWriteResult } from "../../../apps-sdk/src/panel/instance";
+import type { PanelWriteResult } from "@ontomato/panel-runtime/core/instance";
 import { agentSessionHistoryValueSchema, agentSessionReplyItemSchema, agentSessionRunSnapshotValueSchema, agentSessionTaskProcessItemSchema, type AgentSessionPublicEvent } from "@ontomato/contracts/agent-session-read-values";
 import { agentSessionTaskSnapshotSchema } from "@ontomato/contracts/agent-session-task-snapshot";
 import { AGENT_SESSION, ANSWER_AGENT_SESSION, CANCEL_AGENT_SESSION, SEND_AGENT_SESSION } from "@ontomato/contracts/platform-object-identifiers";
@@ -14,9 +14,9 @@ import type { PanelOperationConfirmationResult } from "@ontomato/contracts/panel
 import type { RuntimeJsonValue } from "@ontomato/contracts/agent-runtime-values";
 import type { ProductProjection } from "@ontomato/contracts/product-panels";
 import { panelModuleFor, type DirectPanelMount, type PanelMemberReadRequest } from "@ontomato/apps-sdk/direct";
-import type { PanelMemberLiveReadRequest, PanelObserveHandlers } from "../../../apps-sdk/src/panel/direct";
-import en from "../../../workbench-ui/src/locales/en";
-import { loadDomainComponent } from "../domain-component";
+import type { PanelMemberLiveReadRequest, PanelObserveHandlers } from "@ontomato/panel-runtime/core/direct";
+import en from "@ontomato/platform-core/locales/en";
+import { loadDomainComponent } from "@ontomato/panel-runtime";
 import sessionReaderProbe from "./fixtures/agent-session-reader-probe.mjs?raw";
 
 it("offers the same member SDK to an authored component without exposing the panel host", async () => {
@@ -87,7 +87,7 @@ it("handles write receipts and observation lifecycles in a mounted member", asyn
     type: "snapshot" as const,
     snapshot: agentSessionRunSnapshotValueSchema.parse({
       cursor: { runId, streamId, seq }, run: { id: runId, status: stopped ? "stopped" : "running", stopReason: stopped ? "stop" : null,
-        errorMessage: null, answerMessageId: null, workspaceCommit: null, createdAt: date, finishedAt: stopped ? date : null, process: [] },
+        errorMessage: null, answerMessageId: null, createdAt: date, finishedAt: stopped ? date : null, process: [] },
       messages: [], pendingQuestions: [], pendingMessages: [], artifacts: [],
     }),
   });
@@ -249,7 +249,7 @@ it("handles write receipts and observation lifecycles in a mounted member", asyn
     const endItem = agentSessionReplyItemSchema.parse({ type: "event", envelope: {
       sessionId, cursor: { runId, streamId, seq: 4 }, timestamp: date,
       event: { type: "agent_end", status: "stopped", stopReason: "stop", errorMessage: null,
-        answerMessageId: record.id, workspaceCommit: null },
+        answerMessageId: record.id },
     } });
     resumed.handlers.append([finalItem, endItem, endItem], "terminal-owner-position");
     await vi.waitFor(() => {
@@ -403,7 +403,7 @@ it("reads and writes only the bound member and passes the history seed unchanged
     latestRun: {
       cursor: { runId, streamId, seq: 1 },
       run: { id: runId, status: "running", stopReason: null, errorMessage: null,
-        answerMessageId: null, workspaceCommit: null, createdAt: date, finishedAt: null, process: [] },
+        answerMessageId: null, createdAt: date, finishedAt: null, process: [] },
       messages: [], pendingQuestions: [], pendingMessages: [], artifacts: [],
     },
     replyPosition: seed,

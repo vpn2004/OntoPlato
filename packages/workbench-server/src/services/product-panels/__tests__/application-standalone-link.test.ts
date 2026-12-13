@@ -1,25 +1,18 @@
 import { APPLICATION } from "@ontomato/contracts/platform-object-types";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureI18n } from "../../../i18n";
-import { en, enLocaleMeta } from "../../../i18n/locales/en";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { applicationStandaloneLink, toApplicationPanelRecord } from "../application-catalogue";
 
-beforeAll(() => configureI18n({
-  defaultLocale: "en",
-  appTextLocale: "en",
-  languageSwitchEnabled: false,
-  packs: { en: { ...enLocaleMeta, messages: en } },
-}));
-
-const java = vi.hoisted(() => ({ form: vi.fn(), saveIdentity: vi.fn(), saveEntries: vi.fn() }));
-vi.mock("../application-catalogue", async importOriginal => ({
-  ...(await importOriginal<typeof import("../application-catalogue")>()),
-  applicationCatalogueClient: () => java,
-}));
-
-const { productCatalogServerOperations } = await import("../catalog-operations");
+import { panelServerOperation } from "../server-operations";
 
 describe("application standalone link owner read and save routing", () => {
+  beforeAll(() => {
+    vi.stubEnv("ONTOMATO_QUERY_SERVICE_TOKEN", "test-service-token");
+  });
+
+  afterAll(() => {
+    vi.unstubAllEnvs();
+  });
+
   const baseRecord = {
     id: "app-sales",
     names: { en: "Sales" },
@@ -28,16 +21,13 @@ describe("application standalone link owner read and save routing", () => {
     source: "domain" as const,
     canMaintain: true,
     canEditEntries: true,
+    canCopy: true,
     entryCount: 1,
     allowStandalone: true,
     entry: { path: "/applications/app-sales", renderer: "panels" },
     panelUses: [],
     groups: [],
   };
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-  });
 
   it("emits the catalogue standalone flag and omits the link when the flag is false", () => {
     const enabled = toApplicationPanelRecord(baseRecord, "en");
@@ -74,28 +64,18 @@ describe("application standalone link owner read and save routing", () => {
     })).toBeUndefined();
   });
 
-  it("routes /allowStandalone saves through the identity endpoint instead of entries", async () => {
-    const save = productCatalogServerOperations.find(op => op.handlerRef === `${APPLICATION}.save`)!;
-    java.form.mockResolvedValue({
-      values: { names: { en: "Sales" }, descriptions: {}, icon: "pages", allowStandalone: true },
-      fields: [],
-    });
-    java.saveIdentity.mockResolvedValue(undefined);
-
-    const outcome = await save.execute(
-      { executor: { credentials: {} } } as never,
-      { kind: "object", objectType: APPLICATION, primaryKey: "app-sales" } as never,
-      { values: { allowStandalone: false }, submittedFields: ["/allowStandalone"] },
-      "intent-standalone-toggle",
-    );
-
+  it("passes the standalone toggle and submitted pointer to the application owner", async () => {
+    const save = panelServerOperation(`${APPLICATION}.save`);
+    if (save.effect !== "write" || save.kind !== "form.save") throw new Error("Expected a form save");
+    const request = vi.fn(async (_path: string, _init: RequestInit) => Response.json({
+      kind: "completed",
+      receipt: { kind: "success", data: { id: "app-sales" } },
+    }));
+    const target = { kind: "object" as const, objectType: APPLICATION, primaryKey: "app-sales" };
+    const input = { values: { allowStandalone: false }, submittedFields: ["/allowStandalone"] };
+    const outcome = await save.execute({ request } as never, target, input, "intent-standalone-toggle");
     expect(outcome).toMatchObject({ kind: "success", data: { id: "app-sales" } });
-    expect(java.saveIdentity).toHaveBeenCalledWith("app-sales", {
-      names: { en: "Sales" },
-      descriptions: {},
-      icon: "pages",
-      allowStandalone: false,
-    });
-    expect(java.saveEntries).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledWith(expect.stringContaining("/internal/platform/applications/panel-operation/save/prepare"),
+      expect.objectContaining({ body: JSON.stringify({ target, input }) }));
   });
 });

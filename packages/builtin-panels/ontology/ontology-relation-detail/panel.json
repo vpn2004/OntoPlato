@@ -1,0 +1,182 @@
+{
+  "manifest": {
+    "state": {
+      "selected": {
+        "type": {
+          "kind": "object",
+          "objectType": "platform:Relationship"
+        },
+        "deepLink": true
+      }
+    },
+    "members": {
+      "headerTitle": {
+        "component": "ObjectHeader",
+        "target": "selected",
+        "data": {
+          "record": "record"
+        },
+        "config": {
+          "subtitle": ""
+        },
+        "id": "builtin-product-d5aa517c-1026-44bc-b278-cf9d79b777a3"
+      },
+      "form": {
+        "component": "ObjectForm",
+        "target": "selected",
+        "data": {
+          "form": "form"
+        },
+        "operation": "platform:Relationship.save",
+        "config": {
+          "actions": "none"
+        },
+        "id": "builtin-product-e05469f5-4507-4df0-9aed-61b8c396fe99"
+      },
+      "fromCard": {
+        "component": "ObjectRefCard",
+        "target": "selected",
+        "data": {
+          "record": "record"
+        },
+        "config": {
+          "field": "fromObject",
+          "captionKey": "card.from"
+        },
+        "id": "builtin-product-1aaa68ea-6ded-4fe8-abb7-f8c51b43d8e7"
+      },
+      "toCard": {
+        "component": "ObjectRefCard",
+        "target": "selected",
+        "data": {
+          "record": "record"
+        },
+        "config": {
+          "field": "toObject",
+          "captionKey": "card.to"
+        },
+        "id": "builtin-product-6ca49ecf-1311-4017-a2b1-68e5b29276e3"
+      },
+      "remove": {
+        "component": "OperationButton",
+        "operation": "relationships.delete",
+        "target": "selected",
+        "config": {
+          "type": "danger",
+          "plain": true,
+          "icon": "trash",
+          "labelKey": "rel.delete"
+        },
+        "id": "builtin-product-655a5639-5fd3-4e29-9192-096597b6a77d"
+      }
+    }
+  },
+  "content": {
+    "messages": {
+      "en": {
+        "rel.back": "Back to relationship types",
+        "rel.delete": "Delete",
+        "rel.basicInfo": "Basic information",
+        "rel.connections": "Object connections",
+        "rel.connectionNote": "Relationships connect a source object and a target object; maintain the description and join fields here.",
+        "rel.loading": "Loading relationship type…",
+        "rel.forbidden": "You cannot read this relationship type.",
+        "rel.missing": "Relationship type does not exist or has been deleted",
+        "rel.loadError": "Failed to load relationship type. Please try again.",
+        "card.from": "Source object",
+        "card.to": "Target object"
+      },
+      "zh-CN": {
+        "rel.back": "返回关系类型",
+        "rel.delete": "删除",
+        "rel.basicInfo": "基本信息",
+        "rel.connections": "对象连接",
+        "rel.connectionNote": "关系连接来源对象和目标对象，可维护关系说明及关联字段。",
+        "rel.loading": "正在读取这条关系类型…",
+        "rel.forbidden": "当前账号无权读取这条关系类型。",
+        "rel.missing": "关系类型不存在或已删除",
+        "rel.loadError": "读取关系类型失败，请稍后重试",
+        "card.from": "来源对象",
+        "card.to": "目标对象"
+      },
+      "zh-TW": {
+        "rel.back": "返回關係類型",
+        "rel.delete": "刪除",
+        "rel.basicInfo": "基本資訊",
+        "rel.connections": "物件連接",
+        "rel.connectionNote": "關係連接來源物件和目標物件，可維護關係說明及關聯欄位。",
+        "rel.loading": "正在讀取這條關係類型…",
+        "rel.forbidden": "目前帳號無權讀取這條關係類型。",
+        "rel.missing": "關係類型不存在或已刪除",
+        "rel.loadError": "讀取關係類型失敗，請稍後重試",
+        "card.from": "來源物件",
+        "card.to": "目標物件"
+      },
+      "ja": {
+        "rel.back": "関係タイプ一覧へ戻る",
+        "rel.delete": "削除",
+        "rel.basicInfo": "基本情報",
+        "rel.connections": "オブジェクトの接続",
+        "rel.connectionNote": "リレーションは起点オブジェクトと終点オブジェクトを結びます。ここで説明と結合フィールドを管理します。",
+        "rel.loading": "関係タイプを読み込み中…",
+        "rel.forbidden": "この関係タイプを参照する権限がありません。",
+        "rel.missing": "関係タイプが存在しないか、削除されています",
+        "rel.loadError": "関係タイプの読み込みに失敗しました。もう一度お試しください。",
+        "card.from": "起点オブジェクト",
+        "card.to": "終点オブジェクト"
+      },
+      "ar": {
+        "rel.back": "العودة إلى أنواع العلاقات",
+        "rel.delete": "حذف",
+        "rel.basicInfo": "المعلومات الأساسية",
+        "rel.connections": "اتصالات الكائنات",
+        "rel.connectionNote": "تربط العلاقات كائنًا مصدرًا بكائن هدف؛ يمكنك هنا إدارة الوصف وحقول الربط.",
+        "rel.loading": "جارٍ تحميل نوع العلاقة…",
+        "rel.forbidden": "لا يملك حسابك صلاحية قراءة نوع العلاقة هذا.",
+        "rel.missing": "نوع العلاقة غير موجود أو تم حذفه",
+        "rel.loadError": "تعذّر تحميل نوع العلاقة. يُرجى المحاولة مرة أخرى.",
+        "card.from": "الكائن المصدر",
+        "card.to": "الكائن الهدف"
+      },
+      "fr": {
+        "rel.back": "Retour aux types de relations",
+        "rel.delete": "Supprimer",
+        "rel.basicInfo": "Informations de base",
+        "rel.connections": "Connexions d'objets",
+        "rel.connectionNote": "Les relations relient un objet source à un objet cible ; gérez ici la description et les champs de jointure.",
+        "rel.loading": "Chargement du type de relation…",
+        "rel.forbidden": "Votre compte n'a pas l'autorisation de lire ce type de relation.",
+        "rel.missing": "Le type de relation n'existe pas ou a été supprimé",
+        "rel.loadError": "Échec du chargement du type de relation. Veuillez réessayer.",
+        "card.from": "Objet source",
+        "card.to": "Objet cible"
+      },
+      "de": {
+        "rel.back": "Zurück zu Beziehungstypen",
+        "rel.delete": "Löschen",
+        "rel.basicInfo": "Grundinformationen",
+        "rel.connections": "Objektverbindungen",
+        "rel.connectionNote": "Beziehungen verbinden ein Quellobjekt mit einem Zielobjekt; hier pflegen Sie die Beschreibung und die Join-Felder.",
+        "rel.loading": "Beziehungstyp wird geladen…",
+        "rel.forbidden": "Ihr Konto hat keine Berechtigung zum Lesen dieses Beziehungstyps.",
+        "rel.missing": "Beziehungstyp existiert nicht oder wurde gelöscht",
+        "rel.loadError": "Der Beziehungstyp konnte nicht geladen werden. Bitte versuchen Sie es erneut.",
+        "card.from": "Quellobjekt",
+        "card.to": "Zielobjekt"
+      },
+      "it": {
+        "rel.back": "Torna ai tipi di relazione",
+        "rel.delete": "Elimina",
+        "rel.basicInfo": "Informazioni di base",
+        "rel.connections": "Connessioni tra oggetti",
+        "rel.connectionNote": "Le relazioni collegano un oggetto di origine a un oggetto di destinazione; qui puoi gestire la descrizione e i campi di join.",
+        "rel.loading": "Caricamento tipo di relazione…",
+        "rel.forbidden": "Il tuo account non dispone dell'autorizzazione per leggere questo tipo di relazione.",
+        "rel.missing": "Il tipo di relazione non esiste o è stato eliminato",
+        "rel.loadError": "Impossibile caricare il tipo di relazione. Riprova.",
+        "card.from": "Oggetto di origine",
+        "card.to": "Oggetto di destinazione"
+      }
+    }
+  }
+}

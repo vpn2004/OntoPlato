@@ -1,6 +1,7 @@
 import { computed, effectScope, inject, onScopeDispose, ref, shallowRef, watch, type EffectScope } from "vue";
 import { pageSessionStream, sessionRunNotices, type ConversationDisplay } from "@ontomato/agent-shell-ui";
 import type { AgentHostSendRequest, AgentRunComplete } from "@ontomato/contracts/agent-host";
+import type { UserAttachment } from "@ontomato/contracts/user-attachments";
 import { agentInputDeliverySchema } from "@ontomato/contracts/agent-channel";
 import {
   agentSessionHistoryValueSchema,
@@ -14,11 +15,11 @@ import type { RuntimeArtifact } from "@ontomato/contracts/agent-runtime-artifact
 import { runtimeIdSchema, type RuntimeJsonValue } from "@ontomato/contracts/agent-runtime-values";
 import { panelObjectRefSchema } from "@ontomato/contracts/panel-object-ref";
 import { AGENT_DEFINITION, AGENT_SESSION } from "@ontomato/contracts/platform-object-identifiers";
-import { usePanelContext } from "../panel/context";
-import { useMember, useMemberParam, useMemberRead } from "../panel/member";
-import type { MemberDataAppendConsume, MemberDataObserveOptions } from "../panel/direct";
-import type { MemberDataState } from "../panel/member-data-state";
-import { sameSubmissionValue } from "../panel/operation-binding";
+import { usePanelContext } from "@ontomato/panel-runtime/core/context";
+import { useMember, useMemberParam, useMemberRead } from "@ontomato/panel-runtime/core/member";
+import type { MemberDataAppendConsume, MemberDataObserveOptions } from "@ontomato/panel-runtime/core/direct";
+import type { MemberDataState } from "@ontomato/panel-runtime/core/member-data-state";
+import { sameSubmissionValue } from "@ontomato/panel-runtime/core/operation-binding";
 import { agentSessionRunUsage, createAgentSessionReadState, orderAgentSessionProcess, type AgentSessionReplyValue } from "./session-read";
 import { agentSessionReaderControls, sessionReadDenied, useAgentSessionReader } from "./useAgentSessionReader";
 
@@ -320,16 +321,24 @@ export function usePanelAgentConversation(options: ConversationOptions) {
     }, path.length > 1 || path[0].selection ? { memberPath: path } : undefined);
     if (receipt.decision === "cancel") return null;
     const response = receipt.response;
-    if (response.kind === "not-dispatched") throw new Error(response.message);
+    if (response.kind === "not-dispatched") {
+      const err = new Error(response.message) as Error & { code?: string };
+      err.code = response.code;
+      throw err;
+    }
     const outcome = response.outcome;
     if (outcome?.kind === "success") return { receipt, data: outcome.data };
-    throw new Error(outcome && "message" in outcome ? outcome.message : options.loadFailed());
+    const err = new Error(outcome && "message" in outcome ? outcome.message : options.loadFailed()) as Error & { code?: string };
+    if (outcome && "code" in outcome && typeof outcome.code === "string") err.code = outcome.code;
+    throw err;
   }
 
   async function deliver(
     text: string,
     reply?: { replyTo: string; selectedOption?: number },
     restoreDraft?: () => void,
+    /** Puts the files the message carries into the conversation once it exists; an answer carries none. */
+    attach?: (sessionId: string) => Promise<UserAttachment[]>,
   ) {
     if (!text.trim() || sending.value || accessDenied.value) return null;
     const selectedAgent = options.agentId();
@@ -387,6 +396,10 @@ export function usePanelAgentConversation(options: ConversationOptions) {
         options.sessionChanged(id);
       }
       if (!id) return null;
+      if (attach) {
+        input.attachments = await attach(id);
+        if (sequence !== sendSequence || sessionId.value !== id) return null;
+      }
       const selection = current.value;
       const result = await write(reply ? "answer" : "send", AGENT_SESSION, id, input);
       if (!selection || current.value !== selection || sequence !== sendSequence) return null;
@@ -405,6 +418,9 @@ export function usePanelAgentConversation(options: ConversationOptions) {
       return delivery;
     } catch (reason) {
       if (sequence === sendSequence && stillInContext()) {
+        if (reason instanceof Error && (reason as { code?: string }).code === "CONFIRMATION_ALREADY_SETTLED") {
+          void reader.refreshTail();
+        }
         sendError.value = report(reason);
         restoreDraft?.();
       }

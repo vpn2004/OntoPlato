@@ -49,7 +49,6 @@ it("completes the run with a final reply when the model deletes workspace/output
     stopReason: null,
     errorMessage: null,
     answerMessageId: null,
-    workspaceCommit: null,
     resolvedSkills: [],
     environment: { values: {}, secretNames: [] },
   };
@@ -83,6 +82,7 @@ it("completes the run with a final reply when the model deletes workspace/output
   const persisted: RuntimeEventEnvelope[] = [];
   const finish = vi.fn(async () => {});
   const store = {
+    session: async () => ({ workspaceId: null }),
     append: vi.fn(async (_scope: Scope, targetRunId: string, event: RuntimeAgentEvent, _internal: boolean, seq: number) => {
       const envelope: RuntimeEventEnvelope = {
         sessionId,
@@ -107,7 +107,6 @@ it("completes the run with a final reply when the model deletes workspace/output
     sessionRunSubscribers: new Map(),
     files: new ArtifactFiles(path.join(root, "artifacts")),
     mcp: { resolve: async () => [] },
-    workspaces: { saveSession: async () => null },
     channel: {
       facts: { findIntent: async () => undefined },
       modelMessage: async (_domainId: string, message: RuntimeMessage) => message,
@@ -211,16 +210,16 @@ it("completes the run with a final reply when the model deletes workspace/output
   type Execute = (
     active: unknown,
     plugin: HarnessPlugin,
-    config: undefined,
+    config: { supportsVision: boolean },
     openingInputId: string,
     request: unknown,
     skills: unknown[],
   ) => Promise<void>;
   const execute = (AgentRuntime.prototype as unknown as { execute: Execute }).execute;
-  await execute.call(runtime, active, { id: "pi" } as HarnessPlugin, undefined, "input-1", request, []);
+  await execute.call(runtime, active, { id: "pi" } as HarnessPlugin, { supportsVision: false }, "input-1", request, []);
 
   expect(finish).toHaveBeenCalledTimes(1);
-  expect(finish).toHaveBeenCalledWith(scope, runId, "stop", null, null, expect.any(Function));
+  expect(finish).toHaveBeenCalledWith(scope, runId, "stop", null, expect.any(Function));
   const toolEnd = persisted.find((entry) => entry.event.type === "tool_execution_end");
   expect(toolEnd?.event).toMatchObject({
     type: "tool_execution_end",
