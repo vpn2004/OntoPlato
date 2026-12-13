@@ -67,5 +67,11 @@ class OnnSqlDialectTest {
                 "SELECT to_regclass(?) IS NOT NULL", List.of("public.action"));
         assertTrue(regclass.sql().contains("sqlite_master"));
         assertEquals("action", regclass.params()[0]);
+
+        String bcSave = OnnSqlDialect.translate(
+                "INSERT INTO businessconfig (id, content) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET content = CASE WHEN jsonb_typeof(businessconfig.content::jsonb) = 'object' THEN (EXCLUDED.content::jsonb || jsonb_strip_nulls(jsonb_build_object('embeddingModelProperties', businessconfig.content::jsonb -> 'embeddingModelProperties')))::text ELSE EXCLUDED.content END",
+                List.of("d1", "{}")).sql();
+        assertTrue(bcSave.contains("json_patch(EXCLUDED.content, json(json_object("), bcSave);
+        assertFalse(bcSave.contains("||"), bcSave);
     }
 }

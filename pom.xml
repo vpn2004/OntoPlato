@@ -30,6 +30,7 @@
         <module>packages/data-adapters/clickhouse</module>
         <module>packages/data-adapters/arangodb</module>
         <module>packages/data-adapters/m3</module>
+        <module>packages/data-adapters/onn-core</module>
         <module>packages/data-engine-enterprise</module>
         <module>apps/data-engine</module>
     </modules>

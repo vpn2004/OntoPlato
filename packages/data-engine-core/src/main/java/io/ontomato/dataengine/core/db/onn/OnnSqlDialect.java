@@ -154,7 +154,7 @@ public final class OnnSqlDialect {
         if (lower.startsWith("update ")
                 && (lower.contains("jsonb_array_elements")
                         || lower.contains("jsonb_agg(")
-                        || lower.contains("jsonb_build_object(")
+                        || lower.contains("|| jsonb_build_object(")
                         || lower.contains(" @? "))) {
             return new TranslatedSql(true, "", new Object[0], false);
         }
@@ -259,6 +259,9 @@ public final class OnnSqlDialect {
         sql = sql.replaceAll("(?i)\\bchar_length\\s*\\(", "length(");
         sql = sql.replaceAll("(?i)\\bjsonb_typeof\\s*\\(", "json_type(");
         sql = sql.replaceAll("(?i)\\bjsonb_array_length\\s*\\(", "json_array_length(");
+        sql = sql.replaceAll("(?i)\\bjsonb_build_object\\s*\\(", "json_object(");
+        sql = sql.replaceAll("(?i)\\bjsonb_strip_nulls\\s*\\(", "json(");
+        sql = sql.replaceAll("(?i)\\(\\s*EXCLUDED\\.content\\s*\\|\\|\\s*(json\\([^;]*?\\)\\))\\s*\\)", "json_patch(EXCLUDED.content, $1)");
         sql = sql.replaceAll("(?i)\\bSELECT\\s+jsonb_array_elements_text\\s*\\(([^)]+)\\)", "SELECT value FROM json_each($1)");
         sql = sql.replaceAll("(?i)\\bFROM\\s+jsonb_array_elements\\s*\\(([^)]+)\\)(?:\\s+AS\\s+[a-zA-Z0-9_]+\\s*\\([a-zA-Z0-9_]+\\))?", "FROM json_each($1)");
         sql = sql.replaceAll("(?i)\\bIS\\s+DISTINCT\\s+FROM\\b", "IS NOT");

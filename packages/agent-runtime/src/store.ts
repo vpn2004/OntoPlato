@@ -131,7 +131,10 @@ export class RuntimeStore {
       await c.query(`
         CREATE TABLE IF NOT EXISTS "schema_migrations" (version INTEGER PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS "model_settings" (domain_id TEXT PRIMARY KEY, settings TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS "model_migration" (id TEXT PRIMARY KEY, state TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS "model_migration" (
+          domain_id TEXT PRIMARY KEY,
+          references_map TEXT NOT NULL DEFAULT '{}',
+          imported_embedding TEXT);
         CREATE TABLE IF NOT EXISTS "mcp_services" (
           host_id TEXT NOT NULL, domain_id TEXT NOT NULL, id TEXT NOT NULL,
           name TEXT NOT NULL, url TEXT NOT NULL, headers TEXT NOT NULL DEFAULT '{}',

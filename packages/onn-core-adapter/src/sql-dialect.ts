@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 export type SqlParamPrimitive = null | boolean | number | bigint | string | Buffer | Uint8Array;
 
 export type TranslatedQuery =
@@ -333,18 +335,26 @@ function detectAdvisoryLock(
   return null;
 }
 
+function sanitizeLockKey(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^[A-Za-z0-9._:/-]+$/.test(trimmed) && trimmed.length <= 128) {
+    return trimmed;
+  }
+  return `k_${createHash("sha256").update(trimmed).digest("hex").slice(0, 32)}`;
+}
+
 function extractLockKey(innerExpr: string, rawParams: readonly unknown[]): string {
   const paramRef = innerExpr.match(/\$(\d+)/);
   if (paramRef) {
     const idx = Number(paramRef[1]) - 1;
     const val = rawParams[idx];
-    return typeof val === "string" ? val : JSON.stringify(val);
+    return sanitizeLockKey(typeof val === "string" ? val : JSON.stringify(val));
   }
   const literal = innerExpr.match(/'([^']+)'/);
   if (literal && literal[1] !== undefined) {
-    return literal[1];
+    return sanitizeLockKey(literal[1]);
   }
-  return innerExpr.trim();
+  return sanitizeLockKey(innerExpr.trim());
 }
 
 function stripTableQuotesAndSchema(raw: string): string {
