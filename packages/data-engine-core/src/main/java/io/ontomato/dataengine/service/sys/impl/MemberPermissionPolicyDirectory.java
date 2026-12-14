@@ -85,11 +85,14 @@ public class MemberPermissionPolicyDirectory {
 
     public List<PolicyDataNeighbor> policyDataNeighbors(String domainId, String centerId, boolean outgoing) {
         // Preserve the original row order before the graph deduplicates normalized IDs.
-        var scope = outgoing ? " AND post.id=? AND scoped.type_id<>''" : " AND scoped.type_id=?";
-        return db.query("SELECT DISTINCT permission.post_id, permission.class_name, post.post_name, scoped.type_id\n"
-            + DATA_PERMISSIONS.formatted("CROSS JOIN LATERAL (SELECT btrim(permission.class_name, ?) AS type_id) scoped")
+        var scope = outgoing ? " AND post.id=? AND btrim(permission.class_name, ?)<>''" : " AND btrim(permission.class_name, ?)=?";
+        var args = outgoing
+            ? new Object[] { ID_PADDING, domainId, PolicyTypes.BUSINESS_DATA, centerId, ID_PADDING }
+            : new Object[] { ID_PADDING, domainId, PolicyTypes.BUSINESS_DATA, ID_PADDING, centerId };
+        return db.query("SELECT DISTINCT permission.post_id, permission.class_name, post.post_name, btrim(permission.class_name, ?) AS type_id\n"
+            + DATA_PERMISSIONS.formatted("")
             + scope + DATA_PERMISSION_ORDER,
             (row, index) -> new PolicyDataNeighbor(row.getString("post_id"), row.getString("type_id"), row.getString("post_name")),
-            ID_PADDING, domainId, PolicyTypes.BUSINESS_DATA, centerId);
+            args);
     }
 }

@@ -361,32 +361,56 @@ public class TaskStore {
 
   Map<String, String> lastRunStatuses(List<String> ids) {
     if (ids.isEmpty()) return Map.of();
-    return new NamedParameterJdbcTemplate(db).query("""
-        SELECT t.id, last_run.status FROM trigger_def t
-        CROSS JOIN LATERAL (SELECT status %s) last_run
-        WHERE t.id IN (:ids)
-        """.formatted(LAST_RUN_FOR_TASK), Map.of("ids", ids), rows -> {
-          var statuses = new HashMap<String, String>();
-          while (rows.next()) statuses.put(rows.getString("id"), rows.getString("status"));
-          return statuses;
+    var statuses = new HashMap<String, String>();
+    new NamedParameterJdbcTemplate(db).query("""
+        SELECT task_id, status FROM trigger_run
+        WHERE task_id IN (:ids)
+        ORDER BY task_id, started_at DESC, id DESC
+        """, Map.of("ids", ids), rows -> {
+          String taskId = rows.getString("task_id");
+          statuses.putIfAbsent(taskId, rows.getString("status"));
         });
+    return statuses;
   }
 
   List<RunViews> runViews(List<String> ids, String member) {
     if (ids.isEmpty()) return List.of();
-    return new NamedParameterJdbcTemplate(db).query("""
-        SELECT t.id AS definition_id, active.id AS active_id, result.id AS result_id, result.result_link AS owner_link, last_run.*
-        FROM trigger_def t
-        LEFT JOIN LATERAL (SELECT id FROM trigger_run WHERE task_id=t.id AND status IN ('queued','running')
-          ORDER BY started_at,id LIMIT 1) active ON true
-        LEFT JOIN LATERAL (SELECT * %s) last_run ON true
-        LEFT JOIN LATERAL (SELECT id,result_link FROM trigger_run WHERE task_id=t.id AND result_link IS NOT NULL
-          AND definition_snapshot->>'domainId'=t.domain_id AND definition_snapshot->>'executorId'=:member
-          ORDER BY started_at DESC,id DESC LIMIT 1) result ON true
-        WHERE t.id IN (:ids)
-        """.formatted(LAST_RUN_FOR_TASK), Map.of("ids", ids, "member", member), (row, index) -> new RunViews(row.getString("definition_id"),
-        row.getObject("active_id", UUID.class), row.getObject("result_id", UUID.class), json(row, "owner_link"),
-        row.getString("id") == null ? null : mapRun(row, index)));
+    var named = new NamedParameterJdbcTemplate(db);
+    var domains = new HashMap<String, String>();
+    named.query("SELECT id, domain_id FROM trigger_def WHERE id IN (:ids)", Map.of("ids", ids),
+        rows -> { domains.put(rows.getString("id"), rows.getString("domain_id")); });
+    var activeIds = new HashMap<String, UUID>();
+    var lastRuns = new HashMap<String, Run>();
+    var latestResultIds = new HashMap<String, UUID>();
+    var latestLinks = new HashMap<String, JsonNode>();
+    named.query("""
+        SELECT * FROM trigger_run
+        WHERE task_id IN (:ids)
+        ORDER BY started_at DESC, id DESC
+        """, Map.of("ids", ids), (rows, idx) -> {
+          String taskId = rows.getString("task_id");
+          Run run = mapRun(rows, idx);
+          lastRuns.putIfAbsent(taskId, run);
+          if ("queued".equals(run.status()) || "running".equals(run.status())) {
+            // Keep earliest active run (since ordered DESC, overwrite as we go)
+            activeIds.put(taskId, run.id());
+          }
+          String linkText = rows.getString("result_link");
+          if (linkText != null && !latestResultIds.containsKey(taskId)) {
+            JsonNode snap = json(rows, "definition_snapshot");
+            String domainId = domains.get(taskId);
+            if (snap != null && domainId != null
+                && domainId.equals(snap.path("domainId").asText(null))
+                && member.equals(snap.path("executorId").asText(null))) {
+              latestResultIds.put(taskId, run.id());
+              latestLinks.put(taskId, json(rows, "result_link"));
+            }
+          }
+          return null;
+        });
+    return ids.stream().filter(domains::containsKey)
+        .map(id -> new RunViews(id, activeIds.get(id), latestResultIds.get(id), latestLinks.get(id), lastRuns.get(id)))
+        .toList();
   }
 
   private static String snapshot(Trigger task, String executor, TaskDefinition definition) {

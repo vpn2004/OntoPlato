@@ -336,11 +336,23 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
     private static final java.util.regex.Pattern ROW_TO_JSON_WRAPPER = java.util.regex.Pattern.compile(
             "^SELECT\\s+row_to_json\\s*\\(\\s*([a-zA-Z0-9_]+)\\s*\\)\\s+FROM\\s*\\((.+)\\)\\s*\\1\\s*;?$",
             java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.DOTALL);
+    private static final java.util.regex.Pattern ROW_TO_JSON_TABLE = java.util.regex.Pattern.compile(
+            "^SELECT\\s+row_to_json\\s*\\(\\s*([a-zA-Z0-9_]+)\\s*\\)\\s+(FROM\\s+.+)$",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.DOTALL);
 
     private List<Map<String, Object>> queryRows(String sql, Object[] params) {
-        java.util.regex.Matcher m = ROW_TO_JSON_WRAPPER.matcher(sql.trim());
+        String trimmed = sql.trim();
+        java.util.regex.Matcher m = ROW_TO_JSON_WRAPPER.matcher(trimmed);
+        String innerSql = null;
         if (m.matches()) {
-            String innerSql = m.group(2).trim();
+            innerSql = m.group(2).trim();
+        } else {
+            java.util.regex.Matcher tm = ROW_TO_JSON_TABLE.matcher(trimmed);
+            if (tm.matches()) {
+                innerSql = "SELECT " + tm.group(1) + ".* " + tm.group(2).trim();
+            }
+        }
+        if (innerSql != null) {
             List<Map<String, Object>> innerRows = sqlClient.queryForList(innerSql, params);
             List<Map<String, Object>> wrapped = new ArrayList<>(innerRows.size());
             for (Map<String, Object> row : innerRows) {

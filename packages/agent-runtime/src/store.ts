@@ -923,6 +923,14 @@ export class RuntimeStore {
   }
   async historyRuns(scope: Scope, ids: string[]): Promise<RuntimeRunView[]> {
     if (!ids.length) return [];
+    if (this.isOnnCore) {
+      const { rows } = await this.pool.query(
+        `SELECT run FROM ${this.table("runs")}
+         WHERE host_id=$1 AND domain_id=$2 AND id=ANY($3::uuid[]) ORDER BY run->>'createdAt',id`,
+        [...values(scope), ids],
+      );
+      return rows.map((row) => runtimeRunViewSchema.parse(row.run));
+    }
     const fields = Object.keys(runtimeRunViewSchema.shape).map(name => `'${name}',run->'${name}'`).join(",");
     return (await this.pool.query(
       `SELECT jsonb_build_object(${fields}) AS run FROM ${this.table("runs")}
@@ -1087,7 +1095,72 @@ export class RuntimeStore {
       artifacts: await this.artifacts({ hostId: row.host_id, domainId: row.domain_id }, row.id),
     });
   }
+  private extractMessageText(message: unknown): string {
+    const msg = typeof message === "string" ? (JSON.parse(message) as Record<string, unknown>) : (message as Record<string, unknown> | null);
+    const content = msg?.content;
+    if (typeof content === "string") return content;
+    if (Array.isArray(content)) {
+      return content
+        .filter((p): p is { type?: unknown; text?: unknown } => Boolean(p) && typeof p === "object" && (p as { type?: unknown }).type === "text")
+        .map((p) => String(p.text ?? ""))
+        .join("\n");
+    }
+    return "";
+  }
+  private async onnHistoryRowFromRun(row: { host_id: string; domain_id: string; id: string; run: any }) {
+    const userMsg = (
+      await this.pool.query(
+        `SELECT message FROM ${this.table("messages")}
+         WHERE host_id=$1 AND domain_id=$2 AND run_id=$3 AND message->>'role'='user'
+         ORDER BY seq LIMIT 1`,
+        [row.host_id, row.domain_id, row.id],
+      )
+    ).rows[0];
+    let answer: string | undefined;
+    if (row.run?.answerMessageId) {
+      const ansMsg = (
+        await this.pool.query(
+          `SELECT message FROM ${this.table("messages")}
+           WHERE host_id=$1 AND domain_id=$2 AND id=$3 LIMIT 1`,
+          [row.host_id, row.domain_id, row.run.answerMessageId],
+        )
+      ).rows[0];
+      if (ansMsg?.message) answer = this.extractMessageText(ansMsg.message);
+    }
+    return {
+      host_id: row.host_id,
+      domain_id: row.domain_id,
+      id: row.id,
+      run: row.run,
+      question: userMsg?.message ? this.extractMessageText(userMsg.message) : "",
+      answer,
+    };
+  }
   async searchHistory(scope: Scope, allHosts: boolean, input: RuntimeHistoryQuery) {
+    if (this.isOnnCore) {
+      const { rows: runRows } = await this.pool.query(
+        `SELECT host_id, domain_id, id, run FROM ${this.table("runs")}
+         WHERE domain_id=$1 AND ($2::text IS NULL OR host_id=$2)
+           AND ($3::text IS NULL OR run->'definition'->>'agentId'=$3)
+           AND ($4::timestamptz IS NULL OR run->>'createdAt' >= $4)
+           AND ($5::timestamptz IS NULL OR run->>'createdAt' < $5)
+         ORDER BY run->>'createdAt' DESC, host_id, id DESC`,
+        [scope.domainId, allHosts ? null : scope.hostId, input.agentId ?? null, input.from ?? null, input.to ?? null],
+      );
+      const needle = (input.query ?? "").toLowerCase();
+      const matched: Array<Record<string, any>> = [];
+      for (const r of runRows) {
+        const hydrated = await this.onnHistoryRowFromRun(r);
+        if (!needle || `${hydrated.question}\n${hydrated.answer ?? ""}`.toLowerCase().includes(needle)) {
+          matched.push(hydrated);
+        }
+      }
+      const slice = matched.slice(input.offset, input.offset + input.limit + 1);
+      return {
+        records: await Promise.all(slice.slice(0, input.limit).map((row) => this.historyRow(row))),
+        nextOffset: slice.length > input.limit ? input.offset + input.limit : null,
+      };
+    }
     const rows = (await this.pool.query(`SELECT * FROM (${this.historyProjection()}) h
       WHERE domain_id=$1 AND ($2::text IS NULL OR host_id=$2)
       AND ($3::text IS NULL OR run->'definition'->>'agentId'=$3)
@@ -1102,6 +1175,17 @@ export class RuntimeStore {
   }
   async history(scope: Scope, allHosts: boolean, hostId: string, runId: string) {
     if (!allHosts && hostId !== scope.hostId) missing();
+    if (this.isOnnCore) {
+      const runRow = (
+        await this.pool.query(
+          `SELECT host_id, domain_id, id, run FROM ${this.table("runs")}
+           WHERE domain_id=$1 AND host_id=$2 AND id=$3 LIMIT 1`,
+          [scope.domainId, hostId, runId],
+        )
+      ).rows[0];
+      if (!runRow) missing();
+      return this.historyRow(await this.onnHistoryRowFromRun(runRow));
+    }
     const row = (await this.pool.query(`${this.historyProjection()}
       WHERE r.domain_id=$1 AND r.host_id=$2 AND r.id=$3`, [scope.domainId,hostId,runId])).rows[0];
     if (!row) missing();

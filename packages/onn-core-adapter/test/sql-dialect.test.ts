@@ -157,6 +157,24 @@ describe("translatePgSqlToSqlite", () => {
       expect(intentClaim.sql).toContain("json_set(intent, '$.outcome', json(?4))");
       expect(intentClaim.sql).toContain("intent->>'dispatched' IN (0, 'false')");
     }
+
+    const codeStop = translatePgSqlToSqlite(
+      `UPDATE code_executions SET execution = execution || jsonb_build_object('status','stopped','finishedAt',now()::text,'errorMessage','cancelled') WHERE execution->>'status'='running'`,
+      [],
+    );
+    expect(codeStop.kind).toBe("sql");
+    if (codeStop.kind === "sql") {
+      expect(codeStop.sql).toContain("json_patch(execution, json_object('status','stopped','finishedAt',strftime('%Y-%m-%dT%H:%M:%fZ','now'),'errorMessage','cancelled'))");
+    }
+
+    const arrayAgg = translatePgSqlToSqlite(
+      `SELECT COALESCE(array_agg(m.id ORDER BY m.seq) FILTER (WHERE m.id IS NOT NULL), '{}') AS input_ids FROM messages m`,
+      [],
+    );
+    expect(arrayAgg.kind).toBe("sql");
+    if (arrayAgg.kind === "sql") {
+      expect(arrayAgg.sql).toContain("COALESCE(json_group_array(m.id) FILTER (WHERE m.id IS NOT NULL), '[]')");
+    }
   });
 
   it("encodes objects/Dates and maps SQLite UNIQUE constraint error to PG code 23505", () => {

@@ -5,6 +5,7 @@ import {
   type PersonalWorkspace,
   type RecentWork,
 } from "@ontomato/contracts/personal-workspace";
+import { OnnPgPool } from "@ontomato/onn-core-adapter";
 import { getPostgresPool, qualifiedTable } from "../../infrastructure/postgres";
 
 export interface PersonalWorkspaceOwner {
@@ -26,6 +27,16 @@ export const personalWorkspaceStore = {
 
   async recordVisit(owner: PersonalWorkspaceOwner, item: RecentWork): Promise<void> {
     const table = qualifiedTable("user_preferences");
+    if (getPostgresPool() instanceof OnnPgPool) {
+      const existing = await this.recent(owner);
+      const next = [item, ...existing.filter((entry) => entry.path !== item.path)].slice(0, 8);
+      await getPostgresPool().query(
+        `INSERT INTO ${table} (user_id,key,value) VALUES ($1,$2,$3::jsonb)
+         ON CONFLICT (user_id,key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()`,
+        [owner.userId, `${key(owner)}:recent`, JSON.stringify(next)],
+      );
+      return;
+    }
     // Merge in SQL so two open tabs cannot overwrite each other's visits.
     await getPostgresPool().query(
       `INSERT INTO ${table} AS preferences (user_id,key,value) VALUES ($1,$2,jsonb_build_array($3::jsonb))

@@ -7,6 +7,8 @@ import { dependencyKey, entryDependencyCompiler, type CompiledEntryDependencies 
 
 const table = () => t("product_panel_entry_dependencies");
 const boundTable = () => t("product_bound_entry_panel_dependencies");
+const isOnnClient = (client: unknown) =>
+  Boolean(client && typeof client === "object" && client.constructor?.name === "OnnPgClient");
 type QueryClient = Pick<PoolClient, "query">;
 export type DependencyMap = Map<string, CompiledEntryDependencies>;
 export const emptyEntryDependencies: CompiledEntryDependencies = { dependencies: [] };
@@ -70,14 +72,33 @@ export async function updatePanelDependencies(
 ) {
   const reference = { objectType: kind === "panel" ? "PANEL" : "PROJECTION", objectKey: id };
   const match = JSON.stringify([reference]);
-  const { rows } = await client.query<{ panel_id: string } & CompiledEntryDependencies>(
-    `SELECT panel_id,dependencies FROM ${table()} WHERE domain_id=$1 AND dependencies @> $2::jsonb`,
-    [domainId, match],
-  );
-  const { rows: boundRows } = await client.query<BoundEntryDependencies>(
-    `SELECT entry_id AS "entryId",panel_id AS "panelId",inputs,dependencies FROM ${boundTable()}
-     WHERE domain_id=$1 AND dependencies @> $2::jsonb`, [domainId, match],
-  );
+  let rows: Array<{ panel_id: string } & CompiledEntryDependencies>;
+  let boundRows: BoundEntryDependencies[];
+  if (isOnnClient(client)) {
+    const allRows = (await client.query<{ panel_id: string } & CompiledEntryDependencies>(
+      `SELECT panel_id,dependencies FROM ${table()} WHERE domain_id=$1`,
+      [domainId],
+    )).rows;
+    rows = allRows.filter((r) =>
+      Array.isArray(r.dependencies) && r.dependencies.some((d) => d.objectType === reference.objectType && d.objectKey === reference.objectKey),
+    );
+    const allBound = (await client.query<BoundEntryDependencies>(
+      `SELECT entry_id AS "entryId",panel_id AS "panelId",inputs,dependencies FROM ${boundTable()} WHERE domain_id=$1`,
+      [domainId],
+    )).rows;
+    boundRows = allBound.filter((r) =>
+      Array.isArray(r.dependencies) && r.dependencies.some((d) => d.objectType === reference.objectType && d.objectKey === reference.objectKey),
+    );
+  } else {
+    rows = (await client.query<{ panel_id: string } & CompiledEntryDependencies>(
+      `SELECT panel_id,dependencies FROM ${table()} WHERE domain_id=$1 AND dependencies @> $2::jsonb`,
+      [domainId, match],
+    )).rows;
+    boundRows = (await client.query<BoundEntryDependencies>(
+      `SELECT entry_id AS "entryId",panel_id AS "panelId",inputs,dependencies FROM ${boundTable()}
+       WHERE domain_id=$1 AND dependencies @> $2::jsonb`, [domainId, match],
+    )).rows;
+  }
   const previous = new Map(rows.map(({ panel_id, ...facts }) => [panel_id, facts]));
   if (kind === "panel" && !previous.has(id)) previous.set(id, emptyEntryDependencies);
   const compile = entryDependencyCompiler(client, domainId);
@@ -95,6 +116,19 @@ export async function updatePanelDependencies(
 
 export async function removePanelDependencies(client: PoolClient, domainId: string, panelId: string) {
   await client.query(`DELETE FROM ${table()} WHERE domain_id=$1 AND panel_id=$2`, [domainId, panelId]);
+  if (isOnnClient(client)) {
+    const allBound = (await client.query<{ entry_id: string; dependencies: Array<{ objectType: string; objectKey: string }> }>(
+      `SELECT entry_id,dependencies FROM ${boundTable()} WHERE domain_id=$1`,
+      [domainId],
+    )).rows;
+    const toDelete = allBound
+      .filter((r) => Array.isArray(r.dependencies) && r.dependencies.some((d) => d.objectType === "PANEL" && d.objectKey === panelId))
+      .map((r) => r.entry_id);
+    if (toDelete.length > 0) {
+      await client.query(`DELETE FROM ${boundTable()} WHERE domain_id=$1 AND entry_id=ANY($2::text[])`, [domainId, toDelete]);
+    }
+    return;
+  }
   await client.query(
     `DELETE FROM ${boundTable()} WHERE domain_id=$1 AND dependencies @> $2::jsonb`,
     [domainId, JSON.stringify([{ objectType: "PANEL", objectKey: panelId }])],

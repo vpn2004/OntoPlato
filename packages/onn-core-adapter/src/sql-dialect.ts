@@ -94,7 +94,7 @@ export function translatePgSqlToSqlite(
     /^CREATE\s+EXTENSION\s+/i.test(trimmed) ||
     /^DO\s+\$\$/i.test(trimmed) ||
     /^ALTER\s+TABLE\s+[\s\S]+\b(?:DROP\s+COLUMN|DROP\s+CONSTRAINT|ADD\s+CONSTRAINT|ALTER\s+COLUMN)\b/i.test(trimmed) ||
-    (rawParams.length === 0 && /\b(?:jsonb_strip_nulls|jsonb_build_object|jsonb_array_elements)\s*\(/i.test(trimmed))
+    (rawParams.length === 0 && /\b(?:jsonb_strip_nulls|jsonb_array_elements)\s*\(/i.test(trimmed))
   ) {
     return { kind: "noop" };
   }
@@ -291,6 +291,16 @@ export function translatePgSqlToSqlite(
   sql = sql.replace(/\bchar_length\s*\(/gi, "length(");
   sql = sql.replace(/\bjsonb_typeof\s*\(/gi, "json_type(");
   sql = sql.replace(/\bjsonb_array_length\s*\(/gi, "json_array_length(");
+  sql = sql.replace(/\bjsonb_build_object\s*\(/gi, "json_object(");
+  sql = sql.replace(/\bjsonb_build_array\s*\(/gi, "json_array(");
+  // Rewrite PG `col || json_object(...)` into SQLite `json_patch(col, json_object(...))` with balanced parens
+  sql = rewriteJsonObjectPatch(sql);
+  // Rewrite PG `COALESCE(array_agg(expr [ORDER BY ...]) FILTER (WHERE ...), '{}')` -> SQLite `COALESCE(json_group_array(expr) FILTER (WHERE ...), '[]')`
+  sql = sql.replace(
+    /\bCOALESCE\s*\(\s*array_agg\s*\(\s*([^)]+?)(?:\s+ORDER\s+BY\s+[^)]+)?\s*\)\s*(FILTER\s*\([^)]+\))?\s*,\s*'\{\}'\s*\)/gi,
+    (_m, expr: string, filterClause: string | undefined) =>
+      `COALESCE(json_group_array(${expr.trim()})${filterClause ? " " + filterClause : ""}, '[]')`,
+  );
   // Rewrite PG `jsonb_set(col, '{a,b}', ?N)` -> SQLite `json_set(col, '$.a.b', json(?N))`
   sql = sql.replace(
     /\bjsonb_set\s*\(\s*([^,]+?)\s*,\s*'\{([^}]+)\}'\s*,\s*(\?\d+)\s*\)/gi,
@@ -342,6 +352,34 @@ export function translatePgSqlToSqlite(
     /^(?:SELECT|WITH|PRAGMA|EXPLAIN)\b/i.test(sql) || /\bRETURNING\b/i.test(sql);
 
   return { kind: "sql", sql, params, returnsRows };
+}
+
+function rewriteJsonObjectPatch(sql: string): string {
+  const marker = /([a-zA-Z0-9_."]+)\s*\|\|\s*json_object\s*\(/gi;
+  let out = "";
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = marker.exec(sql)) !== null) {
+    const col = m[1]!;
+    const openIdx = marker.lastIndex - 1;
+    let depth = 1;
+    let inSingle = false;
+    let i = openIdx + 1;
+    for (; i < sql.length && depth > 0; i++) {
+      const ch = sql[i]!;
+      if (ch === "'") inSingle = !inSingle;
+      else if (!inSingle) {
+        if (ch === "(") depth++;
+        else if (ch === ")") depth--;
+      }
+    }
+    if (depth !== 0) break;
+    const jsonObjExpr = sql.slice(m.index + m[0].length - "json_object(".length, i);
+    out += sql.slice(last, m.index) + `json_patch(${col}, ${jsonObjExpr})`;
+    last = i;
+    marker.lastIndex = i;
+  }
+  return out + sql.slice(last);
 }
 
 function detectAdvisoryLock(

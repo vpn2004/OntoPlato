@@ -53,6 +53,8 @@ export class ServiceLogStore {
 
   start(): void {
     if (this.closed || this.initializing || this.ready) return;
+    const relationalBackend = (process.env.ONTOMATO_RELATIONAL_BACKEND ?? "").trim().toLowerCase();
+    if (relationalBackend === "onn-core") return;
     this.initializing = this.initialize().catch(() => {
       this.warn("Service log table is unavailable; stdout and file logging continue");
       if (!this.closed) this.retry = setTimeout(() => this.start(), policy.reconnectIntervalMs).unref();

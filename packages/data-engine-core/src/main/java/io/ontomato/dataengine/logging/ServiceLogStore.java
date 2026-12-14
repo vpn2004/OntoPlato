@@ -36,6 +36,7 @@ public final class ServiceLogStore {
   private static final Map<String, String> FILTERS = Map.of("correlationId", "correlation_id", "runId", "run_id", "sessionId", "session_id", "domainId", "domain_id", "userId", "user_id", "instanceId", "instance_id", "module", "module");
   private static final long INITIAL_LOOKBACK_MS = 5000;
   private final HikariDataSource pool = new HikariDataSource();
+  private final boolean pgDisabled;
   private final ScheduledExecutorService maintenance = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "service-log-maintenance"); t.setDaemon(true); return t; });
   private final AtomicLong lastWarning = new AtomicLong();
   private volatile boolean ready;
@@ -48,6 +49,10 @@ public final class ServiceLogStore {
   private ScheduledFuture<?> retry;
 
   public ServiceLogStore(JdbcProps props) {
+    this.pgDisabled = "onn-core".equalsIgnoreCase(props.getBackend());
+    if (this.pgDisabled) {
+      return;
+    }
     pool.setJdbcUrl(props.getUrl()); pool.setUsername(props.getUsername()); pool.setPassword(props.getPassword());
     pool.setDriverClassName(props.getDriverClassName()); pool.setMaximumPoolSize(1); pool.setMinimumIdle(0);
     pool.setConnectionTimeout(1000); pool.setValidationTimeout(1000); pool.setInitializationFailTimeout(-1);
@@ -56,6 +61,7 @@ public final class ServiceLogStore {
     pool.setPoolName("ontology-service-log");
   }
   @PostConstruct public void start() {
+    if (pgDisabled) return;
     retry = maintenance.scheduleWithFixedDelay(this::initialize, 0, POLICY.getLongValue("reconnectIntervalMs"), TimeUnit.MILLISECONDS);
     maintenance.scheduleWithFixedDelay(this::cleanup, POLICY.getLongValue("cleanupIntervalMs"), POLICY.getLongValue("cleanupIntervalMs"), TimeUnit.MILLISECONDS);
   }

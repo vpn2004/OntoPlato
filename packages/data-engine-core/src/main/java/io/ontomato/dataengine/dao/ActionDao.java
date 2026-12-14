@@ -10,6 +10,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -475,10 +476,14 @@ public class ActionDao extends BaseDao {
 	}
 
 	public List<Action> workflowStepDefinitions(String domainId, String workflowId) {
-		return jdbcTemplate.query("SELECT " + DIRECTORY_COLUMNS + " FROM " + TABLE_NAME
-				+ " WHERE domain_id = ? AND id IN (SELECT ref.action_id FROM workflow w CROSS JOIN LATERAL ("
-				+ WorkflowDao.EDITABLE_STEP_ACTIONS + ") ref WHERE w.domain_id = ? AND w.id = ?)",
-				(row, index) -> definitionFacts(row, domainId), domainId, domainId, workflowId);
+		List<String> defs = jdbcTemplate.queryForList(
+				"SELECT definition FROM workflow WHERE domain_id = ? AND id = ?", String.class, domainId, workflowId);
+		Set<String> actionIds = new LinkedHashSet<>();
+		for (String def : defs) {
+			actionIds.addAll(WorkflowDao.extractStepActionIds(def));
+		}
+		if (actionIds.isEmpty()) return List.of();
+		return definitionDirectoryEntries(domainId, actionIds);
 	}
 
 	public List<Action> definitionDirectoryEntry(String domainId, String id) {
@@ -497,15 +502,15 @@ public class ActionDao extends BaseDao {
 	public record ObjectTypeReference(Action definition, String className) {}
 
 	public List<ObjectTypeReference> objectTypeReferences(String domainId, String centerId, boolean outgoing) {
-		var sql = """
-				SELECT id, name, status, created_by, coauthor_ids, scope.class_name
-				FROM action
-				CROSS JOIN LATERAL (SELECT btrim(target::jsonb ->> 'className', ?) AS class_name) scope
-				WHERE domain_id = ? AND
-				""" + (outgoing ? "id = ?" : "scope.class_name = ?") + " ORDER BY modify_timestamp DESC";
+		var sql = "SELECT id, name, status, created_by, coauthor_ids, btrim(target::jsonb ->> 'className', ?) AS class_name FROM action WHERE domain_id = ? AND "
+				+ (outgoing ? "id = ?" : "btrim(target::jsonb ->> 'className', ?) = ?")
+				+ " ORDER BY modify_timestamp DESC";
+		Object[] args = outgoing
+				? new Object[] { ID_PADDING, domainId, centerId }
+				: new Object[] { ID_PADDING, domainId, ID_PADDING, centerId };
 		return jdbcTemplate.query(sql, (rs, row) ->
 				new ObjectTypeReference(definitionFacts(rs, domainId), rs.getString("class_name")),
-				ID_PADDING, domainId, centerId);
+				args);
 	}
 
 	private static Action definitionFacts(ResultSet rs, String domainId) throws SQLException {

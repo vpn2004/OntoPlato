@@ -127,23 +127,28 @@ public class ActionTrialStore {
     var executable = actions.stream().filter(action -> action.getFunction() != null).toList();
     if (executable.isEmpty()) return Map.of();
     var classes = classes(domainId);
-    var candidates = executable.stream().map(action -> JSONObject.of("action_id", action.getId(), "digest",
-        digest(domainId, action.getFunction().getFiles(), action.getTarget(), action.getFunction().getParameters(),
-            ABCProgramServiceImpl.writeClassScope(action), classes)))
-        .toList();
+    var expectedDigests = new HashMap<String, String>();
+    for (Action action : executable) {
+      expectedDigests.put(action.getId(),
+          digest(domainId, action.getFunction().getFiles(), action.getTarget(), action.getFunction().getParameters(),
+              ABCProgramServiceImpl.writeClassScope(action), classes));
+    }
     var latest = new HashMap<String, TrialSummary>();
     jdbc.query("""
-        SELECT candidate.action_id, trial.id, trial.status, trial.result_json,
-               trial.error_message, trial.spend_time_ms, trial.created_at
-        FROM jsonb_to_recordset(?::jsonb) AS candidate(action_id text, digest text)
-        CROSS JOIN LATERAL (
-          SELECT id, status, result_json, error_message, spend_time_ms, created_at
-          FROM action_trials WHERE domain_id=? AND digest=candidate.digest
-            AND action_id=candidate.action_id
-          ORDER BY created_at DESC, id DESC LIMIT 1
-        ) trial
-        """, row -> { latest.put(row.getString("action_id"), summary(row)); },
-        JSON.toJSONString(candidates), domainId);
+        SELECT action_id, digest, id, status, result_json, error_message, spend_time_ms, created_at
+        FROM action_trials
+        WHERE domain_id = ? AND action_id = ANY (?)
+        ORDER BY created_at DESC, id DESC
+        """, statement -> {
+          statement.setString(1, domainId);
+          statement.setArray(2, statement.getConnection().createArrayOf("varchar", expectedDigests.keySet().toArray()));
+        }, row -> {
+          String actionId = row.getString("action_id");
+          String expected = expectedDigests.get(actionId);
+          if (expected != null && expected.equals(row.getString("digest")) && !latest.containsKey(actionId)) {
+            latest.put(actionId, summary(row));
+          }
+        });
     return Collections.unmodifiableMap(latest);
   }
 

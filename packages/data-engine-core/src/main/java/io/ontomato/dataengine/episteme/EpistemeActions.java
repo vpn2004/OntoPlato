@@ -626,8 +626,27 @@ public class EpistemeActions implements NativeActionExecutor {
         }
         if ("offline".equals(operation) || original.get("current_version_id") != null && (!java.util.Objects.equals(version, original.get("current_version_id"))
             || !java.util.Objects.equals(parseRevision, original.get("current_parse_revision")))) {
-            for (String kind : List.of("article", "qa", "proposal"))
-                jdbc.update("UPDATE " + table(domain, kind) + " SET state='stale' WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(sources_json,'[]')::jsonb) source WHERE source->>'document_id'=?) AND state NOT IN ('rejected','unanswered','applied')", document);
+            for (String kind : List.of("article", "qa", "proposal")) {
+                String tbl = table(domain, kind);
+                var candidates = jdbc.queryForList("SELECT id, sources_json FROM " + tbl + " WHERE state NOT IN ('rejected','unanswered','applied')");
+                for (Map<String, Object> row : candidates) {
+                    Object raw = row.get("sources_json");
+                    if (raw == null) continue;
+                    var arr = com.alibaba.fastjson2.JSON.parseArray(String.valueOf(raw));
+                    if (arr == null) continue;
+                    boolean hit = false;
+                    for (int i = 0; i < arr.size(); i++) {
+                        var src = arr.getJSONObject(i);
+                        if (src != null && document.equals(src.getString("document_id"))) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                    if (hit) {
+                        jdbc.update("UPDATE " + tbl + " SET state='stale' WHERE id=?", row.get("id"));
+                    }
+                }
+            }
         }
         if (evolution != null) evolution.recordChange(user, document, operation, previousRefs);
         return JSONObject.of("document_id", document, "revision", revision + 1);

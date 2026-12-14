@@ -264,10 +264,13 @@ public final class OnnSqlDialect {
         sql = sql.replaceAll("(?i)\\b(?:[a-zA-Z0-9_]+\\.)?xmin\\b", "1");
         sql = sql.replaceAll("(?i)\\b(?:[a-zA-Z0-9_]+\\.)?xmax\\b", "0");
         sql = sql.replaceAll("(?i)\\bchar_length\\s*\\(", "length(");
+        sql = sql.replaceAll("(?i)\\bbtrim\\s*\\(", "trim(");
         sql = sql.replaceAll("(?i)\\bjsonb_typeof\\s*\\(", "json_type(");
         sql = sql.replaceAll("(?i)\\bjsonb_array_length\\s*\\(", "json_array_length(");
         sql = sql.replaceAll("(?i)\\bjsonb_build_object\\s*\\(", "json_object(");
+        sql = sql.replaceAll("(?i)\\bjsonb_build_array\\s*\\(", "json_array(");
         sql = sql.replaceAll("(?i)\\bjsonb_strip_nulls\\s*\\(", "json(");
+        sql = rewriteJsonbAgg(sql);
         sql = sql.replaceAll("(?i)\\bjsonb_set\\s*\\(", "json_set(");
         sql = sql.replaceAll("(?i)\\bto_jsonb\\s*\\(", "json_quote(");
         sql = rewriteJsonSetPaths(sql);
@@ -340,6 +343,45 @@ public final class OnnSqlDialect {
         }
         m.appendTail(sb);
         return sb.toString();
+    }
+
+    private static String rewriteJsonbAgg(String sql) {
+        if (!sql.toLowerCase().contains("jsonb_agg(")) {
+            return sql;
+        }
+        // Rewrite `jsonb_agg(expr ORDER BY ...)` -> `json_group_array(expr)` (SQLite json_group_array does not accept ORDER BY inside)
+        StringBuilder out = new StringBuilder();
+        int idx = 0;
+        String lower = sql.toLowerCase();
+        while (idx < sql.length()) {
+            int hit = lower.indexOf("jsonb_agg(", idx);
+            if (hit < 0) {
+                out.append(sql, idx, sql.length());
+                break;
+            }
+            out.append(sql, idx, hit).append("json_group_array(");
+            int start = hit + "jsonb_agg(".length();
+            int depth = 1;
+            int orderPos = -1;
+            boolean inSingle = false;
+            int i = start;
+            for (; i < sql.length() && depth > 0; i++) {
+                char c = sql.charAt(i);
+                if (c == '\'') inSingle = !inSingle;
+                else if (!inSingle) {
+                    if (c == '(') depth++;
+                    else if (c == ')') depth--;
+                    else if (depth == 1 && orderPos < 0 && lower.startsWith("order by ", i)) {
+                        orderPos = i;
+                    }
+                }
+            }
+            int end = i - 1;
+            String inner = orderPos > 0 ? sql.substring(start, orderPos).trim() : sql.substring(start, end);
+            out.append(inner).append(')');
+            idx = i;
+        }
+        return out.toString();
     }
 
     public static Object encodeParam(Object val) {

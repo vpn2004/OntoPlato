@@ -9,6 +9,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -381,27 +382,50 @@ public class FunctionDao {
 	}
 
 	public List<ObjectTypeReferences> objectTypeReferences(String domainId, String centerId, boolean outgoing) {
-		var sql = """
-				SELECT id, name, operation, domain_id, created_by, published, refs.class_ids
-				FROM function
-				CROSS JOIN LATERAL (
-					SELECT ARRAY(
-						SELECT btrim(ref, ?) FROM jsonb_array_elements_text(jsonb_path_query_array(
-							jsonb_build_array(return_def::jsonb) ||
-								COALESCE(NULLIF(parameters::jsonb, 'null'::jsonb), '[]'::jsonb),
-							'$[*].classNames[*] ? (@.type() == "string")'
-						)) AS names(ref)
-					) AS class_ids
-				) refs
-				WHERE domain_id = ? AND
-				""" + (outgoing ? "id = ?" : "? = ANY (refs.class_ids)") + " ORDER BY modify_timestamp DESC";
-		return jdbcTemplate.query(sql, (rs, row) -> {
+		var sql = "SELECT id, name, operation, domain_id, created_by, published, return_def, parameters FROM function WHERE domain_id = ?"
+				+ (outgoing ? " AND id = ?" : "") + " ORDER BY modify_timestamp DESC";
+		Object[] args = outgoing ? new Object[] { domainId, centerId } : new Object[] { domainId };
+		List<ObjectTypeReferences> result = new ArrayList<>();
+		jdbcTemplate.query(sql, rs -> {
 			var function = mapReadFacts(rs);
 			function.setName(rs.getString("name"));
-			var classes = outgoing ? List.of((String[]) rs.getArray("class_ids").getArray()).stream()
-					.filter(id -> !id.isEmpty()).distinct().toList() : List.of(centerId);
-			return new ObjectTypeReferences(function, classes);
-		}, ID_PADDING, domainId, centerId);
+			List<String> extracted = extractFunctionClassNames(rs.getString("return_def"), rs.getString("parameters"));
+			if (outgoing) {
+				result.add(new ObjectTypeReferences(function, extracted));
+			} else if (extracted.contains(centerId)) {
+				result.add(new ObjectTypeReferences(function, List.of(centerId)));
+			}
+		}, args);
+		return result;
+	}
+
+	private static List<String> extractFunctionClassNames(String returnDefJson, String parametersJson) {
+		LinkedHashSet<String> names = new LinkedHashSet<>();
+		if (returnDefJson != null && !returnDefJson.isBlank()) {
+			collectClassNamesFromObj(JSON.parseObject(returnDefJson), names);
+		}
+		if (parametersJson != null && !parametersJson.isBlank() && !"null".equals(parametersJson.trim())) {
+			JSONArray arr = JSON.parseArray(parametersJson);
+			if (arr != null) {
+				for (int i = 0; i < arr.size(); i++) {
+					collectClassNamesFromObj(arr.getJSONObject(i), names);
+				}
+			}
+		}
+		return List.copyOf(names);
+	}
+
+	private static void collectClassNamesFromObj(JSONObject obj, Set<String> out) {
+		if (obj == null) return;
+		JSONArray classNames = obj.getJSONArray("classNames");
+		if (classNames == null) return;
+		for (int i = 0; i < classNames.size(); i++) {
+			Object item = classNames.get(i);
+			if (item instanceof String s) {
+				String trimmed = s.trim();
+				if (!trimmed.isEmpty()) out.add(trimmed);
+			}
+		}
 	}
 
 	public long countByIds(String domainId, List<String> ids) {

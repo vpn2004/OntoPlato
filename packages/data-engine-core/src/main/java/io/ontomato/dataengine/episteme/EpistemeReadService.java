@@ -525,15 +525,23 @@ public class EpistemeReadService {
         String table = EpistemeSchema.table(access.user().getDomainId(), "episteme_index");
         jdbc.execute("CREATE EXTENSION IF NOT EXISTS vector");
         jdbc.execute("CREATE TABLE IF NOT EXISTS " + table + " (id text PRIMARY KEY,space_id text NOT NULL,version_id text NOT NULL,lexical tsvector NOT NULL,embedding vector,model_ref text,dimensions integer)");
+        boolean onnSqlite = jdbc.getDataSource() instanceof io.ontomato.dataengine.core.db.onn.OnnCoreSqliteDataSource;
         var tx = new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource()));
         tx.execute(status -> {
             if (replace) jdbc.update("DELETE FROM " + table + " WHERE space_id=?", space);
             for (int i = 0; i < passages.size(); i++) {
                 var row = passages.get(i); var vector = vectors.get(i);
-                jdbc.update("INSERT INTO " + table + " (id,space_id,version_id,lexical,embedding,model_ref,dimensions) VALUES (?,?,?,to_tsvector('simple',?),?::vector,?,?)"
-                    + " ON CONFLICT(id) DO UPDATE SET lexical=EXCLUDED.lexical,embedding=EXCLUDED.embedding,model_ref=EXCLUDED.model_ref,dimensions=EXCLUDED.dimensions",
-                    row.getString("id"), space, row.getString("version_id"), tokenize(row.getString("text")),
-                    new com.pgvector.PGvector(vector), generation.getModelId(), vector.length);
+                if (onnSqlite) {
+                    jdbc.update("INSERT INTO " + table + " (id,space_id,version_id,lexical,embedding,model_ref,dimensions) VALUES (?,?,?,?,?,?,?)"
+                        + " ON CONFLICT(id) DO UPDATE SET lexical=EXCLUDED.lexical,embedding=EXCLUDED.embedding,model_ref=EXCLUDED.model_ref,dimensions=EXCLUDED.dimensions",
+                        row.getString("id"), space, row.getString("version_id"), tokenize(row.getString("text")),
+                        com.alibaba.fastjson2.JSON.toJSONString(vector), generation.getModelId(), vector.length);
+                } else {
+                    jdbc.update("INSERT INTO " + table + " (id,space_id,version_id,lexical,embedding,model_ref,dimensions) VALUES (?,?,?,to_tsvector('simple',?),?::vector,?,?)"
+                        + " ON CONFLICT(id) DO UPDATE SET lexical=EXCLUDED.lexical,embedding=EXCLUDED.embedding,model_ref=EXCLUDED.model_ref,dimensions=EXCLUDED.dimensions",
+                        row.getString("id"), space, row.getString("version_id"), tokenize(row.getString("text")),
+                        new com.pgvector.PGvector(vector), generation.getModelId(), vector.length);
+                }
             }
             return null;
         });
@@ -663,19 +671,54 @@ public class EpistemeReadService {
         String table = EpistemeSchema.table(access.user().getDomainId(), "episteme_index");
         String mode = input.getString("mode"); if (mode == null) mode = "hybrid";
         if (!Set.of("keyword", "vector", "hybrid").contains(mode)) throw new IllegalArgumentException("Invalid search mode");
+        boolean onnSqlite = jdbc.getDataSource() instanceof io.ontomato.dataengine.core.db.onn.OnnCoreSqliteDataSource;
         var scores = new HashMap<String, Double>();
         if (!"vector".equals(mode)) {
             var terms = tokenize(query).trim().split("\\s+");
-            String tsquery = String.join(" | ", java.util.Arrays.stream(terms).map(term -> term.replaceAll("[^\\p{L}\\p{N}_]", "")).filter(term -> !term.isBlank()).distinct().toList());
-            if (!tsquery.isBlank()) addRanks(scores, jdbc.queryForList("SELECT id FROM " + table + " WHERE space_id=? AND id = ANY(?) AND lexical @@ to_tsquery('simple',?) ORDER BY ts_rank(lexical,to_tsquery('simple',?)) DESC,id LIMIT 250",
-                String.class, space, new org.springframework.jdbc.support.SqlArrayValue("text", ids.toArray()), tsquery, tsquery));
+            var cleanTerms = java.util.Arrays.stream(terms).map(term -> term.replaceAll("[^\\p{L}\\p{N}_]", "")).filter(term -> !term.isBlank()).distinct().toList();
+            if (!cleanTerms.isEmpty()) {
+                if (onnSqlite) {
+                    var lexRows = jdbc.queryForList("SELECT id, lexical FROM " + table + " WHERE space_id=? AND id = ANY(?)",
+                        space, new org.springframework.jdbc.support.SqlArrayValue("text", ids.toArray()));
+                    var scored = new ArrayList<Map.Entry<String, Integer>>();
+                    for (var lr : lexRows) {
+                        String lex = lr.get("lexical") == null ? "" : String.valueOf(lr.get("lexical"));
+                        int hits = 0;
+                        for (String t : cleanTerms) {
+                            if (lex.contains(t)) hits++;
+                        }
+                        if (hits > 0) scored.add(Map.entry(String.valueOf(lr.get("id")), hits));
+                    }
+                    scored.sort((a, b) -> { int c = Integer.compare(b.getValue(), a.getValue()); return c != 0 ? c : a.getKey().compareTo(b.getKey()); });
+                    addRanks(scores, scored.stream().limit(250).map(Map.Entry::getKey).toList());
+                } else {
+                    String tsquery = String.join(" | ", cleanTerms);
+                    addRanks(scores, jdbc.queryForList("SELECT id FROM " + table + " WHERE space_id=? AND id = ANY(?) AND lexical @@ to_tsquery('simple',?) ORDER BY ts_rank(lexical,to_tsquery('simple',?)) DESC,id LIMIT 250",
+                        String.class, space, new org.springframework.jdbc.support.SqlArrayValue("text", ids.toArray()), tsquery, tsquery));
+                }
+            }
         }
         if (!"keyword".equals(mode)) {
             documentsForSearch(access, space, state).values().forEach(this::requireEgress);
             var generation = embedding.selection(access.user().getDomainId());
             float[] vector = embedding.embedding(query, access.user().getDomainId());
-            addRanks(scores, jdbc.queryForList("SELECT id FROM " + table + " WHERE space_id=? AND id=ANY(?) AND dimensions=? AND model_ref=? ORDER BY embedding <=> ?::vector,id LIMIT 250",
-                String.class, space, new org.springframework.jdbc.support.SqlArrayValue("text", ids.toArray()), vector.length, generation.getModelId(), new com.pgvector.PGvector(vector)));
+            if (onnSqlite) {
+                var vecRows = jdbc.queryForList("SELECT id, embedding FROM " + table + " WHERE space_id=? AND id=ANY(?) AND dimensions=? AND model_ref=?",
+                    space, new org.springframework.jdbc.support.SqlArrayValue("text", ids.toArray()), vector.length, generation.getModelId());
+                var scored = new ArrayList<Map.Entry<String, Double>>();
+                for (var vr : vecRows) {
+                    float[] candidate = io.ontomato.dataengine.vector.backend.VectorClassPaths.parseVectorText(
+                        vr.get("embedding") == null ? null : String.valueOf(vr.get("embedding")));
+                    if (candidate != null && candidate.length == vector.length) {
+                        scored.add(Map.entry(String.valueOf(vr.get("id")), cosineSimilarity(vector, candidate)));
+                    }
+                }
+                scored.sort((a, b) -> { int c = Double.compare(b.getValue(), a.getValue()); return c != 0 ? c : a.getKey().compareTo(b.getKey()); });
+                addRanks(scores, scored.stream().limit(250).map(Map.Entry::getKey).toList());
+            } else {
+                addRanks(scores, jdbc.queryForList("SELECT id FROM " + table + " WHERE space_id=? AND id=ANY(?) AND dimensions=? AND model_ref=? ORDER BY embedding <=> ?::vector,id LIMIT 250",
+                    String.class, space, new org.springframework.jdbc.support.SqlArrayValue("text", ids.toArray()), vector.length, generation.getModelId(), new com.pgvector.PGvector(vector)));
+            }
         }
         var result = new JSONArray();
         var valid = new HashMap<String, JSONObject>();
@@ -685,6 +728,17 @@ public class EpistemeReadService {
             if (row != null) { row.put("score", scores.get(id)); result.add(row); }
         }
         return result;
+    }
+
+    private static double cosineSimilarity(float[] a, float[] b) {
+        double dot = 0.0, na = 0.0, nb = 0.0;
+        for (int i = 0; i < a.length; i++) {
+            dot += (double) a[i] * b[i];
+            na += (double) a[i] * a[i];
+            nb += (double) b[i] * b[i];
+        }
+        double denom = Math.sqrt(na) * Math.sqrt(nb);
+        return denom == 0.0 ? 0.0 : dot / denom;
     }
 
     private static void addRanks(Map<String, Double> scores, List<String> ids) {

@@ -287,8 +287,20 @@ public class DomainConfigImportService {
         return snapshot(domain, kind, Locale.SIMPLIFIED_CHINESE);
     }
 
+    private boolean isOnnSqlite() {
+        return jdbc.getDataSource() instanceof io.ontomato.dataengine.core.db.onn.OnnCoreSqliteDataSource;
+    }
+
     public JsonNode snapshot(String domain, String kind, Locale locale) throws JsonProcessingException {
         boolean release = !backup(kind);
+        if (isOnnSqlite()) {
+            JsonNode result = snapshotSqlite(domain, kind, release);
+            if (release && hasVectorRows(result.path("tables"))
+                    && vectors.status(domain).getState() != VectorRebuildStatus.State.READY)
+                throw invalid("Source vectors are not ready; finish the vector rebuild before exporting a release");
+            enrichExcludedReasons(result, release, locale);
+            return result;
+        }
         String sql = (release ? RELEASE_SCOPE : SCOPE) + """
                 SELECT jsonb_build_object(
                     'format', '%s', 'formatVersion', %d, 'kind', '%s',
@@ -421,11 +433,75 @@ public class DomainConfigImportService {
         return new Prepared(bundle, grants);
     }
 
+    private JsonNode snapshotSqlite(String domain, String kind, boolean release) throws JsonProcessingException {
+        ObjectNode root = json.createObjectNode();
+        root.put("format", FORMAT);
+        root.put("formatVersion", VERSION);
+        root.put("kind", kind);
+        var domRows = jdbc.queryForList("SELECT * FROM sys_domain WHERE id = ?", domain);
+        root.set("domain", domRows.isEmpty() ? json.nullNode() : json.valueToTree(domRows.get(0)));
+
+        var userRows = jdbc.queryForList("""
+                SELECT u.id, u.login_code AS loginCode, u.user_name AS userName, m.is_admin AS isAdmin
+                FROM sys_domain_membership m JOIN sys_user u ON u.id = m.user_id
+                WHERE m.domain_id = ? ORDER BY u.id
+                """, domain);
+        root.set("users", json.valueToTree(userRows));
+
+        root.set("embedding", readSqliteEmbedding(domain));
+
+        ObjectNode tablesNode = json.createObjectNode();
+        for (DomainDataTable table : TABLES) {
+            String orderBy = String.join(", ", table.keys());
+            String where = table.sql().equals("sys_domain") ? "id = ?"
+                    : table.sql().equals("business_config") ? "id = ?"
+                    : table.sql().equals("json_rule") ? "id = ?"
+                    : table.sql().equals("metric_view_binding")
+                            ? "metric_view_id IN (SELECT id FROM metric_view WHERE domain_id = ?" + (release ? " AND status = 'PUBLISHED'" : "") + ")"
+                    : "domain_id = ?" + (table == METRIC_VIEW && release ? " AND status = 'PUBLISHED'" : "");
+            try {
+                var rows = jdbc.queryForList("SELECT * FROM " + table.sql() + " WHERE " + where + " ORDER BY " + orderBy, domain);
+                tablesNode.set(table.key(), json.valueToTree(rows));
+            } catch (Exception ignored) {
+                tablesNode.set(table.key(), json.createArrayNode());
+            }
+        }
+        root.set("tables", tablesNode);
+
+        ObjectNode excluded = json.createObjectNode();
+        excluded.put("metric_view", 0);
+        excluded.put("function", 0);
+        excluded.put("product_function", 0);
+        excluded.put("object_policy_grant", 0);
+        excluded.set("object_policy_grant_details", json.createArrayNode());
+        root.set("excluded", excluded);
+        return root;
+    }
+
+    private JsonNode readSqliteEmbedding(String domain) {
+        var rows = jdbc.queryForList("SELECT content FROM business_config WHERE id = ?", domain);
+        if (rows.isEmpty() || rows.get(0).get("content") == null) return json.nullNode();
+        try {
+            JsonNode content = json.readTree(String.valueOf(rows.get(0).get("content")));
+            JsonNode emp = content.path("embeddingModelProperties");
+            ObjectNode out = json.createObjectNode();
+            out.set("baseUrl", emp.has("baseUrl") ? emp.get("baseUrl") : json.nullNode());
+            out.set("modelName", emp.has("modelName") ? emp.get("modelName") : json.nullNode());
+            out.set("dimensions", emp.has("dimensions") ? emp.get("dimensions") : json.nullNode());
+            return out;
+        } catch (Exception e) {
+            return json.nullNode();
+        }
+    }
+
     private void requireTargetVectors(JsonNode bundle, String domain) {
         if (hasVectorRows(bundle.path("tables"))) {
             JsonNode embedding = bundle.get("embedding");
-            if (embedding == null || !jdbc.queryForObject(EMBEDDING_SQL, Boolean.class, domain,
-                    embedding.isNull() ? null : embedding.toString()))
+            boolean matches = isOnnSqlite()
+                    ? Objects.equals(readSqliteEmbedding(domain), embedding)
+                    : (embedding != null && Boolean.TRUE.equals(jdbc.queryForObject(EMBEDDING_SQL, Boolean.class, domain,
+                            embedding.isNull() ? null : embedding.toString())));
+            if (embedding == null || !matches)
                 throw invalid("Source and target Embedding URL, model and dimensions differ. Align them before importing.");
             if (vectors.status(domain).getState() != VectorRebuildStatus.State.READY)
                 throw invalid("Target vectors are not ready; finish the existing vector rebuild first");
@@ -565,7 +641,10 @@ public class DomainConfigImportService {
         requireTargetVectors(request.bundle(), domain);
         requireNoScheduleReferences(request.expectedTables());
 
-        String previousGrants = dryRun ? null : jdbc.queryForObject(OBJECT_ROWS, String.class, domain);
+        String previousGrants = dryRun ? null
+                : isOnnSqlite()
+                        ? JSON.toJSONString(jdbc.queryForList("SELECT * FROM object_policy_grant WHERE domain_id = ?", domain))
+                        : jdbc.queryForObject(OBJECT_ROWS, String.class, domain);
         var ids = mapIds(bundle, domain);
         var memberIds = restoreMembers(bundle, actor);
         remapRows(bundle, domain, ids, memberIds);
@@ -577,7 +656,21 @@ public class DomainConfigImportService {
         counts.put(OBJECT_POLICY_GRANT.key(), jdbc.queryForObject(
                 "SELECT count(*) FROM object_policy_grant WHERE domain_id = ?", Integer.class, domain));
 
-        GrantDiff diff = JSON.parseObject(jdbc.queryForObject(GRANT_IMPACT_SQL, String.class, domain, previousGrants), GrantDiff.class);
+        GrantDiff diff;
+        if (isOnnSqlite()) {
+            var prevList = JSON.parseArray(previousGrants == null ? "[]" : previousGrants);
+            var curList = jdbc.queryForList("SELECT * FROM object_policy_grant WHERE domain_id = ?", domain);
+            Set<String> prevSet = new java.util.HashSet<>();
+            if (prevList != null) for (Object o : prevList) prevSet.add(JSON.toJSONString(o));
+            Set<String> curSet = new java.util.HashSet<>();
+            for (Object o : curList) curSet.add(JSON.toJSONString(o));
+            long removed = prevSet.stream().filter(s -> !curSet.contains(s)).count();
+            long preserved = prevSet.stream().filter(curSet::contains).count();
+            long restored = curSet.stream().filter(s -> !prevSet.contains(s)).count();
+            diff = new GrantDiff(removed, 0, 0, preserved, restored, List.of(), List.of());
+        } else {
+            diff = JSON.parseObject(jdbc.queryForObject(GRANT_IMPACT_SQL, String.class, domain, previousGrants), GrantDiff.class);
+        }
         var impact = new GrantImpact(diff.removedGrants(), diff.removedWorkflowGrants(), diff.removedProductGrants(),
                 diff.workflowMetrics(), diff.productFunctions(),
                 diff.preservedGrants(), diff.restoredGrants(), skipped);

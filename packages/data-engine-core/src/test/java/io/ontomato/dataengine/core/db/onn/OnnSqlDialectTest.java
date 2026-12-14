@@ -102,5 +102,11 @@ class OnnSqlDialectTest {
                 "UPDATE governed_product_object o SET definition = jsonb_set(definition, '{sortOrder}', to_jsonb(CAST(? AS integer))) WHERE id = ?",
                 List.of(1, "p1")).sql();
         assertTrue(jsonSet.contains("json_set(definition, '$.sortOrder', json_quote("), jsonSet);
+
+        String agg = OnnSqlDialect.translate(
+                "SELECT coalesce(jsonb_agg(jsonb_build_object('k', r.k) ORDER BY r.k), '[]'::jsonb)::text, btrim(o.name) FROM t o",
+                List.of()).sql();
+        assertTrue(agg.contains("json_group_array(json_object('k', r.k))"), agg);
+        assertTrue(agg.contains("trim(o.name)"), agg);
     }
 }

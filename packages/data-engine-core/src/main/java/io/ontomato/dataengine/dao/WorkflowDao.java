@@ -292,6 +292,25 @@ public class WorkflowDao {
 		return jdbcTemplate.query(sql, (rs, rowNum) -> map(rs), params.toArray());
 	}
 
+	static List<String> extractStepActionIds(String definitionJson) {
+		if (definitionJson == null || definitionJson.isBlank()) return List.of();
+		JSONObject def = JSON.parseObject(definitionJson);
+		if (def == null) return List.of();
+		JSONArray nodes = def.getJSONArray("nodes");
+		if (nodes == null) return List.of();
+		List<String> ids = new ArrayList<>();
+		for (int i = 0; i < nodes.size(); i++) {
+			JSONObject node = nodes.getJSONObject(i);
+			if (node == null) continue;
+			String cap = node.getString("capability");
+			if (cap == null) continue;
+			String trimmed = cap.trim();
+			if (trimmed.startsWith("action:")) trimmed = trimmed.substring("action:".length());
+			if (!trimmed.isEmpty()) ids.add(trimmed);
+		}
+		return ids;
+	}
+
 	public List<UserDefinitionProvenance> provenanceCandidates(String domainId, Set<String> memberIds) {
 		var ids = memberIds.toArray();
 		return jdbcTemplate.query("""
@@ -300,16 +319,18 @@ public class WorkflowDao {
 					UNION
 					SELECT workflow_id FROM workflow_event
 					WHERE domain_id = ? AND event = ? AND BTRIM(principal_id, ?) = ANY (?)
+				), resolved AS (
+					SELECT w.id, w.name, w.created_by, w.create_timestamp,
+						(SELECT principal_id FROM workflow_event
+						 WHERE workflow_id = w.id AND event = ?
+						 ORDER BY create_timestamp DESC LIMIT 1) AS principal_id
+					FROM candidates c JOIN workflow w ON w.id = c.id
+					WHERE w.domain_id = ?
 				)
-				SELECT w.id, w.name, w.created_by, reviewer.principal_id
-				FROM candidates c JOIN workflow w ON w.id = c.id
-				LEFT JOIN LATERAL (
-					SELECT principal_id FROM workflow_event
-					WHERE workflow_id = w.id AND event = ?
-					ORDER BY create_timestamp DESC LIMIT 1
-				) reviewer ON TRUE
-				WHERE w.domain_id = ? AND (BTRIM(w.created_by, ?) = ANY (?) OR BTRIM(reviewer.principal_id, ?) = ANY (?))
-				ORDER BY w.create_timestamp DESC
+				SELECT id, name, created_by, principal_id
+				FROM resolved
+				WHERE BTRIM(created_by, ?) = ANY (?) OR BTRIM(principal_id, ?) = ANY (?)
+				ORDER BY create_timestamp DESC
 				""", (row, index) -> new UserDefinitionProvenance(row.getString("id"), row.getString("name"),
 					row.getString("created_by"), row.getString("principal_id")),
 				domainId, ID_PADDING, new SqlArrayValue("varchar", ids),
@@ -336,21 +357,29 @@ public class WorkflowDao {
 	public record StepActionLinks(List<Link> links, List<WorkflowDirectoryEntry> workflows) {}
 
 	public StepActionLinks stepActionLinks(String domainId, String centerId, boolean fromWorkflow) {
-		String steps = fromWorkflow
-				? " LEFT JOIN LATERAL (" + EDITABLE_STEP_ACTIONS + ") ref ON TRUE WHERE w.domain_id = ? AND w.id = ?"
-				: " CROSS JOIN LATERAL (" + EDITABLE_STEP_ACTIONS + ") ref WHERE w.domain_id = ? AND ref.action_id = ?";
-		return jdbcTemplate.query("SELECT w.id, w.name, w.status, w.version, ref.action_id FROM workflow w" + steps
-				+ " ORDER BY w.create_timestamp DESC, ref.position", rows -> {
-			var links = new ArrayList<Link>();
-			var directory = new LinkedHashMap<String, WorkflowDirectoryEntry>();
-			while (rows.next()) {
-				var workflow = directoryEntry(rows);
+		String sql = "SELECT id, name, status, version, definition FROM workflow WHERE domain_id = ?"
+				+ (fromWorkflow ? " AND id = ?" : "") + " ORDER BY create_timestamp DESC";
+		Object[] args = fromWorkflow ? new Object[] { domainId, centerId } : new Object[] { domainId };
+		var links = new ArrayList<Link>();
+		var directory = new LinkedHashMap<String, WorkflowDirectoryEntry>();
+		jdbcTemplate.query(sql, rows -> {
+			var workflow = directoryEntry(rows);
+			List<String> actionIds = extractStepActionIds(rows.getString("definition"));
+			if (fromWorkflow) {
 				directory.putIfAbsent(workflow.id(), workflow);
-				String actionId = rows.getString("action_id");
-				if (actionId != null) links.add(new Link(workflow.id(), actionId));
+				for (String actionId : actionIds) {
+					links.add(new Link(workflow.id(), actionId));
+				}
+			} else {
+				for (String actionId : actionIds) {
+					if (centerId.equals(actionId)) {
+						directory.putIfAbsent(workflow.id(), workflow);
+						links.add(new Link(workflow.id(), actionId));
+					}
+				}
 			}
-			return new StepActionLinks(links, List.copyOf(directory.values()));
-		}, domainId, centerId);
+		}, args);
+		return new StepActionLinks(links, List.copyOf(directory.values()));
 	}
 
 	public long count(String id, String status, String domainId) {
@@ -400,18 +429,24 @@ public class WorkflowDao {
 	/** Whether any editable workflow draft or published workflow version in this domain references the given action. */
 	public boolean referencesAction(String domainId, String actionId) {
 		if (domainId == null || actionId == null || actionId.isBlank()) return false;
-		Boolean referenced = jdbcTemplate.queryForObject("""
-				SELECT EXISTS (
-					SELECT 1 FROM workflow w,
-						LATERAL jsonb_array_elements(NULLIF(BTRIM(w.steps), '')::jsonb) AS step(value)
-					WHERE w.domain_id = ? AND NULLIF(BTRIM(step.value ->> 'actionId'), '') = ?
-					UNION ALL
-					SELECT 1 FROM workflow_version v,
-						LATERAL jsonb_array_elements(NULLIF(BTRIM(v.steps), '')::jsonb) AS step(value)
-					WHERE v.domain_id = ? AND NULLIF(BTRIM(step.value ->> 'actionId'), '') = ?
-				)
-				""", Boolean.class, domainId, actionId, domainId, actionId);
-		return Boolean.TRUE.equals(referenced);
+		List<String> stepPayloads = new ArrayList<>();
+		stepPayloads.addAll(jdbcTemplate.queryForList(
+				"SELECT steps FROM workflow WHERE domain_id = ? AND steps IS NOT NULL", String.class, domainId));
+		stepPayloads.addAll(jdbcTemplate.queryForList(
+				"SELECT steps FROM workflow_version WHERE domain_id = ? AND steps IS NOT NULL", String.class, domainId));
+		for (String raw : stepPayloads) {
+			if (raw == null || raw.isBlank()) continue;
+			JSONArray arr = JSON.parseArray(raw.trim());
+			if (arr == null) continue;
+			for (int i = 0; i < arr.size(); i++) {
+				JSONObject step = arr.getJSONObject(i);
+				String ref = step == null ? null : step.getString("actionId");
+				if (ref != null && actionId.equals(ref.trim())) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/**

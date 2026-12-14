@@ -1,13 +1,16 @@
 package io.ontomato.dataengine.dao;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.alibaba.fastjson2.JSONWriter.Feature;
 
@@ -93,40 +96,63 @@ public class JSONRuleDao {
 	}
 
 	private Map<String, Integer> countMetadata(String domainId, List<String> classScope, boolean namedOnly) {
-		return jdbcTemplate.query("""
-				WITH rule AS (
-					SELECT model.*, ?::text[] AS class_scope, ?::boolean AS named_only
-					FROM json_rule
-					CROSS JOIN LATERAL jsonb_to_record(content::jsonb) AS model("classDef" jsonb, relationship_rule jsonb)
-					WHERE id = ? AND content IS NOT NULL
-				), object_types AS (
-					SELECT item.value
-					FROM rule CROSS JOIN LATERAL jsonb_array_elements(rule."classDef") AS item(value)
-					WHERE (NOT rule.named_only OR (jsonb_typeof(item.value->'className') = 'string'
-						AND item.value->>'className' ~ '[^[:space:]]'))
-						AND (rule.class_scope IS NULL OR item.value->>'className' = ANY(rule.class_scope))
-				)
-				SELECT (SELECT count(*) FROM object_types) AS object_types,
-					(SELECT count(*) FROM object_types o
-						CROSS JOIN LATERAL jsonb_array_elements(o.value->'attrs') AS attr(value)
-						WHERE NOT rule.named_only OR (jsonb_typeof(attr.value->'name') = 'string'
-							AND attr.value->>'name' ~ '[^[:space:]]')) AS attributes,
-					(SELECT count(*) FROM jsonb_each(rule.relationship_rule) AS rel(key, value)
-						WHERE (NOT rule.named_only OR (jsonb_typeof(rel.value) = 'object' AND (rel.key ~ '[^[:space:]]' OR
-							(jsonb_typeof(rel.value->'relationship') = 'string' AND rel.value->>'relationship' ~ '[^[:space:]]'))))
-						AND (rule.class_scope IS NULL OR (rel.value->>'fromclass' = ANY(rule.class_scope)
-							AND rel.value->>'toclass' = ANY(rule.class_scope)))) AS relationships
-				FROM rule
-				""", statement -> {
-			if (classScope == null) {
-				statement.setNull(1, java.sql.Types.ARRAY);
-			} else {
-				statement.setArray(1, statement.getConnection().createArrayOf("text", classScope.toArray()));
+		List<String> contents = jdbcTemplate.queryForList(
+				"SELECT content FROM json_rule WHERE id = ? AND content IS NOT NULL", String.class, domainId);
+		if (contents.isEmpty() || contents.get(0) == null) {
+			return null;
+		}
+		JSONObject root = JSON.parseObject(contents.get(0));
+		if (root == null) {
+			return Map.of("objectTypes", 0, "attributes", 0, "relationships", 0);
+		}
+		Set<String> scope = classScope == null ? null : new HashSet<>(classScope);
+		int objectTypes = 0;
+		int attributes = 0;
+		JSONArray classDef = root.getJSONArray("classDef");
+		if (classDef != null) {
+			for (int i = 0; i < classDef.size(); i++) {
+				JSONObject item = classDef.getJSONObject(i);
+				if (item == null) continue;
+				Object cnObj = item.get("className");
+				String cn = cnObj instanceof String s ? s : null;
+				if (namedOnly && (cn == null || cn.isBlank())) continue;
+				if (scope != null && (cn == null || !scope.contains(cn))) continue;
+				objectTypes++;
+				JSONArray attrs = item.getJSONArray("attrs");
+				if (attrs != null) {
+					for (int j = 0; j < attrs.size(); j++) {
+						JSONObject attr = attrs.getJSONObject(j);
+						if (attr == null) continue;
+						Object nameObj = attr.get("name");
+						String attrName = nameObj instanceof String s ? s : null;
+						if (namedOnly && (attrName == null || attrName.isBlank())) continue;
+						attributes++;
+					}
+				}
 			}
-			statement.setBoolean(2, namedOnly);
-			statement.setString(3, domainId);
-		}, rs -> rs.next() ? Map.of("objectTypes", rs.getInt("object_types"),
-				"attributes", rs.getInt("attributes"), "relationships", rs.getInt("relationships")) : null);
+		}
+		int relationships = 0;
+		JSONObject relRule = root.getJSONObject("relationship_rule");
+		if (relRule != null) {
+			for (Map.Entry<String, Object> entry : relRule.entrySet()) {
+				Object val = entry.getValue();
+				JSONObject rel = val instanceof JSONObject jo ? jo : null;
+				if (namedOnly) {
+					if (rel == null) continue;
+					Object relNameObj = rel.get("relationship");
+					boolean keyNamed = entry.getKey() != null && !entry.getKey().isBlank();
+					boolean relNamed = relNameObj instanceof String s && !s.isBlank();
+					if (!keyNamed && !relNamed) continue;
+				}
+				if (scope != null) {
+					String fromClass = rel == null ? null : rel.getString("fromclass");
+					String toClass = rel == null ? null : rel.getString("toclass");
+					if (fromClass == null || toClass == null || !scope.contains(fromClass) || !scope.contains(toClass)) continue;
+				}
+				relationships++;
+			}
+		}
+		return Map.of("objectTypes", objectTypes, "attributes", attributes, "relationships", relationships);
 	}
 
 	public Map<String, Object> query(String domainId) {

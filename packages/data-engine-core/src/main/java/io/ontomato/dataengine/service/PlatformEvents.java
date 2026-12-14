@@ -100,15 +100,19 @@ public class PlatformEvents {
             JdbcTemplate db, List<ApplicationEntryEvents.Event> changes) {
         if (changes.isEmpty()) return Map.of();
         lockStream(db);
-        return db.query("""
-                INSERT INTO sys_platform_event(event_type, payload)
-                SELECT ?, change FROM jsonb_array_elements(?::jsonb) AS changes(change)
-                RETURNING sequence, payload ->> 'entryId' AS entry_id
-                """, rs -> {
-            var sequences = new LinkedHashMap<String, String>();
-            while (rs.next()) sequences.put(rs.getString("entry_id"), rs.getString("sequence"));
-            return sequences;
-        }, APPLICATION_ENTRY_ROOTS_CHANGED, JSON.toJSONString(changes, JSONWriter.Feature.WriteMapNullValue));
+        var sequences = new LinkedHashMap<String, String>();
+        for (ApplicationEntryEvents.Event change : changes) {
+            String payloadJson = JSON.toJSONString(change, JSONWriter.Feature.WriteMapNullValue);
+            String seq = db.queryForObject("""
+                    INSERT INTO sys_platform_event(event_type, payload)
+                    VALUES (?, ?::jsonb)
+                    RETURNING sequence
+                    """, String.class, APPLICATION_ENTRY_ROOTS_CHANGED, payloadJson);
+            if (seq != null) {
+                sequences.put(change.entryId(), seq);
+            }
+        }
+        return sequences;
     }
 
     public Page read(long after, int limit) {
