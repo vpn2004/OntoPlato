@@ -108,5 +108,11 @@ class OnnSqlDialectTest {
                 List.of()).sql();
         assertTrue(agg.contains("json_group_array(json_object('k', r.k))"), agg);
         assertTrue(agg.contains("trim(o.name)"), agg);
+
+        String rowTuple = OnnSqlDialect.translate(
+                "SELECT ROW(w.name, w.definition) IS DISTINCT FROM ROW(v.name, v.definition) FROM workflow w",
+                List.of()).sql();
+        assertFalse(rowTuple.toUpperCase().contains("ROW("), rowTuple);
+        assertTrue(rowTuple.contains("(w.name, w.definition) IS NOT (v.name, v.definition)"), rowTuple);
     }
 }

@@ -440,7 +440,7 @@ export class RuntimeStore {
       return true;
     }
     await c.query(
-      `INSERT INTO ${this.table("admissions")} VALUES ($1,$2,$3,$4,$5,$6,false)`,
+      `INSERT INTO ${this.table("admissions")} (host_id,domain_id,key,operation,fingerprint,session_id,deleted) VALUES ($1,$2,$3,$4,$5,$6,false)`,
       [...values(scope), key, operation, fingerprint, sessionId],
     );
     return false;
@@ -567,7 +567,7 @@ export class RuntimeStore {
               id: row.run_id,
               status: row.run_status,
               stopReason: row.stop_reason,
-              delegatedRunning: row.delegated_running,
+              delegatedRunning: Boolean(row.delegated_running),
             }
           : null,
       };
@@ -929,7 +929,14 @@ export class RuntimeStore {
          WHERE host_id=$1 AND domain_id=$2 AND id=ANY($3::uuid[]) ORDER BY run->>'createdAt',id`,
         [...values(scope), ids],
       );
-      return rows.map((row) => runtimeRunViewSchema.parse(row.run));
+      const keys = Object.keys(runtimeRunViewSchema.shape);
+      return rows.map((row) => {
+        const picked: Record<string, unknown> = {};
+        for (const key of keys) {
+          if (row.run && key in row.run) picked[key] = row.run[key];
+        }
+        return runtimeRunViewSchema.parse(picked);
+      });
     }
     const fields = Object.keys(runtimeRunViewSchema.shape).map(name => `'${name}',run->'${name}'`).join(",");
     return (await this.pool.query(

@@ -163,8 +163,15 @@ public class OntologyAgentAccess {
   }
 
   private static QueryAccessService.Access scopedQuery(QueryAccessService.Access access, JSONObject caller, boolean useStoredClasses) {
-    if (!(caller.get("closed") instanceof Boolean closed))
+    Object rawClosed = caller.get("closed");
+    boolean closed;
+    if (rawClosed instanceof Boolean b) {
+      closed = b;
+    } else if (rawClosed instanceof Number n && (n.intValue() == 0 || n.intValue() == 1)) {
+      closed = n.intValue() != 0;
+    } else {
       throw invalidCallerScope();
+    }
     if (closed) throw new AgentHttpException(409, "RETRIEVAL_RUN_CLOSED", "Caller is closed");
     Object rawDeadline = caller.get("deadline");
     Long deadline = null;

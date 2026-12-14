@@ -111,6 +111,28 @@ describe("translatePgSqlToSqlite", () => {
       expect(emptyAny.sql).toContain("1 = 0");
     }
 
+    const jsonPathAny = translatePgSqlToSqlite(
+      "SELECT a.host_id FROM admissions a WHERE a.domain_id=$1 AND a.intent->'channel'->'requestedBy'->'session'=ANY($2::jsonb[])",
+      ["681613288650000", ['{"providerId":"workbench","sessionId":"s1"}']],
+    );
+    expect(jsonPathAny.kind).toBe("sql");
+    if (jsonPathAny.kind === "sql") {
+      expect(jsonPathAny.sql).not.toContain("ANY(");
+      expect(jsonPathAny.sql).toContain("a.intent->'channel'->'requestedBy'->'session' IN (?3)");
+      expect(jsonPathAny.params[2]).toBe('{"providerId":"workbench","sessionId":"s1"}');
+    }
+
+    const nestedJsonbSet = translatePgSqlToSqlite(
+      `UPDATE admissions SET fingerprint=$1,intent=jsonb_set(jsonb_set(intent,'{status}','"running"'),'{channel}',$2::jsonb) WHERE key=$3`,
+      ["fp", '{"a":1}', "k1"],
+    );
+    expect(nestedJsonbSet.kind).toBe("sql");
+    if (nestedJsonbSet.kind === "sql") {
+      expect(nestedJsonbSet.sql).not.toContain("{status}");
+      expect(nestedJsonbSet.sql).not.toContain("{channel}");
+      expect(nestedJsonbSet.sql).toContain("json_set(json_set(intent, '$.status', json('\"running\"')), '$.channel', json(?2))");
+    }
+
     const regclass = translatePgSqlToSqlite("SELECT to_regclass($1) IS NOT NULL AS present", [
       '"public"."scheduled_tasks"',
     ]);
@@ -174,6 +196,16 @@ describe("translatePgSqlToSqlite", () => {
     expect(arrayAgg.kind).toBe("sql");
     if (arrayAgg.kind === "sql") {
       expect(arrayAgg.sql).toContain("COALESCE(json_group_array(m.id) FILTER (WHERE m.id IS NOT NULL), '[]')");
+    }
+
+    const tz = translatePgSqlToSqlite(
+      `SELECT to_char(s.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorUpdatedAt" FROM assistant_sessions s`,
+      [],
+    );
+    expect(tz.kind).toBe("sql");
+    if (tz.kind === "sql") {
+      expect(tz.sql).toContain('s.updated_at AS "cursorUpdatedAt"');
+      expect(tz.sql).not.toContain("AT TIME ZONE");
     }
   });
 

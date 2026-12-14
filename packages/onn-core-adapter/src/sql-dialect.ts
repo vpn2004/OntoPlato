@@ -214,9 +214,10 @@ export function translatePgSqlToSqlite(
   }
   sql = sql.replace(/"public"\./g, "");
 
-  // 6. Expand `= ANY($n[::type[]])` into SQLite `IN (?a, ?b, ...)` (or `1 = 0` when empty)
+  // 6. Expand `= ANY($n[::type[]])` into SQLite `IN (?a, ?b, ...)` (or `1 = 0` when empty).
+  // Supports both plain identifiers (`s.id`) and JSON path chains (`a.intent->'channel'->'session'`).
   sql = sql.replace(
-    /([a-zA-Z0-9_."]+)\s*=\s*ANY\s*\(\s*\$(\d+)(?:::[a-zA-Z0-9_\[\]]+)?\s*\)/gi,
+    /([a-zA-Z0-9_."]+(?:\s*->>?\s*'[^']+')*)\s*=\s*ANY\s*\(\s*\$(\d+)(?:::[a-zA-Z0-9_\[\]]+)?\s*\)/gi,
     (_full, lhs: string, idxStr: string) => {
       const idx = Number(idxStr) - 1;
       const rawVal = rawParams[idx];
@@ -282,6 +283,11 @@ export function translatePgSqlToSqlite(
   sql = sql.replace(/\bFOR\s+(?:UPDATE|SHARE)(?:\s+OF\s+[a-zA-Z0-9_,\s]+?)?(?:\s+NOWAIT|\s+SKIP\s+LOCKED)?(?=\s*(?:;|$|\)))/gi, "");
 
   // 10. Translate common PG expressions & DDL types to SQLite 3.49+ equivalents
+  // Rewrite PG `to_char(expr AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')` -> expr (SQLite already stores ISO-8601 UTC)
+  sql = sql.replace(
+    /\bto_char\s*\(\s*([^,()]+?)\s+AT\s+TIME\s+ZONE\s+'[^']+'\s*,\s*'[^']+'\s*\)/gi,
+    "$1",
+  );
   sql = sql.replace(/\bILIKE\b/gi, "LIKE");
   sql = sql.replace(/\bxmin\b/gi, "1");
   sql = sql.replace(
@@ -301,13 +307,22 @@ export function translatePgSqlToSqlite(
     (_m, expr: string, filterClause: string | undefined) =>
       `COALESCE(json_group_array(${expr.trim()})${filterClause ? " " + filterClause : ""}, '[]')`,
   );
-  // Rewrite PG `jsonb_set(col, '{a,b}', ?N)` -> SQLite `json_set(col, '$.a.b', json(?N))`
-  sql = sql.replace(
-    /\bjsonb_set\s*\(\s*([^,]+?)\s*,\s*'\{([^}]+)\}'\s*,\s*(\?\d+)\s*\)/gi,
-    (_m, col: string, path: string, param: string) =>
-      `json_set(${col}, '$.${path.replace(/\s*,\s*/g, ".").trim()}', json(${param}))`,
-  );
+  // Rewrite PG `jsonb_set(target, '{a,b}', val)` (including nested calls) -> SQLite `json_set(target, '$.a.b', json(val))`
   sql = sql.replace(/\bjsonb_set\s*\(/gi, "json_set(");
+  sql = sql.replace(
+    /,\s*'\{([^}]+)\}'\s*,\s*(\?\d+)\s*\)/g,
+    (_m, path: string, param: string) =>
+      `, '$.${path.replace(/\s*,\s*/g, ".").trim()}', json(${param}))`,
+  );
+  sql = sql.replace(
+    /,\s*'\{([^}]+)\}'\s*,\s*'([^']*)'\s*\)/g,
+    (_m, path: string, lit: string) =>
+      `, '$.${path.replace(/\s*,\s*/g, ".").trim()}', json('${lit}'))`,
+  );
+  sql = sql.replace(
+    /,\s*'\{([^}]+)\}'\s*,/g,
+    (_m, path: string) => `, '$.${path.replace(/\s*,\s*/g, ".").trim()}',`,
+  );
   // In SQLite, `->>` on a JSON boolean returns 0/1 rather than 'false'/'true'
   sql = sql.replace(/(->>\s*'[^']+')\s*=\s*'false'/gi, "$1 IN (0, 'false')");
   sql = sql.replace(/(->>\s*'[^']+')\s*=\s*'true'/gi, "$1 IN (1, 'true')");

@@ -54,8 +54,7 @@ public class AgentCaller {
     var rows=jdbc.queryForList("SELECT user_id,domain_id,deadline FROM ontology_retrieval_callers WHERE id=? AND domain_id=?",UUID.fromString(AgentJson.id(ref.getString("id"))),domain);
     if (rows.isEmpty()) throw AgentHttpException.missing();
     var row=rows.getFirst();
-    var rawDeadline=(java.sql.Timestamp)row.get("deadline");
-    Long expires=rawDeadline==null?null:rawDeadline.getTime();
+    Long expires=parseDeadlineMillis(row.get("deadline"));
     if (execution && expires!=null && expires<=System.currentTimeMillis()) throw new AgentHttpException(403,"CALLER_EXPIRED","The initiating credential has expired; please start again");
     var user=execution?identity.getCurrentUser():identities.creator(domain,(String)row.get("user_id"));
     if (execution && (user==null || !row.get("user_id").equals(user.getId()) || !domain.equals(user.getDomainId()))) throw new AgentHttpException(401,"CALLER_CREDENTIAL_INVALID","The initiating credential is invalid or expired; please start again");
@@ -141,6 +140,20 @@ public class AgentCaller {
   public void authorize(JSONObject ref,OntologyAgentStore.Owner owner) {
     var rows=jdbc.queryForList("SELECT user_id,domain_id FROM ontology_retrieval_callers WHERE id=?",UUID.fromString(AgentJson.id(ref.getString("id"))));
     if(rows.isEmpty() || !owner.userId().equals(rows.getFirst().get("user_id")) || !owner.domainId().equals(rows.getFirst().get("domain_id"))) throw AgentHttpException.missing();
+  }
+
+  /** Accepts JDBC Timestamp, epoch millis, or ISO-8601/SQL text returned by SQLite-backed queries. */
+  private static Long parseDeadlineMillis(Object raw) {
+    if (raw == null) return null;
+    if (raw instanceof java.sql.Timestamp ts) return ts.getTime();
+    if (raw instanceof Number n) return n.longValue();
+    String s = raw.toString().trim();
+    if (s.isEmpty()) return null;
+    try {
+      return Instant.parse(s).toEpochMilli();
+    } catch (Exception ignored) {
+      return java.sql.Timestamp.valueOf(s).getTime();
+    }
   }
 
 }

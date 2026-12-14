@@ -101,7 +101,7 @@ export class ChannelStore {
       )) AS answered
       FROM ${this.store.table("messages")} q WHERE q.domain_id=$1 AND q.message->>'role'='notification'
       AND q.message->>'kind'='agent-question' AND q.message->'source'=$2::jsonb ORDER BY q.seq`,[scope.domainId,JSON.stringify(execution),scope.hostId,execution.session.sessionId]);
-    return rows.map(row=>({id:row.id,message:row.message.content as string,defaultAssumption:row.message.defaultAssumption as string,answered:row.answered as boolean,...(row.message.options ? {options:row.message.options} : {})}));
+    return rows.map(row=>({id:row.id,message:row.message.content as string,defaultAssumption:row.message.defaultAssumption as string,answered:Boolean(row.answered),...(row.message.options ? {options:row.message.options} : {})}));
   }
   async reserve(scope: Scope, sessionId: string, runId: string, inputId: string, channel: AgentRunContext, options: { language: string; context?: AgentRunIntent["context"]; title?: string; executionUserId?:string|null; queued?: boolean; agentName?: string; delegationGrant?: AgentDelegationGrant; create?: { binding: ChannelBinding; input: AgentNotification } }) {
     const intent: AgentRunIntent = { id: runId, session: { providerId: channel.agent.providerId, sessionId }, channel, language: options.language, inputId, context: options.context, title: options.title, status: "starting", createdAt: new Date().toISOString(), error: null, cancelled: false,executionUserId:options.executionUserId,agentName:options.agentName,...(options.delegationGrant ? { delegationGrant: options.delegationGrant } : {}) };

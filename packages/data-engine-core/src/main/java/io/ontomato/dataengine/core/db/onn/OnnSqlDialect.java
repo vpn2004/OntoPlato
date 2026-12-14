@@ -261,6 +261,8 @@ public final class OnnSqlDialect {
         sql = PG_CAST.matcher(sql).replaceAll("");
         sql = FOR_UPDATE.matcher(sql).replaceAll("");
         sql = sql.replaceAll("(?i)\\bILIKE\\b", "LIKE");
+        // SQLite supports row-value tuples `(a, b)` natively without PostgreSQL's `ROW(...)` keyword
+        sql = sql.replaceAll("(?i)\\bROW\\s*(?=\\()", "");
         sql = sql.replaceAll("(?i)\\b(?:[a-zA-Z0-9_]+\\.)?xmin\\b", "1");
         sql = sql.replaceAll("(?i)\\b(?:[a-zA-Z0-9_]+\\.)?xmax\\b", "0");
         sql = sql.replaceAll("(?i)\\bchar_length\\s*\\(", "length(");
