@@ -44,7 +44,7 @@ public class VectorRebuildStateDao {
                 (rs, rowNum) -> {
                     VectorRebuildState state = new VectorRebuildState();
                     state.setModelId(rs.getString("model_ref"));
-                    state.setDimensions((Integer) rs.getObject("dimensions"));
+                    state.setDimensions(rs.getObject("dimensions", Integer.class));
                     state.setStatus(VectorRebuildState.Status.valueOf(rs.getString("status")));
                     state.setCleared(rs.getBoolean("cleared"));
                     String error = rs.getString("error");
