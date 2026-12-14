@@ -296,6 +296,7 @@ export function translatePgSqlToSqlite(
   );
   sql = sql.replace(/\bchar_length\s*\(/gi, "length(");
   sql = sql.replace(/\bjsonb_typeof\s*\(/gi, "json_type(");
+  sql = sql.replace(/\bjsonb_each\s*\(/gi, "json_each(");
   sql = sql.replace(/\bjsonb_array_length\s*\(/gi, "json_array_length(");
   sql = sql.replace(/\bjsonb_build_object\s*\(/gi, "json_object(");
   sql = sql.replace(/\bjsonb_build_array\s*\(/gi, "json_array(");

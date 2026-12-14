@@ -295,14 +295,14 @@ public final class TriggerUpgrade {
     if (!memberIds.isArray()) throw new IllegalArgumentException("Invalid coauthor_ids");
     for (var member : memberIds)
       if (!member.isTextual() || member.asText().isBlank()) throw new IllegalArgumentException("Invalid coauthor ID");
-    boolean enabled = (Boolean) row.get("enabled");
-    var next = (Timestamp) row.get("next_run_at");
+    boolean enabled = boolValue(row, "enabled");
+    var next = timestampValue(row, "next_run_at");
     if (!List.of("PENDING_REVIEW", "PUBLISHED", "UNUSED").contains(status)
         || enabled && !"PUBLISHED".equals(status) || !enabled && next != null)
       throw new IllegalArgumentException("Inconsistent trigger status, enabled state or next slot");
     return new Definition(id, domain, creator, executor, memberIds, value(row, "reviewed_by"), status,
         ((Number) row.get("version")).intValue(), body, array(), 1, enabled, null, null, next,
-        (Timestamp) row.get("last_fired_at"), "zh-CN", millis(row, "create_timestamp"), millis(row, "modify_timestamp"));
+        timestampValue(row, "last_fired_at"), "zh-CN", millis(row, "create_timestamp"), millis(row, "modify_timestamp"));
   }
 
   private static JsonNode legacyFrequency(JsonNode value) {
@@ -344,9 +344,9 @@ public final class TriggerUpgrade {
         zone, notifyEmail == null || notifyEmail.isBlank() ? null : notifyEmail, null, kind, target);
     body.validate();
     return new Definition(value(row, "id"), domain, creator, creator, array(), null, "PUBLISHED", 1, body,
-        summary, ((Number) row.get("revision")).longValue(), (Boolean) row.get("enabled"), value(row, "pause_code"),
-        value(row, "pause_message"), (Timestamp) row.get("next_run_at"), null, locale,
-        (Timestamp) row.get("created_at"), (Timestamp) row.get("updated_at"));
+        summary, ((Number) row.get("revision")).longValue(), boolValue(row, "enabled"), value(row, "pause_code"),
+        value(row, "pause_message"), timestampValue(row, "next_run_at"), null, locale,
+        timestampValue(row, "created_at"), timestampValue(row, "updated_at"));
   }
 
   static ObjectNode canonicalContent(String kind, String id, JsonNode activationConfig) {
@@ -520,5 +520,28 @@ public final class TriggerUpgrade {
 
   private static Timestamp millis(Map<String, Object> row, String key) {
     return Timestamp.from(Instant.ofEpochMilli(((Number) row.get(key)).longValue()));
+  }
+
+  /** Accepts JDBC Boolean or SQLite 0/1 integer values. */
+  private static boolean boolValue(Map<String, Object> row, String key) {
+    Object raw = row.get(key);
+    if (raw instanceof Boolean b) return b;
+    if (raw instanceof Number n) return n.intValue() != 0;
+    return raw != null && Boolean.parseBoolean(raw.toString());
+  }
+
+  /** Accepts JDBC Timestamp, epoch millis, or ISO-8601/SQL text returned by SQLite-backed queries. */
+  private static Timestamp timestampValue(Map<String, Object> row, String key) {
+    Object raw = row.get(key);
+    if (raw == null) return null;
+    if (raw instanceof Timestamp ts) return ts;
+    if (raw instanceof Number n) return new Timestamp(n.longValue());
+    String s = raw.toString().trim();
+    if (s.isEmpty()) return null;
+    try {
+      return Timestamp.from(Instant.parse(s));
+    } catch (Exception ignored) {
+      return Timestamp.valueOf(s);
+    }
   }
 }

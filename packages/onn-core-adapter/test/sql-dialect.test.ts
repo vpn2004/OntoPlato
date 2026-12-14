@@ -133,6 +133,16 @@ describe("translatePgSqlToSqlite", () => {
       expect(nestedJsonbSet.sql).toContain("json_set(json_set(intent, '$.status', json('\"running\"')), '$.channel', json(?2))");
     }
 
+    const jsonbEach = translatePgSqlToSqlite(
+      `SELECT DISTINCT o.value->>'sha256' AS sha256 FROM code_executions c, jsonb_each(c.outputs) o WHERE c.domain_id=$1`,
+      ["681613288650000"],
+    );
+    expect(jsonbEach.kind).toBe("sql");
+    if (jsonbEach.kind === "sql") {
+      expect(jsonbEach.sql).not.toContain("jsonb_each");
+      expect(jsonbEach.sql).toContain("json_each(c.outputs)");
+    }
+
     const regclass = translatePgSqlToSqlite("SELECT to_regclass($1) IS NOT NULL AS present", [
       '"public"."scheduled_tasks"',
     ]);

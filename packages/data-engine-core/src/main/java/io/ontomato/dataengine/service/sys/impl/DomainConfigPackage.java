@@ -255,10 +255,33 @@ public record DomainConfigPackage(String sourceDomain, boolean backup, List<Memb
     }
     record Row(DomainDataTable table, int number, Map<String, Object> values, Map<String, Object> payloads) {
         String text(String field) { return (String) values.get(field); }
-        Long longValue(String field) { return (Long) values.get(field); }
-        Integer intValue(String field) { return (Integer) values.get(field); }
-        boolean flag(String field) { return Boolean.TRUE.equals(values.get(field)); }
-        Timestamp timestamp(String field) { return (Timestamp) values.get(field); }
+        Long longValue(String field) {
+            Object v = values.get(field);
+            return v instanceof Number n ? n.longValue() : (Long) v;
+        }
+        Integer intValue(String field) {
+            Object v = values.get(field);
+            return v instanceof Number n ? n.intValue() : (Integer) v;
+        }
+        boolean flag(String field) {
+            Object v = values.get(field);
+            if (v instanceof Boolean b) return b;
+            if (v instanceof Number n) return n.intValue() != 0;
+            return false;
+        }
+        Timestamp timestamp(String field) {
+            Object v = values.get(field);
+            if (v == null) return null;
+            if (v instanceof Timestamp ts) return ts;
+            if (v instanceof Number n) return new Timestamp(n.longValue());
+            String s = v.toString().trim();
+            if (s.isEmpty()) return null;
+            try {
+                return Timestamp.from(java.time.Instant.parse(s));
+            } catch (Exception ignored) {
+                return Timestamp.valueOf(s);
+            }
+        }
         JsonNode node(String field) {
             return values.get(field) instanceof JsonNode node ? node : com.fasterxml.jackson.databind.node.NullNode.getInstance();
         }

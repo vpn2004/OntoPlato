@@ -43,6 +43,34 @@ public class BusinessConfigDao {
 	 * accepted here; only {@link #saveEpisteme} writes that block.
 	 */
 	public void save(BusinessConfig businessConfig, String domainId) {
+		String incoming = storedContent(businessConfig);
+		if (jdbcTemplate.getDataSource() instanceof io.ontomato.dataengine.core.db.onn.OnnCoreSqliteDataSource) {
+			// SQLite `||` concatenates strings instead of merging JSON objects; preserve externally owned keys in Java.
+			String merged = incoming;
+			java.util.List<String> existingRows = jdbcTemplate.queryForList(
+					"SELECT content FROM " + TABLE_NAME + " WHERE id = ?", String.class, domainId);
+			if (!existingRows.isEmpty() && existingRows.get(0) != null) {
+				try {
+					JSONObject existing = JSON.parseObject(existingRows.get(0));
+					JSONObject next = JSON.parseObject(incoming);
+					if (existing != null && next != null) {
+						for (String key : new String[]{"embeddingModelProperties", "embeddingVectorSource", "episteme"}) {
+							if (existing.get(key) != null) {
+								next.put(key, existing.get(key));
+							}
+						}
+						merged = JSON.toJSONString(next, Feature.WriteMapNullValue);
+					}
+				} catch (RuntimeException ignored) {
+					// If stored content is not a valid JSON object, replace it with incoming (matching PG ELSE branch).
+				}
+			}
+			jdbcTemplate.update(
+					"INSERT INTO " + TABLE_NAME + " (id, content) VALUES (?, ?) "
+							+ "ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content",
+					domainId, merged);
+			return;
+		}
 		String stored = TABLE_NAME + ".content::jsonb";
 		jdbcTemplate.update(
 				"INSERT INTO " + TABLE_NAME + " (id, content) VALUES (?, ?) "
@@ -52,12 +80,35 @@ public class BusinessConfigDao {
 						+ "'embeddingVectorSource', " + stored + " -> 'embeddingVectorSource', "
 						+ "'episteme', " + stored + " -> 'episteme')))::text "
 						+ "ELSE EXCLUDED.content END",
-				domainId, storedContent(businessConfig));
+				domainId, incoming);
 	}
 
 	/** Persist only Episteme's managed storage block without touching other domain configuration. */
 	public void saveEpisteme(BusinessConfig.EpistemeStorage episteme, String domainId) {
 		String epistemeJson = JSON.toJSONString(episteme, Feature.WriteMapNullValue);
+		if (jdbcTemplate.getDataSource() instanceof io.ontomato.dataengine.core.db.onn.OnnCoreSqliteDataSource) {
+			java.util.List<String> existingRows = jdbcTemplate.queryForList(
+					"SELECT content FROM " + TABLE_NAME + " WHERE id = ?", String.class, domainId);
+			if (existingRows.isEmpty()) {
+				throw new IllegalStateException("Business configuration is not initialized for domain " + domainId);
+			}
+			JSONObject next = null;
+			if (existingRows.get(0) != null) {
+				try {
+					next = JSON.parseObject(existingRows.get(0));
+				} catch (RuntimeException ignored) {
+					next = null;
+				}
+			}
+			if (next == null) {
+				next = new JSONObject();
+			}
+			next.put("episteme", JSON.parse(epistemeJson));
+			jdbcTemplate.update(
+					"UPDATE " + TABLE_NAME + " SET content = ? WHERE id = ?",
+					JSON.toJSONString(next, Feature.WriteMapNullValue), domainId);
+			return;
+		}
 		int updated = jdbcTemplate.update(
 				"UPDATE " + TABLE_NAME
 						+ " SET content = (CASE WHEN jsonb_typeof(content::jsonb) = 'object' THEN content::jsonb ELSE '{}'::jsonb END"
