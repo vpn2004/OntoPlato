@@ -330,11 +330,12 @@ export class Ledger {
         [runId, domainId],
       );
       if (steps.length > 0) {
-        await client.query(
-          `INSERT INTO control.step_index (step_id, run_id, domain_id)
-           SELECT unnest($1::uuid[]), $2, $3`,
-          [steps.map((step) => step.id), runId, domainId],
-        );
+        for (const step of steps) {
+          await client.query(
+            "INSERT INTO control.step_index (step_id, run_id, domain_id) VALUES ($1,$2,$3)",
+            [step.id, runId, domainId],
+          );
+        }
       }
 
       let currentStep: string | null = steps[0]?.stepRef ?? null;
