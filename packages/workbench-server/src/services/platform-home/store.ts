@@ -24,11 +24,14 @@ const db = () => getPostgresPool();
 
 function usageRow(row: {
   applicationId: string;
-  lastOpenedAt: Date;
+  lastOpenedAt: Date | string;
 }): HomeState["recentApplications"][number] {
   return {
     applicationId: row.applicationId,
-    lastOpenedAt: row.lastOpenedAt.toISOString(),
+    lastOpenedAt:
+      row.lastOpenedAt instanceof Date
+        ? row.lastOpenedAt.toISOString()
+        : String(row.lastOpenedAt),
   };
 }
 

@@ -105,6 +105,16 @@ export function translatePgSqlToSqlite(
     return lockIntercept;
   }
 
+  // 3b. Intercept PG session/transaction config statements (e.g. SELECT set_config('statement_timeout', ...))
+  if (/^SELECT\s+(?:pg_catalog\.)?set_config\s*\(/i.test(trimmed)) {
+    return {
+      kind: "sql",
+      sql: "SELECT '' AS set_config",
+      params: [],
+      returnsRows: true,
+    };
+  }
+
   // 4. Intercept PG pg_attribute legacy column probes (always false on fresh SQLite DBs)
   if (/\bpg_attribute\b/i.test(trimmed)) {
     const aliasMatch = trimmed.match(/\bAS\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*;?$/i);

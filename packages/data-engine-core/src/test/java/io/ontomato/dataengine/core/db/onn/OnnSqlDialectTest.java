@@ -89,5 +89,18 @@ class OnnSqlDialectTest {
                 List.of()).sql();
         assertFalse(xmin.contains("xmin"), xmin);
         assertFalse(xmin.toUpperCase().contains("FOR SHARE"), xmin);
+
+        OnnSqlDialect.TranslatedSql setConfig = OnnSqlDialect.translate(
+                "SELECT set_config('statement_timeout', ?, true)",
+                List.of("5000"));
+        assertFalse(setConfig.noop());
+        assertTrue(setConfig.returnsRows());
+        assertEquals("SELECT ''", setConfig.sql());
+        assertEquals(0, setConfig.params().length);
+
+        String jsonSet = OnnSqlDialect.translate(
+                "UPDATE governed_product_object o SET definition = jsonb_set(definition, '{sortOrder}', to_jsonb(CAST(? AS integer))) WHERE id = ?",
+                List.of(1, "p1")).sql();
+        assertTrue(jsonSet.contains("json_set(definition, '$.sortOrder', json_quote("), jsonSet);
     }
 }

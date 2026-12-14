@@ -151,6 +151,9 @@ public final class OnnSqlDialect {
         if (lower.startsWith("select pg_advisory_")) {
             return new TranslatedSql(false, "SELECT 1", new Object[0], true);
         }
+        if (lower.startsWith("select set_config(") || lower.startsWith("select pg_catalog.set_config(")) {
+            return new TranslatedSql(false, "SELECT ''", new Object[0], true);
+        }
         if (lower.startsWith("update ")
                 && (lower.contains("jsonb_array_elements")
                         || lower.contains("jsonb_agg(")
@@ -265,6 +268,9 @@ public final class OnnSqlDialect {
         sql = sql.replaceAll("(?i)\\bjsonb_array_length\\s*\\(", "json_array_length(");
         sql = sql.replaceAll("(?i)\\bjsonb_build_object\\s*\\(", "json_object(");
         sql = sql.replaceAll("(?i)\\bjsonb_strip_nulls\\s*\\(", "json(");
+        sql = sql.replaceAll("(?i)\\bjsonb_set\\s*\\(", "json_set(");
+        sql = sql.replaceAll("(?i)\\bto_jsonb\\s*\\(", "json_quote(");
+        sql = rewriteJsonSetPaths(sql);
         sql = sql.replaceAll("(?i)\\(\\s*EXCLUDED\\.content\\s*\\|\\|\\s*(json\\([^;]*?\\)\\))\\s*\\)", "json_patch(EXCLUDED.content, $1)");
         sql = sql.replaceAll("(?i)\\bSELECT\\s+jsonb_array_elements_text\\s*\\(([^)]+)\\)", "SELECT value FROM json_each($1)");
         sql = sql.replaceAll("(?i)\\bFROM\\s+jsonb_array_elements\\s*\\(([^)]+)\\)(?:\\s+AS\\s+[a-zA-Z0-9_]+\\s*\\([a-zA-Z0-9_]+\\))?", "FROM json_each($1)");
@@ -314,6 +320,23 @@ public final class OnnSqlDialect {
             String col = m.group(1);
             String path = m.group(2).replaceAll("\\s*,\\s*", ".").trim();
             m.appendReplacement(sb, Matcher.quoteReplacement("json_extract(" + col + ", '$." + path + "')"));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private static final Pattern PG_JSON_SET_PATH = Pattern.compile(
+            ",\\s*'\\{([^}]+)\\}'\\s*,");
+
+    private static String rewriteJsonSetPaths(String sql) {
+        if (!sql.contains("json_set(")) {
+            return sql;
+        }
+        Matcher m = PG_JSON_SET_PATH.matcher(sql);
+        StringBuilder sb = new StringBuilder();
+        while (m.find()) {
+            String path = m.group(1).replaceAll("\\s*,\\s*", ".").trim();
+            m.appendReplacement(sb, Matcher.quoteReplacement(", '$." + path + "',"));
         }
         m.appendTail(sb);
         return sb.toString();

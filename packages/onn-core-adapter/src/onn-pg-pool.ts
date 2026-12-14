@@ -547,19 +547,32 @@ export function createOnnPgPool(config: OnnRelationalConfig): OnnPgPool {
   });
 }
 
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+const TIMESTAMP_COL_RE = /(?:_at|At)$/;
+
 function hydrateJsonRows<T extends Record<string, unknown>>(rows: T[]): T[] {
   return rows.map((row) => {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(row)) {
-      if (typeof v === "string" && v.length >= 2) {
-        const first = v[0];
-        const last = v[v.length - 1];
-        if ((first === "{" && last === "}") || (first === "[" && last === "]")) {
-          try {
-            out[k] = JSON.parse(v);
+      if (typeof v === "string") {
+        if (v.length >= 2) {
+          const first = v[0];
+          const last = v[v.length - 1];
+          if ((first === "{" && last === "}") || (first === "[" && last === "]")) {
+            try {
+              out[k] = JSON.parse(v);
+              continue;
+            } catch {
+              // Keep original string if not valid JSON
+            }
+          }
+        }
+        // Match node-postgres TIMESTAMPTZ hydration to Date for *_at / *At columns
+        if (TIMESTAMP_COL_RE.test(k) && ISO_TIMESTAMP_RE.test(v)) {
+          const parsed = new Date(v);
+          if (!Number.isNaN(parsed.getTime())) {
+            out[k] = parsed;
             continue;
-          } catch {
-            // Keep original string if not valid JSON
           }
         }
       }

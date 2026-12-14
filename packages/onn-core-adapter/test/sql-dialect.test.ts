@@ -138,6 +138,15 @@ describe("translatePgSqlToSqlite", () => {
     if (forShare.kind === "sql") {
       expect(forShare.sql).not.toContain("FOR SHARE");
     }
+
+    expect(
+      translatePgSqlToSqlite("SELECT set_config('statement_timeout', $1, true)", ["5000"]),
+    ).toEqual({
+      kind: "sql",
+      sql: "SELECT '' AS set_config",
+      params: [],
+      returnsRows: true,
+    });
   });
 
   it("encodes objects/Dates and maps SQLite UNIQUE constraint error to PG code 23505", () => {
