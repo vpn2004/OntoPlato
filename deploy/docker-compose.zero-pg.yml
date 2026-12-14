@@ -17,13 +17,20 @@ x-onn-core-environment: &onn-core-environment
 services:
   onn-core:
     container_name: ${ONN_CORE_CONTAINER_NAME:-ontoplato-onn-core}
-    image: ${ONN_CORE_IMAGE:-ghcr.io/vpn2004/onn-core:v16.0.1}
+    image: ${ONN_CORE_IMAGE:-ontoplato-onn-core:local}
     platform: linux/${ARCH:?ARCH not set}
     restart: unless-stopped
     environment:
+      GIN_MODE: release
+      PORT: "8080"
+      OMS_BIND_HOST: 0.0.0.0
       OMS_DATA_DIR: /data/onn
       OMS_GRPC_LISTEN_ADDR: 0.0.0.0:19090
       OMS_DURABILITY_MODE: ${ONN_CORE_DURABILITY_MODE:-strict}
+      OMS_DOMAIN_AUTO_CREATE: ${ONN_CORE_DOMAIN_AUTO_CREATE:-true}
+      OMS_SNAPSHOT_PAGINATION_ENABLED: ${ONN_CORE_SNAPSHOT_PAGINATION_ENABLED:-true}
+      OMS_EDGE_ATTRIBUTES_ENABLED: ${ONN_CORE_EDGE_ATTRIBUTES_ENABLED:-true}
+      OMS_BACKUP_SOCKET: /run/onn/backup.sock
       OMS_GATEWAY_TOKEN: ${ONN_CORE_GATEWAY_TOKEN:-}
       TZ: ${TZ:-Asia/Shanghai}
     volumes:

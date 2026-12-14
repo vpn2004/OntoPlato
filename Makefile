@@ -5,7 +5,7 @@ PROMPT_LANG ?= en
 
 include scripts/product-targets.mk
 
-.PHONY: praxis workbench data-engine agent-runtime gateway
+.PHONY: praxis workbench data-engine agent-runtime gateway onn-core
 build: praxis
 
 praxis:
@@ -22,3 +22,6 @@ agent-runtime:
 
 gateway:
 	$(NODE) apps/gateway/build.mjs --arch $(ARCH)
+
+onn-core:
+	$(NODE) apps/onn-core/build.mjs --arch $(ARCH)
