@@ -178,6 +178,7 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
     private Statement createStatementProxy(Connection ownerConn) {
         final int[] lastUpdateCount = { 0 };
         final ResultSet[] lastRs = { null };
+        final List<String> batchSqls = new ArrayList<>();
         return (Statement) Proxy.newProxyInstance(
                 Statement.class.getClassLoader(),
                 new Class<?>[] { Statement.class },
@@ -233,6 +234,34 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                             OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate((String) args[0], List.of());
                             yield tr.noop() ? 0 : execIgnoringDuplicateColumn(tr.sql(), tr.params());
                         }
+                        case "addBatch" -> {
+                            if (args != null && args.length > 0 && args[0] instanceof String s) {
+                                batchSqls.add(s);
+                            }
+                            yield null;
+                        }
+                        case "clearBatch" -> {
+                            batchSqls.clear();
+                            yield null;
+                        }
+                        case "executeBatch" -> {
+                            int[] counts = new int[batchSqls.size()];
+                            for (int i = 0; i < batchSqls.size(); i++) {
+                                OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(batchSqls.get(i), List.of());
+                                counts[i] = tr.noop() ? 0 : execIgnoringDuplicateColumn(tr.sql(), tr.params());
+                            }
+                            batchSqls.clear();
+                            yield counts;
+                        }
+                        case "executeLargeBatch" -> {
+                            long[] counts = new long[batchSqls.size()];
+                            for (int i = 0; i < batchSqls.size(); i++) {
+                                OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(batchSqls.get(i), List.of());
+                                counts[i] = tr.noop() ? 0L : execIgnoringDuplicateColumn(tr.sql(), tr.params());
+                            }
+                            batchSqls.clear();
+                            yield counts;
+                        }
                         case "getResultSet" -> lastRs[0];
                         case "getUpdateCount" -> lastUpdateCount[0];
                         case "getMoreResults" -> false;
@@ -246,6 +275,7 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
 
     private PreparedStatement createPreparedStatementProxy(Connection ownerConn, String rawSql) {
         final List<Object> params = new ArrayList<>();
+        final List<List<Object>> batchParams = new ArrayList<>();
         final int[] lastUpdateCount = { 0 };
         final ResultSet[] lastRs = { null };
         return (PreparedStatement) Proxy.newProxyInstance(
@@ -308,6 +338,32 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                         case "getResultSet" -> lastRs[0];
                         case "getUpdateCount" -> lastUpdateCount[0];
                         case "getMoreResults" -> false;
+                        case "addBatch" -> {
+                            batchParams.add(new ArrayList<>(params));
+                            yield null;
+                        }
+                        case "clearBatch" -> {
+                            batchParams.clear();
+                            yield null;
+                        }
+                        case "executeBatch" -> {
+                            int[] counts = new int[batchParams.size()];
+                            for (int i = 0; i < batchParams.size(); i++) {
+                                OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(rawSql, batchParams.get(i));
+                                counts[i] = tr.noop() ? 0 : execIgnoringDuplicateColumn(tr.sql(), tr.params());
+                            }
+                            batchParams.clear();
+                            yield counts;
+                        }
+                        case "executeLargeBatch" -> {
+                            long[] counts = new long[batchParams.size()];
+                            for (int i = 0; i < batchParams.size(); i++) {
+                                OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(rawSql, batchParams.get(i));
+                                counts[i] = tr.noop() ? 0L : execIgnoringDuplicateColumn(tr.sql(), tr.params());
+                            }
+                            batchParams.clear();
+                            yield counts;
+                        }
                         case "clearParameters" -> {
                             params.clear();
                             yield null;

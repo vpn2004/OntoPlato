@@ -12,6 +12,7 @@ import {
 } from "./app-host";
 import { panelEntryInputs } from "./panel-entries";
 import { panelNavigator } from "./panel-navigate";
+import { installActiveServiceManager } from "./shell";
 
 export function configurePlatformPanelRuntime(): void {
   configurePanelRuntimeHost({
@@ -21,6 +22,7 @@ export function configurePlatformPanelRuntime(): void {
     expandDeclaredComposer: (entry) => expandDeclaredComposer(entry),
     servePageComposer: (expand) => servePageComposer(expand),
     createNavigator: (router, beside) => panelNavigator(router, beside),
+    installPanelApp: (app) => installActiveServiceManager(app),
     applicationPreviewFrame: {
       component: ApplicationFrameHost,
       hostKey: applicationFrameHostKey,

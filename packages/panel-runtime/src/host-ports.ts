@@ -1,4 +1,4 @@
-import type { Component, ComputedRef, InjectionKey } from "vue";
+import type { App, Component, ComputedRef, InjectionKey } from "vue";
 import type { Router } from "vue-router";
 import type { PageComposerRequest, ServePageComposer } from "@ontomato/agent-shell-ui";
 import type {
@@ -57,6 +57,8 @@ export interface PanelRuntimeHostPorts {
   expandDeclaredComposer(entry: PageComposerRequest): void | Promise<void>;
   servePageComposer: ServePageComposer;
   createNavigator: PanelNavigatorFactory;
+  /** Installs host-level Vue app providers (such as MetricViewData client) onto isolated panel/preview Vue apps. */
+  installPanelApp?: (app: App) => void;
   applicationPreviewFrame?: ApplicationPreviewFrameHostPort;
 }
 
