@@ -291,6 +291,16 @@ export function translatePgSqlToSqlite(
   sql = sql.replace(/\bchar_length\s*\(/gi, "length(");
   sql = sql.replace(/\bjsonb_typeof\s*\(/gi, "json_type(");
   sql = sql.replace(/\bjsonb_array_length\s*\(/gi, "json_array_length(");
+  // Rewrite PG `jsonb_set(col, '{a,b}', ?N)` -> SQLite `json_set(col, '$.a.b', json(?N))`
+  sql = sql.replace(
+    /\bjsonb_set\s*\(\s*([^,]+?)\s*,\s*'\{([^}]+)\}'\s*,\s*(\?\d+)\s*\)/gi,
+    (_m, col: string, path: string, param: string) =>
+      `json_set(${col}, '$.${path.replace(/\s*,\s*/g, ".").trim()}', json(${param}))`,
+  );
+  sql = sql.replace(/\bjsonb_set\s*\(/gi, "json_set(");
+  // In SQLite, `->>` on a JSON boolean returns 0/1 rather than 'false'/'true'
+  sql = sql.replace(/(->>\s*'[^']+')\s*=\s*'false'/gi, "$1 IN (0, 'false')");
+  sql = sql.replace(/(->>\s*'[^']+')\s*=\s*'true'/gi, "$1 IN (1, 'true')");
   sql = sql.replace(
     /\bstarts_with\s*\(\s*([^,()]+)\s*,\s*([^()]+)\s*\)/gi,
     "(substr($1, 1, length($2)) = $2)",

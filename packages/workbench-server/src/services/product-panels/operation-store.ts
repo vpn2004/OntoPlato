@@ -1,6 +1,7 @@
 import { readStoredPanelOperationIntent, type PanelOperationIntent, type PanelOperationOutcome } from "@ontomato/contracts/panel-agent";
 import type { PanelObjectIdentity } from "@ontomato/contracts/panel-manifest";
 import type { AgentSessionRef } from "@ontomato/contracts/agent-channel";
+import { OnnPgPool } from "@ontomato/onn-core-adapter";
 import { getPostgresPool, qualifiedTable as t } from "../../infrastructure/postgres";
 import { HttpError } from "../../utils/errors";
 import type { AssistantOwner } from "../assistant/store";
@@ -87,6 +88,35 @@ export const panelOperationStore = {
     match: { handlerRef: string; matchInputValues: Readonly<Record<string, unknown>> },
     reason: { code: string; message: string },
   ): Promise<PanelOperationIntent[]> {
+    if (db() instanceof OnnPgPool) {
+      const { rows } = await db().query<{ id: string; intent: unknown }>(
+        `SELECT id, intent FROM ${t("panel_operation_intents")}
+         WHERE domain_id=$1 AND owner_id=$2 AND id<>$3
+           AND intent->'source'->>'kind'='agent-page'
+           AND question_id IS NOT NULL
+           AND intent->>'dispatched'='false'
+           AND intent->'invalidated' IS NULL
+           AND intent->'operation'->>'handlerRef'=$4`,
+        [owner.domainId, owner.userId, excludeIntentId, match.handlerRef],
+      );
+      const settled: PanelOperationIntent[] = [];
+      for (const row of rows) {
+        const parsed = readStoredPanelOperationIntent(row.intent);
+        if (parsed.kind !== "current") continue;
+        const callObj = "call" in parsed.intent ? (parsed.intent.call as { input?: { values?: Record<string, unknown> } } | undefined) : undefined;
+        const vals = callObj?.input?.values ?? {};
+        const matches = Object.entries(match.matchInputValues).every(([k, v]) => JSON.stringify(vals[k]) === JSON.stringify(v));
+        if (!matches) continue;
+        await db().query(
+          `UPDATE ${t("panel_operation_intents")} SET intent=jsonb_set(intent,'{invalidated}',$4::jsonb)
+           WHERE domain_id=$1 AND owner_id=$2 AND id=$3`,
+          [owner.domainId, owner.userId, row.id, JSON.stringify(reason)],
+        );
+        panelSecretStore.remove(owner, row.id);
+        settled.push({ ...parsed.intent, invalidated: reason });
+      }
+      return settled;
+    }
     const { rows } = await db().query<{ id: string; intent: unknown }>(
       `UPDATE ${t("panel_operation_intents")}
        SET intent=jsonb_set(intent,'{invalidated}',$6::jsonb)
@@ -114,6 +144,37 @@ export const panelOperationStore = {
     objects: readonly PanelObjectIdentity[],
     reason: { code: string; message: string },
   ): Promise<void> {
+    if (db() instanceof OnnPgPool) {
+      if (objects.length === 0) return;
+      const targetKeys = new Set(objects.map((o) => `${o.objectType}::${o.primaryKey}`));
+      const { rows } = await db().query<{ id: string; intent: unknown }>(
+        `SELECT id, intent FROM ${t("panel_operation_intents")}
+         WHERE domain_id=$1 AND owner_id=$2 AND id<>$3
+           AND intent->'source'->>'kind'='agent-page'
+           AND question_id IS NOT NULL
+           AND intent->>'dispatched'='false'
+           AND intent->'invalidated' IS NULL`,
+        [owner.domainId, owner.userId, excludeIntentId],
+      );
+      for (const row of rows) {
+        const raw = row.intent as {
+          call?: { target?: { kind?: string; objectType?: string; primaryKey?: string } };
+          calls?: Array<{ target?: { kind?: string; objectType?: string; primaryKey?: string } }>;
+        } | null;
+        const allCalls = [...(raw?.call ? [raw.call] : []), ...(Array.isArray(raw?.calls) ? raw.calls : [])];
+        const hit = allCalls.some(
+          (c) => c?.target?.kind === "object" && targetKeys.has(`${c.target.objectType}::${c.target.primaryKey}`),
+        );
+        if (!hit) continue;
+        await db().query(
+          `UPDATE ${t("panel_operation_intents")} SET intent=jsonb_set(intent,'{invalidated}',$4::jsonb)
+           WHERE domain_id=$1 AND owner_id=$2 AND id=$3`,
+          [owner.domainId, owner.userId, row.id, JSON.stringify(reason)],
+        );
+        panelSecretStore.remove(owner, row.id);
+      }
+      return;
+    }
     const targets = objects.map(({ objectType, primaryKey }) => ({ target: { kind: "object", objectType, primaryKey } }));
     const { rows } = await db().query<{ id: string }>(
       `UPDATE ${t("panel_operation_intents")}
@@ -141,7 +202,7 @@ export const panelOperationStore = {
   },
   async settings(owner: AssistantOwner, root: AgentSessionRef) {
     const row = (await db().query(`SELECT confirm_before_execute FROM ${t("panel_operation_settings")} WHERE domain_id=$1 AND owner_id=$2 AND provider_id=$3 AND session_id=$4`, [owner.domainId,owner.userId,root.providerId,root.sessionId])).rows[0];
-    return {rootSession:root,confirmBeforeExecute:row ? row.confirm_before_execute as boolean : true};
+    return {rootSession:root,confirmBeforeExecute:row ? Boolean(row.confirm_before_execute) : true};
   },
   async setSettings(owner: AssistantOwner, root: AgentSessionRef, confirm: boolean) {
     await db().query(`INSERT INTO ${t("panel_operation_settings")} AS settings (domain_id,owner_id,provider_id,session_id,confirm_before_execute) VALUES($1,$2,$3,$4,$5) ON CONFLICT(domain_id,provider_id,session_id) DO UPDATE SET confirm_before_execute=EXCLUDED.confirm_before_execute WHERE settings.owner_id=EXCLUDED.owner_id`, [owner.domainId,owner.userId,root.providerId,root.sessionId,confirm]);

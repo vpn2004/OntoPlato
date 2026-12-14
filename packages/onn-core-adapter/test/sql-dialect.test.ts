@@ -147,6 +147,16 @@ describe("translatePgSqlToSqlite", () => {
       params: [],
       returnsRows: true,
     });
+
+    const intentClaim = translatePgSqlToSqlite(
+      `UPDATE panel_operation_intents SET intent=jsonb_set(intent,'{outcome}',$4::jsonb) WHERE id=$1 AND intent->>'dispatched'='false'`,
+      ["id-1", "a", "b", '{"kind":"success"}'],
+    );
+    expect(intentClaim.kind).toBe("sql");
+    if (intentClaim.kind === "sql") {
+      expect(intentClaim.sql).toContain("json_set(intent, '$.outcome', json(?4))");
+      expect(intentClaim.sql).toContain("intent->>'dispatched' IN (0, 'false')");
+    }
   });
 
   it("encodes objects/Dates and maps SQLite UNIQUE constraint error to PG code 23505", () => {
