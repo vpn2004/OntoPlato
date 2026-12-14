@@ -475,7 +475,7 @@ export class RuntimeStore {
         return !previous.deleted;
       }
       await c.query(
-        `INSERT INTO ${this.table("admissions")} VALUES($1,$2,$3,$4,'',$5,true)`,
+        `INSERT INTO ${this.table("admissions")} (host_id,domain_id,key,operation,fingerprint,session_id,deleted) VALUES($1,$2,$3,$4,'',$5,true)`,
         [...values(scope), id, operation, sessionId],
       );
       return false;

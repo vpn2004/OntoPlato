@@ -98,6 +98,23 @@ export class Workspaces {
     return this.view(scope, row);
   }
   async states(scope: Scope, workspaces: ReadonlyArray<{ id: string; owner: string }>) {
+    if (this.store.isOnnCore) {
+      if (workspaces.length === 0) return [];
+      const ids = [...new Set(workspaces.map(workspace => workspace.id))];
+      const { rows } = await this.store.pool.query<{ id: string; owner_id: string; active_run_count: number; updated_at: Date | string }>(`
+        SELECT w.id, w.owner_id, ${this.activeRunCountSql("w")} AS active_run_count, w.updated_at
+        FROM ${this.store.table("workspaces")} w
+        WHERE w.host_id=$1 AND w.domain_id=$2 AND w.id=ANY($3::uuid[])`,
+      [scope.hostId, scope.domainId, ids]);
+      const byKey = new Map(rows.map(row => [`${row.id}::${row.owner_id}`, row]));
+      const matched = workspaces.map(workspace => byKey.get(`${workspace.id}::${workspace.owner}`)).filter((r): r is NonNullable<typeof r> => Boolean(r));
+      if (matched.length !== workspaces.length) missing();
+      return matched.map(row => ({
+        id: row.id,
+        activeRunCount: Number(row.active_run_count),
+        updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+      }));
+    }
     const { rows } = await this.store.pool.query<{ id: string; active_run_count: number; updated_at: Date }>(`
       SELECT w.id, ${this.activeRunCountSql("w")} AS active_run_count, w.updated_at
       FROM unnest($3::uuid[], $4::text[]) AS requested(id, owner)
