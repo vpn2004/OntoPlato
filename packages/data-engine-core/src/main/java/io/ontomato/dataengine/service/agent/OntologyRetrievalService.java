@@ -346,6 +346,10 @@ public class OntologyRetrievalService {
       var terms = episteme.reasoningTerms(context.access(), input.getString("question"),
           input.getList("classNames", String.class), knowledgeLimit);
       if (!terms.isEmpty()) user.put("ontologyTermMappings", terms);
+      String constraints = ontology.queryPlanningRules(context.access());
+      if (constraints != null && !constraints.isBlank()) {
+        user.put("dataSourceConstraints", constraints);
+      }
       return AgentJson.json(user);
   }
   private JSONObject runtimeRequest(String id,String runId,JSONObject message,OntologyAgentAccess.Context context,String executionKind) throws Exception {

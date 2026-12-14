@@ -334,6 +334,7 @@ export function translatePgSqlToSqlite(
   sql = sql.replace(/\bIS\s+DISTINCT\s+FROM\b/gi, "IS NOT");
   sql = sql.replace(/\bIS\s+NOT\s+DISTINCT\s+FROM\b/gi, "IS");
   sql = sql.replace(/\bGREATEST\s*\(/gi, "MAX(");
+  sql = sql.replace(/\bLEAST\s*\(/gi, "MIN(");
   sql = sql.replace(/\bstrpos\s*\(/gi, "instr(");
   sql = sql.replace(/\bDEFAULT\s+now\(\)/gi, "DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))");
   sql = sql.replace(/\bEXTRACT\s*\(\s*EPOCH\s+FROM\s+NOW\s*\(\s*\)\s*\)/gi, "unixepoch('now')");

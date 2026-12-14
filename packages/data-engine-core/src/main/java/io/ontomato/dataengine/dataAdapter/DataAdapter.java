@@ -73,6 +73,14 @@ public interface DataAdapter {
 		return false;
 	}
 
+	/**
+	 * Optional source-specific DSL planning constraints (e.g. ONN Core execution rules) injected into
+	 * the data retriever's opening context so it follows this source's contract without trial-and-error.
+	 */
+	default String queryPlanningRules() {
+		return "";
+	}
+
 	public String executeDsl(String queryJson, String sessionId, DslExecutionMode mode, List<String> generatedMqls) throws Exception;
 	
 	public String getSampleDataFileName(String sampleDataDirName, String className);

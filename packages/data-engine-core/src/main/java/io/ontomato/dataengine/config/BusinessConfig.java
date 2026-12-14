@@ -32,9 +32,15 @@ public class BusinessConfig {
 	}
 
 	
+	public static final long DEFAULT_DSL_COOKER_TIMEOUT_MS = 5 * 60 * 1000L;
+
 	private int knowledgeMaxResult;
 
     private Long dslCookerTimeout;
+
+    public Long getDslCookerTimeout() {
+        return dslCookerTimeout != null ? dslCookerTimeout : DEFAULT_DSL_COOKER_TIMEOUT_MS;
+    }
 
     private String lang;
     

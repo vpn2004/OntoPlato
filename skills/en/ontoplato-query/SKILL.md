@@ -44,6 +44,8 @@ Argument and output conventions:
 
 ## Ontology DSL Specification
 
+> **Data-source constraint precedence**: When the host context provides `dataSourceConstraints` (for example, ONN Core execution constraints), **`dataSourceConstraints` takes strict precedence** over the generic rules and defaults below (such as single-step multi-class graph aggregation, temporary table naming, `expr` availability, sort field syntax, `limit` caps/defaults, and relation attributes via `edge_as`). Never probe DSL shapes already disallowed by `dataSourceConstraints`; for ratios, percentages, or cross-tabs unsupported in DSL, fetch the base data in a single DSL step and finish the calculation in a Python logic package (`work/main.py`) per `ontoplato-data-retrieval`.
+
 Send a single JSON object to `execute-dsl` containing `problem` (the question) and `answer.steps` (an ordered array of query steps; a one-step query still uses a `steps` array). Use exact class names, field names, field types, and relationship names returned by `schema`, without adding a leading slash.
 
 ### Graph patterns and filters

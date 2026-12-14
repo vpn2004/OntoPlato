@@ -38,6 +38,11 @@ public final class ErrorText {
   public static String queryError(Throwable error) {
     for (Throwable current = error; current != null; current = current.getCause()) {
       if (current instanceof DslContractViolationException) return current.getMessage();
+      if (current instanceof UnsupportedOperationException
+          && current.getMessage() != null
+          && current.getMessage().contains("## Current data source:")) {
+        return current.getMessage();
+      }
       if (current instanceof SQLException sql && sql.getSQLState() != null) {
         if (sql.getSQLState().startsWith("42") && sql.getMessage() != null)
           return HINT.matcher(sql.getMessage()).replaceAll("").strip();

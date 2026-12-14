@@ -31,6 +31,10 @@ public class OntologyQueryService {
   private QueryGrantService grants;
   @org.springframework.beans.factory.annotation.Autowired
   private ExecutedQueryTracker executedQueries;
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  private BusinessConfigService businessConfigs;
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  private io.ontomato.dataengine.dataAdapter.DataAdapterRegistry adapterRegistry;
   private final AdminService admin;
   private final DslService dsl;
   private final MetricViewService metrics;
@@ -69,6 +73,24 @@ public class OntologyQueryService {
     if (classes(access).stream().noneMatch(c -> normalized.equals(c.get("className"))))
       throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Ontology class not found: " + name);
     return normalized;
+  }
+
+  /** Returns source-specific DSL planning rules (e.g. ONN Core execution constraints) for the domain's active adapter. */
+  public String queryPlanningRules(QueryAccessService.Access access) {
+    if (businessConfigs == null || adapterRegistry == null || access == null || access.user() == null) {
+      return "";
+    }
+    try {
+      String domainId = access.user().getDomainId();
+      var config = businessConfigs.get(domainId);
+      if (config == null) return "";
+      var adapter = adapterRegistry.create(config, admin.getJSONRule(domainId));
+      String rules = adapter == null ? "" : adapter.queryPlanningRules();
+      return rules == null ? "" : rules.trim();
+    } catch (Exception e) {
+      log.debug("Unable to resolve data source planning rules: {}", e.getMessage());
+      return "";
+    }
   }
 
   public Object overview(QueryAccessService.Access access) {

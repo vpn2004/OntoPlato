@@ -280,6 +280,8 @@ public final class OnnSqlDialect {
         sql = sql.replaceAll("(?i)\\bSELECT\\s+jsonb_array_elements_text\\s*\\(([^)]+)\\)", "SELECT value FROM json_each($1)");
         sql = sql.replaceAll("(?i)\\bFROM\\s+jsonb_array_elements\\s*\\(([^)]+)\\)(?:\\s+AS\\s+[a-zA-Z0-9_]+\\s*\\([a-zA-Z0-9_]+\\))?", "FROM json_each($1)");
         sql = sql.replaceAll("(?i)\\bIS\\s+DISTINCT\\s+FROM\\b", "IS NOT");
+        sql = sql.replaceAll("(?i)\\bGREATEST\\s*\\(", "MAX(");
+        sql = sql.replaceAll("(?i)\\bLEAST\\s*\\(", "MIN(");
         sql = sql.replaceAll("(?i)\\bDEFAULT\\s+now\\(\\)", "DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))");
         sql = sql.replaceAll("(?i)\\bnow\\(\\)\\s*([+-])\\s*interval\\s*'([^']+)'", "strftime('%Y-%m-%dT%H:%M:%fZ','now','$1$2')");
         sql = sql.replaceAll("(?i)\\bnow\\(\\)", "strftime('%Y-%m-%dT%H:%M:%fZ','now')");

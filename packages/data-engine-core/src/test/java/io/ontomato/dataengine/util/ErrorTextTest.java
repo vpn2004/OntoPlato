@@ -20,6 +20,9 @@ class ErrorTextTest {
     assertEquals("Query execution failed", ErrorText.queryError(new SQLException("private-value", "S0001")));
     assertEquals("Query execution failed", ErrorText.queryError(new SQLException("private-value")));
     assertEquals("Query execution failed", ErrorText.queryError(new IllegalStateException("private-value")));
+    String adapterContract = "ONN Core query plan: use 2..4 linear steps\n## Current data source: ONN Core execution constraints";
+    assertEquals(adapterContract, ErrorText.queryError(new UnsupportedOperationException(adapterContract)));
+    assertEquals("Query execution failed", ErrorText.queryError(new UnsupportedOperationException("private-internal-reason")));
   }
 
   @Test

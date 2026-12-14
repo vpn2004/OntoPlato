@@ -44,6 +44,8 @@ compatibility: 需要 Node.js 24+ 及已授权的 OntoPlato 本体服务凭据�
 
 ## 本体 DSL 规范
 
+> **数据源约束优先级**：当宿主运行上下文提供 `dataSourceConstraints`（例如 ONN Core 执行约束）时，**以 `dataSourceConstraints` 为最高优先级**，直接覆盖下文通用规范中的默认值与限制（例如单步多类图聚合、临时表命名、是否支持 `expr`、排序字段写法、`limit` 上限与默认值、关系属性 `edge_as` 等）。不要忽略 `dataSourceConstraints` 去盲目试探已知不支持的 DSL 形态；凡当前数据源不支持的比率/占比/交叉透视计算，直接用单步 DSL 取基础数据并配合 `ontoplato-data-retrieval` 的 Python 逻辑包（`work/main.py`）一次完成。
+
 提交给 `execute-dsl` 的请求体为单个 JSON 对象，包含 `problem`（问题描述）和 `answer.steps`（有序查询步骤数组；单步查询也必须放在 `steps` 数组中）。类名、字段名、字段类型和关系名均以 `schema` 返回为准，按声明原样填写，不要添加前导斜杠。
 
 ### 图模式与过滤条件
