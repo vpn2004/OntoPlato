@@ -101,18 +101,37 @@ final class TriggerUpgradeReferences {
             SET definition = ?::jsonb, revision = revision + 1, updated_at = now()
             WHERE domain_id = ? AND kind = ? AND id = ?
             """, definition.toString(), domain, kind, id);
-        if (hasLegacyEdges) db.update("""
-            WITH old_edges AS (
+        if (hasLegacyEdges) {
+          if (db.getDataSource() instanceof io.ontomato.dataengine.core.db.onn.OnnCoreSqliteDataSource) {
+            db.update("""
+                INSERT INTO governed_product_reference (domain_id, source_kind, source_id, target_kind, target_id, usage)
+                SELECT domain_id, source_kind, source_id, target_kind,
+                       CASE WHEN target_kind = 'PANEL' THEN ? ELSE ? END, usage
+                FROM governed_product_reference
+                WHERE domain_id = ? AND source_kind = ? AND source_id = ?
+                  AND ((target_kind = 'PANEL' AND target_id = ?) OR (target_kind = 'OBJECT_TYPE' AND target_id = ?))
+                ON CONFLICT DO NOTHING
+                """, PANEL, TYPE, domain, kind, id, OLD_PANEL, OLD_TYPE);
+            db.update("""
                 DELETE FROM governed_product_reference
                 WHERE domain_id = ? AND source_kind = ? AND source_id = ?
-                AND ((target_kind = 'PANEL' AND target_id = ?) OR (target_kind = 'OBJECT_TYPE' AND target_id = ?))
-                RETURNING *
-            )
-            INSERT INTO governed_product_reference (domain_id, source_kind, source_id, target_kind, target_id, usage)
-            SELECT domain_id, source_kind, source_id, target_kind,
-                   CASE WHEN target_kind = 'PANEL' THEN ? ELSE ? END, usage
-            FROM old_edges ON CONFLICT DO NOTHING
-            """, domain, kind, id, OLD_PANEL, OLD_TYPE, PANEL, TYPE);
+                  AND ((target_kind = 'PANEL' AND target_id = ?) OR (target_kind = 'OBJECT_TYPE' AND target_id = ?))
+                """, domain, kind, id, OLD_PANEL, OLD_TYPE);
+          } else {
+            db.update("""
+                WITH old_edges AS (
+                    DELETE FROM governed_product_reference
+                    WHERE domain_id = ? AND source_kind = ? AND source_id = ?
+                    AND ((target_kind = 'PANEL' AND target_id = ?) OR (target_kind = 'OBJECT_TYPE' AND target_id = ?))
+                    RETURNING *
+                )
+                INSERT INTO governed_product_reference (domain_id, source_kind, source_id, target_kind, target_id, usage)
+                SELECT domain_id, source_kind, source_id, target_kind,
+                       CASE WHEN target_kind = 'PANEL' THEN ? ELSE ? END, usage
+                FROM old_edges ON CONFLICT DO NOTHING
+                """, domain, kind, id, OLD_PANEL, OLD_TYPE, PANEL, TYPE);
+          }
+        }
       });
     }
   }

@@ -47,6 +47,25 @@ describe("SQLite / ONN-Core compatibility static regression guards", () => {
     ).toEqual([]);
   });
 
+  it("requires explicit OnnCoreSqliteDataSource guards on Java files using data-modifying CTEs", () => {
+    const javaRoot = path.join(repoRoot, "packages/data-engine-core/src/main/java");
+    const files = walkFiles(javaRoot, ".java");
+    const modifyingCte = /\bWITH\s+[a-zA-Z0-9_]+\s+AS\s*\(\s*(?:DELETE|UPDATE|INSERT)\b/i;
+
+    const violations: string[] = [];
+    for (const file of files) {
+      const content = readFileSync(file, "utf8");
+      if (modifyingCte.test(content) && !content.includes("OnnCoreSqliteDataSource")) {
+        violations.push(path.relative(repoRoot, file));
+      }
+    }
+
+    expect(
+      violations,
+      "SQLite does not support data-modifying CTEs; add an OnnCoreSqliteDataSource branch",
+    ).toEqual([]);
+  });
+
   it("requires explicit ONN-Core/SQLite guards on TS files using PG-only SQL constructs (@>, LATERAL, jsonb_array_elements, jsonb_agg, string_agg)", () => {
     const tsRoots = [
       path.join(repoRoot, "packages/agent-runtime/src"),

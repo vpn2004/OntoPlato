@@ -59,6 +59,16 @@ public class ExecutedQueryTracker {
     if (executionId == null || executionId.isBlank()) return List.of();
     if (jdbc != null) {
       removeStale();
+      if (jdbc.getDataSource() instanceof io.ontomato.dataengine.core.db.onn.OnnCoreSqliteDataSource) {
+        // SQLite does not support data-modifying CTEs (`WITH ... AS (DELETE ... RETURNING ...)`).
+        List<ExecutedQuery> rows = jdbc.query(
+            "SELECT dsl, source_analysis FROM executed_query_lineage WHERE run_id=? ORDER BY seq",
+            (row, index) -> new ExecutedQuery(JSON.parseObject(row.getString(1)),
+                JSON.parseObject(row.getString(2))),
+            executionId);
+        jdbc.update("DELETE FROM executed_query_lineage WHERE run_id=?", executionId);
+        return rows;
+      }
       return jdbc.query("""
           WITH finished AS (
             DELETE FROM executed_query_lineage WHERE run_id=? RETURNING seq, dsl, source_analysis
