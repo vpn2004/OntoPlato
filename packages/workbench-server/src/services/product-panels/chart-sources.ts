@@ -78,11 +78,13 @@ function chartMismatch() {
   return new HttpError(409, "Chart registration no longer matches the source card", "CHART_SOURCE_MISMATCH");
 }
 
-export function requireChartReadRegistration(projection: ProductProjection, primaryKey: string) {
+export function requireChartReadRegistration(projection: ProductProjection, primaryKey: string, registeredDomain?: string) {
   if (projection.componentId !== METRIC_CHART_COMPONENT)
     throw new HttpError(400, "Dashboard card reads require a registered source-card projection", "CHART_SOURCE_REGISTRATION_REQUIRED");
   const chart = projection as ChartProjection;
-  if (chartCardKey(chart) !== primaryKey) throw chartMismatch();
+  if (chartCardKey(chart) !== primaryKey
+    || (registeredDomain !== undefined && chart.id !== chartProjectionId(registeredDomain, parseDashboardCardPrimaryKey(primaryKey))))
+    throw chartMismatch();
   return { dashboardOwnerId: chart.ownerId, metricId: chart.metricId };
 }
 
@@ -102,7 +104,7 @@ export function createChartProjectionService(dashboards: typeof dashboardChartSo
       const { projection, created } = await transaction(async client => {
         await lockProducts(client, owner);
         const card = await dashboards.forRegistration(owner, source, credentials, client);
-        const existing = await findCurrentProduct(owner.domainId, "projection", id, client);
+        const existing = await findCurrentProduct(owner.domainId, "projection", id);
         if (existing) {
           if (existing.definition.componentId !== METRIC_CHART_COMPONENT)
             throw new HttpError(409, "Chart identity already belongs to another projection", "PRODUCT_ID_CONFLICT");

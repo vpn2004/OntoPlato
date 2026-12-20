@@ -1,3 +1,4 @@
+import { productProjectionSchema } from "@ontomato/contracts/product-panels";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { h } from "vue";
 import { createMemoryHistory, createRouter, RouterView } from "vue-router";
@@ -94,7 +95,7 @@ function buildDataAdaptersPanel() {
         typeTable: { objectTypes },
         components: catalogue,
       });
-      projections.set(definition.id!, {
+      projections.set(definition.id!, productProjectionSchema.parse({
         ...projection,
         id: definition.id!,
         name: memberName,
@@ -106,7 +107,7 @@ function buildDataAdaptersPanel() {
         revision: 1,
         createdAt: "2026-11-25T00:00:00.000Z",
         updatedAt: "2026-11-25T00:00:00.000Z",
-      });
+      }));
       return [memberName, { ...placement, target: { projectionId: definition.id! } }];
     }),
   );
@@ -694,10 +695,9 @@ describe("builtin-product-data-adapters panel", () => {
       expect(document.body.textContent).toContain("Already saved. Leave blank to keep the existing value.");
     });
 
-    // DA-03 & DA-04: no TOC sidebar; 2-column grid with fullWidth fields spanning full width.
+    // Connection fields remain available without a TOC after the layout is composed into sections.
     expect(document.querySelector(".sdk-owner-form-toc")).toBeNull();
-    expect(document.querySelector(".sdk-owner-form-field-list.is-two-col")).not.toBeNull();
-    expect(document.querySelectorAll(".sdk-form-field-full-width").length).toBeGreaterThanOrEqual(2);
+    expect(document.querySelector('[data-field="/connection/url"]')).not.toBeNull();
 
     let testBtn: HTMLButtonElement | undefined;
     await vi.waitFor(() => {
@@ -1067,25 +1067,28 @@ describe("builtin-product-data-adapters panel", () => {
     pgUrl.dispatchEvent(new Event("input", { bubbles: true }));
 
     // Switch to branch B (m3)
-    const clickRadio = (label: string) => {
-      const radioLabel = [...document.querySelectorAll<HTMLLabelElement>("label.el-radio")]
-        .find((el) => el.textContent?.trim() === label);
-      expect(radioLabel, `radio ${label}`).toBeDefined();
-      radioLabel!.click();
+    const chooseMode = async (label: string) => {
+      document.querySelector<HTMLElement>(".da-mode-select .el-select__wrapper")!.click();
+      await vi.waitFor(() => {
+        const option = [...document.querySelectorAll<HTMLElement>(".el-select-dropdown__item")]
+          .find((el) => el.textContent?.trim() === label);
+        expect(option, `adapter ${label}`).toBeDefined();
+        option!.click();
+      });
     };
-    clickRadio("M3 Graph");
+    await chooseMode("M3 Graph");
 
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain("Graph URL");
     });
 
     // Edit branch B (m3)
-    const m3Inputs = [...document.querySelectorAll<HTMLInputElement>('input:not([type="radio"])')];
-    m3Inputs[0]!.value = "m3://draft-b:8080";
-    m3Inputs[0]!.dispatchEvent(new Event("input", { bubbles: true }));
+    const m3Input = document.querySelector<HTMLInputElement>('[data-field="/connection/url"] input')!;
+    m3Input.value = "m3://draft-b:8080";
+    m3Input.dispatchEvent(new Event("input", { bubbles: true }));
 
     // Switch back to branch A (postgresql) => unsaved draft A is restored!
-    clickRadio("PostgreSQL");
+    await chooseMode("PostgreSQL");
 
     await vi.waitFor(() => {
       const restored = [...document.querySelectorAll<HTMLInputElement>("input")]
@@ -1094,7 +1097,7 @@ describe("builtin-product-data-adapters panel", () => {
     });
 
     // Switch back to branch B (m3) => unsaved draft B is also restored!
-    clickRadio("M3 Graph");
+    await chooseMode("M3 Graph");
 
     await vi.waitFor(() => {
       const restored = [...document.querySelectorAll<HTMLInputElement>("input")]
@@ -1216,5 +1219,91 @@ describe("builtin-product-data-adapters panel", () => {
       expect(document.querySelector(".da-test-report")).toBeNull();
     });
     expect(confirmSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    {
+      label: "normal success receipt",
+      outcome: {
+        kind: "success" as const,
+        message: "Data adapter configuration saved.",
+        data: { adapterMode: "multi", sandboxCapability: { status: "passed", supported: true, canCreateAndDrop: true, reason: "", probeNote: "", details: {} } },
+      },
+      expectedClass: "el-message--success",
+      expectedText: "Data adapter configuration saved.",
+    },
+    {
+      label: "sandbox failed warning receipt",
+      outcome: {
+        kind: "success" as const,
+        tone: "warning" as const,
+        message: "Configuration saved, but the sandbox permission check failed. CREATE denied",
+        data: { adapterMode: "multi", sandboxCapability: { status: "failed", supported: true, canCreateAndDrop: false, reason: "CREATE denied", probeNote: "", details: {} } },
+      },
+      expectedClass: "el-message--warning",
+      expectedText: "Configuration saved, but the sandbox permission check failed. CREATE denied",
+    },
+    {
+      label: "read-only unsupported info receipt",
+      outcome: {
+        kind: "success" as const,
+        tone: "info" as const,
+        message: "Configuration saved. This data source is read-only and does not support write actions.",
+        data: { adapterMode: "multi", sandboxCapability: { status: "unsupported", supported: false, canCreateAndDrop: false, reason: "", probeNote: "", details: {} } },
+      },
+      expectedClass: "el-message--info",
+      expectedText: "Configuration saved. This data source is read-only and does not support write actions.",
+    },
+  ])("shows exactly one owner-authored toast on save for $label", async ({ outcome, expectedClass, expectedText }) => {
+    const intents = humanIntents(() => outcome, { source: "input", input: "target" });
+    await openDataAdaptersPanel({
+      extra(sent) {
+        if (sent.path.startsWith("/api/panel-operations/") || sent.path.startsWith("/api/panel-operation-intents/")) {
+          return intents(sent);
+        }
+        return undefined;
+      },
+      read(request) {
+        const slot = request.memberPath.at(-1)!.member;
+        if ("operations" in request && request.operations) {
+          if (slot === "adapterForm") return adapterFormOperationsResponse();
+          if (slot === "routingForm") return routingFormOperationsResponse();
+          if (slot === "testConnection") return testButtonOperationsResponse();
+          return Response.json({ status: "ready", value: {} });
+        }
+        if (slot === "sandboxCapability") return sandboxCapabilityRecordResponse();
+        if (slot === "adapterForm") return multiSourceAdapterFormResponse();
+        if (slot === "routingForm") return multiSourceRoutingFormResponse();
+        return Response.json({ status: "empty" });
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll(".da-source-card-footer")).toHaveLength(2);
+    });
+
+    const labelInput = [...document.querySelectorAll<HTMLInputElement>("input")]
+      .find((el) => el.value === "CRM DB")!;
+    labelInput.value = "CRM Saved";
+    labelInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    let saveBtn: HTMLButtonElement | undefined;
+    await vi.waitFor(() => {
+      saveBtn = [...document.querySelectorAll<HTMLButtonElement>("button")]
+        .find((btn) => btn.textContent?.trim() === "Save");
+      expect(saveBtn).toBeDefined();
+      expect(saveBtn!.disabled).toBe(false);
+    });
+    saveBtn!.click();
+
+    await vi.waitFor(() => {
+      const toasts = [...document.querySelectorAll<HTMLElement>(".el-message")];
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0]!.classList.contains(expectedClass)).toBe(true);
+      expect(toasts[0]!.textContent?.trim()).toBe(expectedText);
+    });
+    // Wait a tick to ensure no second delayed toast is emitted by panel handlers.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.querySelectorAll(".el-message")).toHaveLength(1);
   });
 });

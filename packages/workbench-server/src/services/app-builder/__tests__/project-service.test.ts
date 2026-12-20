@@ -1,17 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AGENT_EXECUTION_HEADER } from "@ontomato/contracts/agent-runtime-business-callbacks";
+import { PREVIEW_WRITE_FORBIDDEN } from "@ontomato/contracts/execution-context";
 import type { WorkspaceFile } from "@ontomato/contracts/workspaces";
+import {
+  APPLICATION_ASSET_MAX_FILE_BYTES,
+  APPLICATION_ASSET_MAX_TOTAL_BYTES,
+} from "@ontomato/contracts/application-assets";
 import {
   APPLICATION, APPLICATION_CREATE_DRAFT, APPLICATION_DELETE_DRAFT, APPLICATION_PUBLISH_BUILDER_SOURCE,
   APPLICATION_RESTORE_SOURCE_COMMIT, APPLICATION_ROLLBACK_BUILDER_RELEASE, APPLICATION_SYNC_BUILDER_SOURCE,
-  APPLICATION_UPDATE_BUILDER_META,
+  APPLICATION_UPDATE_BUILDER_META, APPLICATION_UPLOAD_BUILDER_ASSET,
 } from "@ontomato/contracts/platform-object-types";
 import { panelRecordListSchema, panelRecordSchema } from "@ontomato/contracts/panel-projection";
 import { isApplicationPanelUse, type ProductPanelInput, type ProductProjectionInput } from "@ontomato/contracts/product-panels";
-import { en } from "../../../i18n/locales/en";
 import { RuntimeClient } from "../../../infrastructure/agent-runtime/client";
 import { findCurrentProduct, findCurrentProducts, type CurrentProductRow } from "../../../infrastructure/product-current";
-import { backendDelete, backendGet, backendPost, backendPut } from "../../../utils/backend-client";
+import { BackendResponseError, backendDelete, backendGet, backendPost, backendPut } from "../../../utils/backend-client";
 import { HttpError } from "../../../utils/errors";
 import { assistantService } from "../../assistant/service";
 import { readOwnedSessionDirectoryRecord } from "../../assistant/session-directory";
@@ -21,6 +26,7 @@ import { clearProductStorageCache } from "../../../infrastructure/product-storag
 import { notifyProductDefinitionChanged } from "../../product-panels/definition-stream";
 import type { applicationCatalogueClient } from "../../product-panels/application-catalogue";
 import { panelServerOperation, registeredPanelOperation, type PanelOperationHost } from "../../product-panels/server-operations";
+import * as componentPackagesStore from "../../component-packages/store";
 import { ApplicationBuilderReadAdapter, applicationBuilderPanelDataReadRegistrations } from "../application-panel-reads";
 import { appBuilderProjectStore, type AppBuilderProjectRow, type AppBuilderReleaseRow, type OwnedResourceKind } from "../project-store";
 import { applicationAssetsStore, type ApplicationAssetRecord } from "../../application-assets/store";
@@ -33,7 +39,37 @@ import {
 } from "../project-service";
 import { decodeFileText, parseApplicationSource, serializeApplicationSource, type ApplicationSourceManifest } from "../source-codec";
 
-vi.mock("../../../core/skills/registry/manager", () => ({ skillRegistryManager: {} }));
+vi.mock("../sdk", async original => ({
+  ...(await original<typeof import("../sdk")>()),
+  readCurrentAppSdkComponents: async () => ({
+    version: "1.0.0",
+    digest: "d".repeat(64),
+    catalogue: {
+      version: "1.0.0",
+      components: [
+        {
+          componentId: "ObjectSummary",
+          module: "@ontomato/sdk/base",
+          exportName: "ObjectSummary",
+          role: "presentation" as const,
+          meaning: "Summary",
+          data: {},
+          ports: { props: [], events: [], slots: [] },
+        },
+        {
+          componentId: "ObjectList",
+          module: "@ontomato/sdk/base",
+          exportName: "ObjectList",
+          role: "control" as const,
+          meaning: "List",
+          data: { rows: { results: ["panelRecordQuery", "panelRecordList"], required: false } },
+          ports: { props: [], events: [], slots: [] },
+        },
+      ],
+    },
+  }),
+}));
+vi.mock("../../skills/registry-manager", () => ({ skillRegistryManager: {} }));
 vi.mock("../../../infrastructure/postgres", async original => ({
   ...await original<typeof import("../../../infrastructure/postgres")>(),
   getPostgresPool: () => ({ connect: async () => transactionClient(), query: async () => ({ rows: [] }) }),
@@ -109,8 +145,8 @@ function application(appId: string): ApplicationSourceManifest {
   };
 }
 const apps = new Map<string, ApplicationSourceManifest>();
+const managedApps = new Set<string>();
 const projects = new Map<string, AppBuilderProjectRow>();
-const claims = { panel: new Map<string, string>(), projection: new Map<string, string>() };
 const current = { panel: new Map<string, CurrentProductRow>(), projection: new Map<string, CurrentProductRow>() };
 const workspaces = new Map<string, {
   slot: string; name: string; commits: Map<string, WorkspaceFile[]>; head: string; working: WorkspaceFile[]; activeRunCount: number;
@@ -133,8 +169,7 @@ function transactionClient() {
     async query(sql: string) {
       if (sql === "BEGIN") {
         activeClient = client;
-        rollbacks = [snapshot(current.panel), snapshot(current.projection), snapshot(claims.panel),
-          snapshot(claims.projection), snapshot(appAssets)];
+        rollbacks = [snapshot(current.panel), snapshot(current.projection), snapshot(appAssets)];
       }
       if (sql === "ROLLBACK") for (const restore of rollbacks) restore();
       return { rows: [] };
@@ -150,17 +185,19 @@ let commitSequence = 0;
 const nextCommit = () => (++commitSequence).toString(16).padStart(40, "0");
 const answer = (body: unknown) => ({ text: JSON.stringify(body), status: 200, statusText: "OK", headers: new Headers() });
 
-function setResource(kind: OwnedResourceKind, id: string, definition: Record<string, unknown>) {
+function setResource(kind: OwnedResourceKind, id: string, definition: Record<string, unknown>, ownerAppId?: string | null) {
+  const prev = current[kind].get(id);
   current[kind].set(id, {
     id, definition, domainId: owner.domainId, ownerId: owner.userId,
-    revision: (current[kind].get(id)?.revision ?? 0) + 1, createdAt: date, updatedAt: date,
+    ownerAppId: ownerAppId !== undefined ? ownerAppId : (prev?.ownerAppId ?? null),
+    revision: (prev?.revision ?? 0) + 1, createdAt: date, updatedAt: date,
   });
 }
 
 const request = vi.fn(async function (
   this: RuntimeClient, resource: string, method?: string, input?: unknown,
 ) {
-  const body = input as { name?: string; commit?: string; runId?: string; files?: WorkspaceFile[]; baseline?: WorkspaceFile[] } | undefined;
+  const body = input as { name?: string; commit?: string; runId?: string; files?: WorkspaceFile[]; file?: WorkspaceFile; baseline?: WorkspaceFile[] } | undefined;
   const url = new URL(resource, "http://runtime.test");
   if (url.pathname === "/v1/workspaces/states") {
     const { workspaces: targets } = input as { workspaces: Array<{ id: string; owner: string }> };
@@ -205,6 +242,22 @@ const request = vi.fn(async function (
     ws.commits.set(ws.head, ws.working);
     return { commit: ws.head };
   }
+  if (action === "files" && method === "POST") {
+    if (ws.activeRunCount > 0) throw new HttpError(409, "Workspace has an active run", "WORKSPACE_BUSY");
+    const uploaded = body!.file!;
+    const byteSize = (file: WorkspaceFile) =>
+      file.encoding === "base64" ? Buffer.from(file.content, "base64").byteLength : Buffer.byteLength(file.content);
+    const size = byteSize(uploaded);
+    const nextWorking = [...ws.working.filter(f => f.path !== uploaded.path), uploaded];
+    const total = nextWorking.reduce((sum, file) => sum + byteSize(file), 0);
+    if (size > APPLICATION_ASSET_MAX_FILE_BYTES || total > APPLICATION_ASSET_MAX_TOTAL_BYTES) {
+      throw new HttpError(413, "Workspace size limit exceeded", "SOURCE_TOO_LARGE");
+    }
+    ws.working = nextWorking;
+    ws.head = nextCommit();
+    ws.commits.set(ws.head, [...ws.working]);
+    return { commit: ws.head, path: uploaded.path, size };
+  }
   if (action === "import") {
     if (ws.activeRunCount > 0) throw new HttpError(409, "Workspace has an active run", "WORKSPACE_BUSY");
     let baselineCommit: string | undefined;
@@ -221,7 +274,12 @@ const request = vi.fn(async function (
   const files = ref ? ws.commits.get(ref) : ws.working;
   if (!files) throw new Error("Unexpected commit");
   if (action === "export") return { commit: ref, files };
-  if (action === "tree") return { files: files.map(file => ({ path: file.path, size: file.content.length })) };
+  if (action === "tree") return {
+    files: files.map(file => ({
+      path: file.path,
+      size: file.encoding === "base64" ? Buffer.from(file.content, "base64").byteLength : Buffer.byteLength(file.content),
+    })),
+  };
   return { id, name: ws.name, headCommit: ws.head, activeRunCount: ws.activeRunCount, createdAt: date.toISOString(), updatedAt: date.toISOString() };
 });
 
@@ -230,7 +288,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   clearProductStorageCache();
   vi.stubEnv("ONTOMATO_QUERY_SERVICE_TOKEN", "test-service");
-  for (const map of [apps, projects, claims.panel, claims.projection, current.panel, current.projection, workspaces, appAssets]) map.clear();
+  for (const map of [apps, projects, current.panel, current.projection, workspaces, appAssets]) map.clear();
   timeline.length = 0;
   releases.length = 0;
   commitSequence = 0;
@@ -246,12 +304,20 @@ beforeEach(() => {
     domainId: null, ownerId: null, revision: 1, createdAt: date, updatedAt: date,
   });
   vi.spyOn(appBuilderProjectStore, "findByAppId").mockImplementation(async (_domain, id) => projects.get(id) ?? null);
+  vi.spyOn(appBuilderProjectStore, "findByAppIdForUpdate").mockImplementation(async (_domain, id) => projects.get(id) ?? null);
   vi.spyOn(appBuilderProjectStore, "listByAppIds").mockImplementation(async (_domain, ids) =>
     new Map([...projects].filter(([id]) => ids.includes(id))));
-  vi.spyOn(appBuilderProjectStore, "listDraftsByCreator").mockImplementation(async (_domain, creator) =>
-    [...projects.values()].filter(row => row.createdBy === creator && row.draftMeta !== null));
+  vi.spyOn(appBuilderProjectStore, "listDraftsForAuthor").mockImplementation(async (_domain, userId) =>
+    [...projects.values()].filter(row => (row.createdBy === userId || row.coauthorIds.includes(userId)) && row.draftMeta !== null));
   vi.spyOn(appBuilderProjectStore, "insertProject").mockImplementation(async row => {
-    const project = { lastSyncedCommit: null, lastSyncedFingerprint: null, ...row, createdAt: date.toISOString(), updatedAt: date.toISOString() };
+    const project: AppBuilderProjectRow = {
+      coauthorIds: [],
+      lastSyncedCommit: null,
+      lastSyncedFingerprint: null,
+      ...row,
+      createdAt: date.toISOString(),
+      updatedAt: date.toISOString(),
+    };
     projects.set(row.appId, project);
     return project;
   });
@@ -262,22 +328,9 @@ beforeEach(() => {
     if (clearDraft) project.draftMeta = null;
     return project;
   });
-  vi.spyOn(appBuilderProjectStore, "findResourceOwners").mockImplementation(async (_domain, kind, ids) =>
-    new Map([...claims[kind]].filter(([id]) => ids.includes(id))));
-  vi.spyOn(appBuilderProjectStore, "claimUnclaimedResources").mockImplementation(async (_domain, appId, resources) => {
-    const result = { panels: new Map<string, string>(), projections: new Map<string, string>() };
-    for (const { kind, resourceId } of resources) {
-      if (!claims[kind].has(resourceId)) claims[kind].set(resourceId, appId);
-      result[kind === "panel" ? "panels" : "projections"].set(resourceId, claims[kind].get(resourceId)!);
-    }
-    return result;
-  });
   vi.spyOn(appBuilderProjectStore, "deleteProject").mockImplementation(async (_domain, id) => {
     timeline.push("project");
     projects.delete(id);
-    for (const map of Object.values(claims)) {
-      for (const [resource, appId] of map) if (id === appId) map.delete(resource);
-    }
   });
   vi.spyOn(appBuilderProjectStore, "recordRelease").mockImplementation(async input => {
     const release = { id: randomUUID(), createdAt: date.toISOString(), ...input };
@@ -364,7 +417,7 @@ beforeEach(() => {
     }
     if (url.pathname === "/internal/product-storage/list") {
       const { kind, domainId, ids } = values as { kind: "PANEL" | "PROJECTION" | "COMPONENT" | "OBJECT_DETAIL"; domainId?: string; ids?: string[] };
-      if (kind !== "PANEL" && kind !== "PROJECTION") return answer({ items: [], total: 0, nextCursor: null });
+      if (kind !== "PANEL" && kind !== "PROJECTION") return answer({ items: [], total: 0 });
       const map = kind === "PANEL" ? current.panel : current.projection;
       const items = [...map.values()]
         .filter(row => (!domainId || row.domainId === domainId) && (!ids || ids.includes(row.id)))
@@ -373,6 +426,7 @@ beforeEach(() => {
           kind,
           id: row.id,
           ownerId: row.ownerId ?? owner.userId,
+          ownerAppId: row.ownerAppId ?? null,
           name: typeof row.definition.name === "string" ? row.definition.name : "",
           status: "ACTIVE",
           revision: row.revision,
@@ -381,7 +435,18 @@ beforeEach(() => {
           createdAt: row.createdAt.toISOString(),
           updatedAt: row.updatedAt.toISOString(),
         }));
-      return answer({ items, total: items.length, nextCursor: null });
+      return answer({ items, total: items.length });
+    }
+    if (url.pathname === "/internal/product-storage/policy-catalog") {
+      const { domainId } = values as { domainId: string };
+      const toItems = (map: Map<string, CurrentProductRow>) => [...map.values()]
+        .filter(row => row.domainId === domainId)
+        .map(row => ({
+          id: row.id,
+          label: typeof row.definition.name === "string" && row.definition.name.trim() ? row.definition.name.trim() : row.id,
+          ownerId: row.ownerId ?? owner.userId,
+        }));
+      return answer({ panels: toItems(current.panel), projections: toItems(current.projection), components: [] });
     }
     if (url.pathname === "/internal/product-storage/get") {
       const { kind, domainId, ids } = values as { kind: "PANEL" | "PROJECTION"; domainId: string; ids: string[] };
@@ -393,6 +458,7 @@ beforeEach(() => {
           kind,
           id: row.id,
           ownerId: row.ownerId ?? owner.userId,
+          ownerAppId: row.ownerAppId ?? null,
           name: typeof row.definition.name === "string" ? row.definition.name : "",
           status: "ACTIVE",
           revision: row.revision,
@@ -407,17 +473,18 @@ beforeEach(() => {
     if (url.pathname === "/internal/product-storage/batch-upsert") {
       const { domainId, items } = values as {
         domainId: string;
-        items: Array<{ kind: "PANEL" | "PROJECTION"; id: string; ownerId: string; name: string; definition: Record<string, unknown> }>;
+        items: Array<{ kind: "PANEL" | "PROJECTION"; id: string; ownerId: string; ownerAppId?: string | null; name: string; definition: Record<string, unknown> }>;
       };
       const records = items.map(item => {
         const kind: OwnedResourceKind = item.kind === "PANEL" ? "panel" : "projection";
-        setResource(kind, item.id, item.definition);
+        setResource(kind, item.id, item.definition, item.ownerAppId ?? null);
         const saved = current[kind].get(item.id)!;
         return {
           domainId,
           kind: item.kind,
           id: item.id,
           ownerId: item.ownerId,
+          ownerAppId: saved.ownerAppId ?? null,
           name: item.name,
           status: "ACTIVE",
           revision: saved.revision,
@@ -429,7 +496,31 @@ beforeEach(() => {
       });
       return answer({ records });
     }
+    if (url.pathname.endsWith("/internal/product-storage/platform-component-packages/list")) {
+      return answer({ releases: [] });
+    }
+    if (url.pathname.endsWith("/internal/product-storage/platform-component-packages/get")) {
+      return answer({ release: null });
+    }
+    if (url.pathname.endsWith("/authorization/objects/read-ranges")) {
+      const { verbs } = values as { verbs: string[] };
+      return answer({
+        ranges: Object.fromEntries(verbs.map(verb => [verb, { authorId: owner.userId, objectIds: [], all: true }])),
+      });
+    }
+    if (url.pathname.endsWith("/entry-dependencies")) {
+      const { candidates } = values as { candidates: Array<{ entryId: string; roots: { panelIds: string[] } }> };
+      return answer({ success: true, data: { entries: candidates.map(({ entryId, roots }) => ({
+        entryKey: entryId,
+        dependencies: roots.panelIds.map(objectKey => ({ objectType: "PANEL", objectKey, verb: "USE" })),
+      })) } });
+    }
     const id = url.pathname.split("/").at(-2)!;
+    if (url.pathname.endsWith("/local-write")) {
+      if (!apps.has(id)) throw new HttpError(404, "Application not found", "NOT_FOUND");
+      if (managedApps.has(id)) throw new HttpError(409, "Transfer to local maintenance", "MARKET_INSTALLATION_MANAGED");
+      return { ...answer(null), status: 204 };
+    }
     const registration = values as ApplicationSourceManifest;
     if (url.pathname.endsWith("/entry-resolution")) {
       const uses = registration.panelUses;
@@ -465,8 +556,35 @@ beforeEach(() => {
   });
   vi.mocked(backendPut).mockImplementation(async (_operation, raw, values) => {
     const id = new URL(raw, "http://java.test").pathname.split("/").at(-2)!;
-    const { registration } = values as { registration: ApplicationSourceManifest };
-    apps.set(id, registration);
+    const { registration, products = [], declaredOwnedTargets = [] } = values as {
+      registration: ApplicationSourceManifest & { draftOwnerUserId?: string; draftCoauthorIds?: string[] };
+      products?: Array<{ kind: "PANEL" | "PROJECTION"; id: string; ownerId: string; ownerAppId?: string | null; name: string; definition: Record<string, unknown> }>;
+      declaredOwnedTargets?: Array<{ kind: "PANEL" | "PROJECTION"; id: string }>;
+    };
+    for (const target of declaredOwnedTargets) {
+      const kind: OwnedResourceKind = target.kind === "PANEL" ? "panel" : "projection";
+      const existing = current[kind].get(target.id);
+      if (existing) {
+        if (existing.ownerAppId && existing.ownerAppId !== id) {
+          throw new BackendResponseError(409, JSON.stringify({
+            code: "RESOURCE_OWNED_BY_ANOTHER_APP",
+            message: `${target.kind} '${target.id}' is owned by application '${existing.ownerAppId}'`,
+          }));
+        }
+        if (!existing.ownerAppId) {
+          throw new BackendResponseError(409, JSON.stringify({
+            code: "RESOURCE_NOT_OWNED_BY_APP",
+            message: `${target.kind} '${target.id}' is not owned by application '${id}'`,
+          }));
+        }
+      }
+    }
+    for (const item of products) {
+      const kind: OwnedResourceKind = item.kind === "PANEL" ? "panel" : "projection";
+      setResource(kind, item.id, item.definition, item.ownerAppId ?? null);
+    }
+    const { draftOwnerUserId: _draftOwner, draftCoauthorIds: _draftCoauthors, ...stored } = registration;
+    apps.set(id, stored);
     const data: { openingAccess: OpeningAccess } = {
       openingAccess: { granted: ["Current panel"], notGranted: ["Borrowed metric"] },
     };
@@ -477,7 +595,13 @@ beforeEach(() => {
   });
   vi.mocked(backendDelete).mockImplementation(async (_operation, raw) => {
     timeline.push("application");
-    apps.delete(new URL(raw, "http://java.test").pathname.split("/").at(-1)!);
+    const deletedId = new URL(raw, "http://java.test").pathname.split("/").at(-1)!;
+    apps.delete(deletedId);
+    for (const map of [current.panel, current.projection]) {
+      for (const [id, row] of map) {
+        if (row.ownerAppId === deletedId) map.set(id, { ...row, ownerAppId: null });
+      }
+    }
     return answer(null);
   });
 });
@@ -485,6 +609,10 @@ beforeEach(() => {
 function published(id: string) {
   const app = application(id);
   apps.set(id, app);
+  const p = current.panel.get(panelId);
+  if (p && !p.ownerAppId) current.panel.set(panelId, { ...p, ownerAppId: id });
+  const pr = current.projection.get(projectionId);
+  if (pr && !pr.ownerAppId) current.projection.set(projectionId, { ...pr, ownerAppId: id });
   return app;
 }
 function editWorkingPanel(project: AppBuilderProjectRow, html: string) {
@@ -539,7 +667,7 @@ it("rolls back a failed draft publication and allows the corrected source to be 
   });
   const state = () => ({
     panels: [...current.panel], projections: [...current.projection], assets: [...appAssets],
-    panelClaims: [...claims.panel], projectionClaims: [...claims.projection], applications: [...apps], releases: [...releases],
+    applications: [...apps], releases: [...releases],
   });
   const original = state();
   vi.mocked(validateCurrentProductReferences).mockImplementation(async (_owner, _credentials, kind, id, input) => {
@@ -593,15 +721,40 @@ it("preserves a published application's rows and assets when Java refuses the up
   ];
   const oldPanel = current.panel.get(panelId);
   const oldProjection = current.projection.get(projectionId);
-  vi.mocked(backendPut).mockImplementationOnce(async () => {
-    expect(current.panel.get(panelId)?.definition.name).toBe(changedPanel.name);
-    expect(current.projection.get(projectionId)?.definition.name).toBe(changedProjection.name);
+  vi.mocked(backendPut).mockImplementationOnce(async (_operation, _raw, values) => {
+    const body = values as {
+      products?: Array<{ kind: string; id: string; definition: { name?: string } }>;
+      declaredOwnedTargets?: Array<{ kind: string; id: string }>;
+    };
+    expect(current.panel.get(panelId)).toEqual(oldPanel);
+    expect(current.projection.get(projectionId)).toEqual(oldProjection);
+    expect(body.products?.find(p => p.kind === "PANEL" && p.id === panelId)?.definition.name).toBe(changedPanel.name);
+    expect(body.products?.find(p => p.kind === "PROJECTION" && p.id === projectionId)?.definition.name).toBe(changedProjection.name);
+    expect(body.declaredOwnedTargets).toEqual([
+      { kind: "PANEL", id: panelId },
+      { kind: "PROJECTION", id: projectionId },
+    ]);
     expect(appAssets.get(appId)?.map(asset => asset.path)).toEqual(["assets/new.png"]);
     throw new HttpError(409, "Catalogue refused publication", "CATALOGUE_CONFLICT");
   });
 
   await expect(publishApplicationSourceFiles(owner, credentials, appId, files))
     .rejects.toMatchObject({ code: "CATALOGUE_CONFLICT" });
+  expect(backendPost).not.toHaveBeenCalledWith(
+    expect.anything(),
+    expect.stringContaining("/internal/product-storage/batch-upsert"),
+    expect.anything(),
+    expect.anything(),
+  );
+  expect(validateApplicationPanelReferences).toHaveBeenCalledWith(
+    expect.anything(),
+    credentials.locale,
+    expect.anything(),
+    expect.objectContaining({
+      panels: expect.any(Map),
+      projections: expect.any(Map),
+    }),
+  );
   expect(current.panel.get(panelId)).toEqual(oldPanel);
   expect(current.projection.get(projectionId)).toEqual(oldProjection);
   expect(appAssets.get(appId)).toEqual([previousAsset]);
@@ -618,13 +771,15 @@ async function deletePublished(id: string, actor = { owner, credentials }) {
   return operation.execute(host, { kind: "object", objectType: APPLICATION, primaryKey: id }, {}, randomUUID());
 }
 
-it("claims the shared panel and projection once and keeps a referencing application's release independent", async () => {
+it("keeps Java ownerAppId exclusive to the owning application, never auto-claims standalone panels, and clears ownerAppId on app delete", async () => {
+  setResource("panel", "standalone-panel", originalPanel, null);
   published("app-first");
   published("app-second");
   await ensureMaterializedWorkspace(owner, credentials, "app-first");
   const second = await ensureMaterializedWorkspace(owner, credentials, "app-second");
-  expect(claims.panel.get(panelId)).toBe("app-first");
-  expect(claims.projection.get(projectionId)).toBe("app-first");
+  expect(current.panel.get(panelId)?.ownerAppId).toBe("app-first");
+  expect(current.projection.get(projectionId)?.ownerAppId).toBe("app-first");
+  expect(current.panel.get("standalone-panel")?.ownerAppId).toBeNull();
   expect((await readBuilderSourceFiles(await authorizeBuilderProject(owner, credentials, "app-second"))).map(file => file.path)).toEqual(["application.json"]);
   expect(second.lastSyncedFingerprint).toMatchObject({ panels: {}, projections: {} });
 
@@ -637,8 +792,8 @@ it("claims the shared panel and projection once and keeps a referencing applicat
   expect(current.panel.get(panelId)?.definition).toEqual(changed);
 
   expect(await deletePublished("app-first")).toMatchObject({ kind: "success" });
-  expect(claims.panel.has(panelId)).toBe(false);
-  expect(claims.projection.has(projectionId)).toBe(false);
+  expect(current.panel.get(panelId)?.ownerAppId).toBeNull();
+  expect(current.projection.get(projectionId)?.ownerAppId).toBeNull();
 });
 
 async function readProjectList(
@@ -730,6 +885,43 @@ it("publishes only committed content even while conversations are running and ne
   expect(request.mock.calls.some(([path]) => String(path).endsWith("/commit"))).toBe(false);
 });
 
+it("freezes HEAD, publishes, and rolls back when dispatched with App Builder preview execution credentials", async () => {
+  published("app-builder-preview");
+  const project = await ensureMaterializedWorkspace(owner, credentials, "app-builder-preview");
+  const workspace = workspaces.get(project.workspaceId)!;
+  const firstCommit = workspace.head;
+  const secondCommit = nextCommit();
+  workspace.working = [...workspace.working, { path: "notes/v2.md", encoding: "utf8", content: "v2" }];
+  workspace.commits.set(secondCommit, workspace.working);
+  workspace.head = secondCommit;
+
+  const previewCredentials = { ...credentials, executionKind: "preview" as const };
+  const publishOp = panelServerOperation(APPLICATION_PUBLISH_BUILDER_SOURCE);
+  if (publishOp.kind !== "form.save") throw new Error("Expected a form save");
+  const preparedCall = await publishOp.prepareCall!(
+    { initiator: { owner, credentials }, executor: { owner, credentials: previewCredentials }, locale: "en" } as PanelOperationHost,
+    { target: { kind: "draft" }, input: { values: { appId: "app-builder-preview", icon: "box" }, submittedFields: [] } },
+    { agentRun: { runId: randomUUID(), sessionId: randomUUID(), toolCallId: "tc-preview-1" } },
+  );
+  expect((preparedCall.input.values as Record<string, unknown>).commit).toBe(secondCommit);
+
+  const previewAgentCredentials = { ...previewCredentials, headers: { [AGENT_EXECUTION_HEADER]: randomUUID() } };
+  await expect(publishApplicationBuilderSource(owner, previewAgentCredentials, "app-builder-preview", { commit: secondCommit }))
+    .rejects.toMatchObject({ status: 422, code: PREVIEW_WRITE_FORBIDDEN });
+
+  const firstRelease = await publishApplicationBuilderSource(owner, previewCredentials, "app-builder-preview", { commit: firstCommit });
+  const secondRelease = await publishApplicationBuilderSource(owner, previewCredentials, "app-builder-preview", { commit: secondCommit });
+  expect(firstRelease).toMatchObject({ appId: "app-builder-preview", commit: firstCommit });
+  expect(secondRelease).toMatchObject({ appId: "app-builder-preview", commit: secondCommit });
+
+  await expect(rollbackApplicationBuilderRelease(owner, previewAgentCredentials, "app-builder-preview", firstRelease.releaseId))
+    .rejects.toMatchObject({ status: 422, code: PREVIEW_WRITE_FORBIDDEN });
+
+  const rolledBack = await rollbackApplicationBuilderRelease(owner, previewCredentials, "app-builder-preview", firstRelease.releaseId);
+  expect(rolledBack).toMatchObject({ appId: "app-builder-preview", commit: firstCommit });
+  expect(projects.get("app-builder-preview")!.lastSyncedCommit).toBe(firstCommit);
+});
+
 it("publishes a source tree from the CLI as a new commit of the builder project it creates from the live application", async () => {
   const manifest = published("app-cli");
   const files: WorkspaceFile[] = [
@@ -754,21 +946,96 @@ it("publishes a source tree from the CLI as a new commit of the builder project 
 
 it("passes the selected entries to the application owner and returns its first opening receipt", async () => {
   const draft = await createDraftProject(owner, credentials, { name: "Inventory" });
-  const manifest = { ...application(draft.appId), initialOpenEntryIds: ["main"] };
+  const draftPanelId = "inventory-open-panel";
+  const draftProjId = "inventory-open-proj";
+  const base = application(draft.appId);
+  const manifest = {
+    ...base,
+    panelUses: [{ ...base.panelUses.filter(isApplicationPanelUse)[0]!, panelId: draftPanelId }],
+    delivery: { ...base.delivery!, panels: [draftPanelId], projections: [draftProjId] },
+    initialOpenEntryIds: ["main"],
+  };
+  const draftPanel = {
+    ...originalPanel,
+    manifest: { ...originalPanel.manifest, members: { summary: { target: { projectionId: draftProjId } } } },
+  };
   const workspace = workspaces.get(draft.workspaceId)!;
   const files = serializeApplicationSource({
     kind: "panel", appId: draft.appId, application: manifest,
-    panels: [{ id: panelId, revision: 1, input: originalPanel }],
-    projections: [{ id: projectionId, revision: 1, input: projection }],
+    panels: [{ id: draftPanelId, revision: 0, input: draftPanel }],
+    projections: [{ id: draftProjId, revision: 0, input: projection }],
   });
   workspace.commits.set(workspace.head, files);
   const receipt = await publishApplicationBuilderSource(owner, credentials, draft.appId, { commit: workspace.head });
 
   expect(backendPut).toHaveBeenCalledWith(
     "application-catalogue-publish-source", expect.stringContaining("/source-publication?create=true"),
-    expect.objectContaining({ registration: expect.objectContaining({ initialOpenEntryIds: ["main"] }) }), expect.anything(),
+    expect.objectContaining({
+      registration: expect.objectContaining({
+        initialOpenEntryIds: ["main"],
+        draftOwnerUserId: owner.userId,
+        draftCoauthorIds: [],
+      }),
+    }),
+    expect.anything(),
   );
   expect(receipt.openingAccess).toEqual({ granted: ["Current panel"], notGranted: ["Borrowed metric"] });
+});
+
+it("refuses claiming an existing standalone panel from application source and lets a draft coauthor first-publish preserving original creator", async () => {
+  const draft = await createDraftProject(owner, credentials, { name: "Shared Draft" });
+  const project = projects.get(draft.appId)!;
+  project.coauthorIds = ["bob"];
+  const coauthor = { domainId: owner.domainId, userId: "bob" };
+  const coauthorCreds = { token: "bob-token", locale: "en" };
+
+  // Coauthor sees the draft in listDraftsForAuthor and can authorize it.
+  const list = await readProjectList(coauthor, coauthorCreds, []);
+  expect(list.map(row => row.primaryKey)).toContain(draft.appId);
+
+  // Attempting to claim existing standalone `shared-panel` is refused with RESOURCE_NOT_OWNED_BY_APP.
+  const workspace = workspaces.get(draft.workspaceId)!;
+  workspace.commits.set(workspace.head, serializeApplicationSource({
+    kind: "panel", appId: draft.appId, application: { ...application(draft.appId), initialOpenEntryIds: ["main"] },
+    panels: [{ id: panelId, revision: 1, input: originalPanel }],
+    projections: [{ id: projectionId, revision: 1, input: projection }],
+  }));
+  await expect(publishApplicationBuilderSource(coauthor, coauthorCreds, draft.appId, { commit: workspace.head }))
+    .rejects.toMatchObject({ status: 409, code: "RESOURCE_NOT_OWNED_BY_APP" });
+
+  // Publishing fresh panels as coauthor passes original creator & coauthors to Java.
+  const freshPanelId = "coauthor-fresh-panel";
+  const freshProjId = "coauthor-fresh-proj";
+  const base = application(draft.appId);
+  const freshManifest = {
+    ...base,
+    panelUses: [{ ...base.panelUses.filter(isApplicationPanelUse)[0]!, panelId: freshPanelId }],
+    delivery: { ...base.delivery!, panels: [freshPanelId], projections: [freshProjId] },
+    initialOpenEntryIds: ["main"],
+  };
+  const freshPanel = {
+    ...originalPanel,
+    manifest: { ...originalPanel.manifest, members: { summary: { target: { projectionId: freshProjId } } } },
+  };
+  workspace.commits.set(workspace.head, serializeApplicationSource({
+    kind: "panel", appId: draft.appId, application: freshManifest,
+    panels: [{ id: freshPanelId, revision: 0, input: freshPanel }],
+    projections: [{ id: freshProjId, revision: 0, input: projection }],
+  }));
+  await publishApplicationBuilderSource(coauthor, coauthorCreds, draft.appId, { commit: workspace.head });
+  expect(backendPut).toHaveBeenLastCalledWith(
+    "application-catalogue-publish-source",
+    expect.stringContaining("/source-publication?create=true"),
+    expect.objectContaining({
+      registration: expect.objectContaining({
+        draftOwnerUserId: owner.userId,
+        draftCoauthorIds: ["bob"],
+      }),
+    }),
+    expect.anything(),
+  );
+  expect(current.panel.get(freshPanelId)?.ownerAppId).toBe(draft.appId);
+  expect(current.projection.get(freshProjId)?.ownerAppId).toBe(draft.appId);
 });
 
 it("publishes a derived source with identical application payload, panel, projection and fingerprint", async () => {
@@ -932,9 +1199,12 @@ it("routes registered metadata edits through the project's existing draft and Ja
   const update = panelServerOperation(APPLICATION_UPDATE_BUILDER_META);
   if (update.kind !== "form.save") throw new Error("Expected a form save");
   const draft = await createDraftProject(owner, credentials, { name: "Private draft" });
-  vi.spyOn(appBuilderProjectStore, "updateDraftMeta").mockImplementation(async (_domain, appId, draftMeta) => {
-    const project = projects.get(appId)!;
+  vi.spyOn(appBuilderProjectStore, "updateDraftMeta").mockImplementation(async (_domain, appId, actorUserId, draftMeta, coauthorIds) => {
+    const project = projects.get(appId);
+    if (!project?.draftMeta) return null;
+    if (project.createdBy !== actorUserId && !project.coauthorIds.includes(actorUserId)) return null;
     project.draftMeta = draftMeta;
+    if (coauthorIds !== undefined) project.coauthorIds = coauthorIds;
     return project;
   });
   const live = published("app-meta");
@@ -977,9 +1247,12 @@ it.each(["draft", "published"] as const)("applies only the submitted metadata fi
   const appId = draft?.appId ?? "app-meta-submitted";
   if (draft) {
     projects.get(appId)!.draftMeta = initial;
-    vi.spyOn(appBuilderProjectStore, "updateDraftMeta").mockImplementation(async (_domain, id, metadata) => {
-      const project = projects.get(id)!;
+    vi.spyOn(appBuilderProjectStore, "updateDraftMeta").mockImplementation(async (_domain, id, actorUserId, metadata, coauthorIds) => {
+      const project = projects.get(id);
+      if (!project?.draftMeta) return null;
+      if (project.createdBy !== actorUserId && !project.coauthorIds.includes(actorUserId)) return null;
       project.draftMeta = metadata;
+      if (coauthorIds !== undefined) project.coauthorIds = coauthorIds;
       return project;
     });
   } else {
@@ -1273,6 +1546,7 @@ it("registers every builder write on the application type so the action director
   for (const handlerRef of [
     APPLICATION_CREATE_DRAFT, APPLICATION_UPDATE_BUILDER_META, APPLICATION_DELETE_DRAFT, APPLICATION_RESTORE_SOURCE_COMMIT,
     APPLICATION_SYNC_BUILDER_SOURCE, APPLICATION_PUBLISH_BUILDER_SOURCE, APPLICATION_ROLLBACK_BUILDER_RELEASE,
+    APPLICATION_UPLOAD_BUILDER_ASSET,
   ]) {
     const registration = registeredPanelOperation(handlerRef)!;
     expect(registration).toMatchObject({
@@ -1433,4 +1707,358 @@ it("counts the conversations running beside the viewer's own session", async () 
   await expect(readOtherActiveRunCount(owner, detail, null)).resolves.toBe(2);
   await expect(readOtherActiveRunCount(owner, { ...detail, activeRunCount: 0 }, "viewer-session")).resolves.toBe(0);
   expect(viewer).toHaveBeenCalledTimes(4);
+});
+
+it("refuses preview and publish for an invalid component reference", async () => {
+  const draft = await createDraftProject(owner, credentials, { name: "Imported Draft" });
+  const ws = workspaces.get(draft.workspaceId)!;
+  const baseFiles = serializeApplicationSource({
+    kind: "panel",
+    appId: draft.appId,
+    application: application(draft.appId),
+    panels: [{ id: panelId, revision: 1, input: originalPanel }],
+    projections: [{ id: projectionId, revision: 1, input: projection }],
+    assets: [],
+  }).map(file => {
+    if (file.path === `projections/${projectionId}.json`) {
+      const parsed = JSON.parse(decodeFileText(file));
+      parsed.componentId = "invalid component id";
+      return { ...file, encoding: "utf8" as const, content: JSON.stringify(parsed, null, 2) };
+    }
+    return file;
+  });
+  const commit = nextCommit();
+  ws.commits.set(commit, baseFiles);
+  ws.head = commit;
+  ws.working = baseFiles;
+
+  await expect(
+    readApplicationPreviewDescriptor(owner, { ...credentials, locale: "zh-CN" }, draft.appId, { ref: "working" }),
+  ).rejects.toThrow();
+
+  await expect(
+    publishApplicationBuilderSource(owner, { ...credentials, locale: "zh-CN" }, draft.appId, { commit }),
+  ).rejects.toMatchObject({ status: 400, code: "APPLICATION_SOURCE_INVALID" });
+});
+
+it("forwards packaged manifest.components to readPanelDomainComponents in strict mode so preview carries package authorization", async () => {
+  const pkgRelease: Awaited<ReturnType<typeof componentPackagesStore.listComponentPackages>>[number] = {
+    name: "charts",
+    version: "1.0.0",
+    author: "Charts Team",
+    digest: "b".repeat(64),
+    artifactRoot: "/tmp/charts",
+    entries: { "charts/status-pill": "status-pill.js" },
+    components: [{
+      componentId: "charts:StatusPill",
+      role: "presentation",
+      meaning: "Status pill",
+      module: "charts/status-pill",
+      exportName: "StatusPill",
+      ports: { props: [], events: [], slots: [] },
+    }],
+  };
+  const listSpy = vi.spyOn(componentPackagesStore, "listComponentPackages").mockResolvedValue([pkgRelease]);
+  const readSpy = vi.spyOn(componentPackagesStore, "readComponentPackage").mockResolvedValue(pkgRelease);
+  try {
+    const draft = await createDraftProject(owner, credentials, { name: "Packaged Slot Preview" });
+    const ws = workspaces.get(draft.workspaceId)!;
+    const panelWithPkgSlot: ProductPanelInput = {
+      ...originalPanel,
+      manifest: {
+        ...originalPanel.manifest,
+        components: { "status-pill": "charts:StatusPill" },
+      },
+      content: {
+        ...originalPanel.content,
+        html: "<section><status-pill /></section>\n",
+      },
+    };
+    ws.working = serializeApplicationSource({
+      kind: "panel",
+      appId: draft.appId,
+      application: {
+        ...application(draft.appId),
+        delivery: { panels: [panelId], projections: [projectionId], packages: ["charts"], agents: [], skills: [] },
+      },
+      panels: [{ id: panelId, revision: 1, input: panelWithPkgSlot }],
+      projections: [{ id: projectionId, revision: 1, input: projection }],
+      assets: [],
+    });
+
+    const preview = await readApplicationPreviewDescriptor(owner, credentials, draft.appId, { ref: "working" });
+    expect(preview.kind).toBe("panel");
+    if (preview.kind === "panel") {
+      expect(preview.candidate.domainComponents).toEqual({
+        "charts:StatusPill": { componentId: "charts:StatusPill", packageRef: "charts" },
+      });
+    }
+  } finally {
+    listSpy.mockRestore();
+    readSpy.mockRestore();
+  }
+});
+
+it("uploads validated static assets into assets/ via APPLICATION_UPLOAD_BUILDER_ASSET and returns localized refusals", async () => {
+  acceptCurrentProductSaves();
+  const pngV1 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0xff, 0xfe]);
+  const pngV2 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x02, 0xaa, 0xbb]);
+
+  const uploadOp = panelServerOperation(APPLICATION_UPLOAD_BUILDER_ASSET);
+  if (uploadOp.kind !== "action" || uploadOp.effect !== "write" || uploadOp.batch || uploadOp.targetInput !== "app") {
+    throw new Error("Expected targeted uploadBuilderAsset action");
+  }
+  expect(uploadOp.uploads).toEqual([
+    expect.objectContaining({
+      input: "/file",
+      maxBytes: APPLICATION_ASSET_MAX_FILE_BYTES,
+      accept: expect.arrayContaining([
+        { extension: ".png", mime: "image/png" },
+        { extension: ".jpg", mime: "image/jpeg" },
+        { extension: ".jpeg", mime: "image/jpeg" },
+        { extension: ".webp", mime: "image/webp" },
+        { extension: ".gif", mime: "image/gif" },
+        { extension: ".webm", mime: "video/webm" },
+      ]),
+    }),
+  ]);
+
+  const appId = "app-direct-upload";
+  published(appId);
+  const zhCredentials = { ...credentials, locale: "zh-CN" };
+  const zhHost = { initiator: { owner, credentials: zhCredentials }, executor: { owner, credentials: zhCredentials }, locale: "zh-CN" } as PanelOperationHost;
+  const target = { kind: "object" as const, objectType: APPLICATION, primaryKey: appId };
+
+  // Uploading on an unmaterialized published app lazily materializes and writes assets/hero.png.
+  const firstUpload = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: "hero.png", mime: "image/png", size: pngV1.byteLength, bytes: pngV1 } },
+    randomUUID(),
+  );
+  expect(firstUpload).toMatchObject({
+    kind: "success",
+    data: { path: "assets/hero.png", size: pngV1.byteLength, mime: "image/png" },
+    message: "已上传「assets/hero.png」。",
+    affected: { objects: [{ objectType: APPLICATION, primaryKey: appId }], objectTypes: [APPLICATION] },
+  });
+
+  const project = await appBuilderProjectStore.findByAppId(owner.domainId, appId);
+  const ws = workspaces.get(project!.workspaceId)!;
+  expect(ws.working.find(f => f.path === "assets/hero.png")?.content).toBe(pngV1.toString("base64"));
+
+  // Spoofed magic bytes (SVG renamed to .png) -> localized Tier-2 refusal.
+  const spoofed = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: "fake.png", mime: "image/png", size: 11, bytes: Buffer.from("<svg></svg>") } },
+    randomUUID(),
+  );
+  expect(spoofed).toMatchObject({
+    kind: "refusal",
+    code: "ASSET_CONTENT_MISMATCH",
+    message: expect.stringContaining("内容与扩展名不匹配"),
+  });
+
+  // Unsupported extension (.svg) -> localized Tier-2 refusal.
+  const unsupported = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: "icon.svg", mime: "image/svg+xml", size: 11, bytes: Buffer.from("<svg></svg>") } },
+    randomUUID(),
+  );
+  expect(unsupported).toMatchObject({
+    kind: "refusal",
+    code: "UNSUPPORTED_ASSET_TYPE",
+    message: expect.stringContaining("不支持的静态资源类型"),
+  });
+
+  // Single file > 8 MiB -> localized Tier-2 refusal.
+  const oversized = Buffer.alloc(APPLICATION_ASSET_MAX_FILE_BYTES + 1);
+  pngV1.copy(oversized);
+  const tooLargeSingle = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: "huge.png", mime: "image/png", size: oversized.byteLength, bytes: oversized } },
+    randomUUID(),
+  );
+  expect(tooLargeSingle).toMatchObject({
+    kind: "refusal",
+    code: "ASSET_FILE_TOO_LARGE",
+    message: expect.stringContaining("8 MiB"),
+  });
+
+  // Total application source > 20 MiB -> localized Tier-2 refusal.
+  const bigChunk = Buffer.alloc(APPLICATION_ASSET_MAX_FILE_BYTES);
+  pngV1.copy(bigChunk);
+  ws.working = [
+    ...ws.working,
+    { path: "assets/chunk-1.png", encoding: "base64", content: bigChunk.toString("base64") },
+    { path: "assets/chunk-2.png", encoding: "base64", content: bigChunk.toString("base64") },
+  ];
+  const overflowChunk = Buffer.alloc(APPLICATION_ASSET_MAX_TOTAL_BYTES - 2 * APPLICATION_ASSET_MAX_FILE_BYTES + 1);
+  pngV1.copy(overflowChunk);
+  const tooLargeTotal = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: "overflow.png", mime: "image/png", size: overflowChunk.byteLength, bytes: overflowChunk } },
+    randomUUID(),
+  );
+  expect(tooLargeTotal).toMatchObject({
+    kind: "refusal",
+    code: "SOURCE_TOTAL_TOO_LARGE",
+    message: expect.stringContaining("20 MiB"),
+  });
+
+  // Busy workspace -> localized Tier-2 refusal.
+  ws.working = ws.working.filter(f => !f.path.startsWith("assets/chunk-"));
+  ws.activeRunCount = 1;
+  const busyResult = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: "hero.png", mime: "image/png", size: pngV2.byteLength, bytes: pngV2 } },
+    randomUUID(),
+  );
+  expect(busyResult).toMatchObject({
+    kind: "refusal",
+    code: "WORKSPACE_BUSY",
+    message: expect.stringContaining("正在修改这个应用"),
+  });
+
+  // Idle workspace -> overwrite v2 succeeds, then publish v2 and rollback to v1 preserves asset versions.
+  ws.activeRunCount = 0;
+  ws.working = ws.working.map(file => file.path === panelPath
+    ? { ...file, encoding: "utf8" as const, content: `<div id="app"><img src="app-asset:assets/hero.png" /></div>\n` }
+    : file);
+  const commitV1 = nextCommit();
+  ws.commits.set(commitV1, [...ws.working]);
+  ws.head = commitV1;
+  const relV1 = await publishApplicationBuilderSource(owner, credentials, appId, { commit: commitV1 });
+  expect(appAssets.get(appId)?.find(a => a.path === "assets/hero.png")?.bytes.equals(pngV1)).toBe(true);
+
+  const secondUpload = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: "hero.png", mime: "image/png", size: pngV2.byteLength, bytes: pngV2 } },
+    randomUUID(),
+  );
+  expect(secondUpload).toMatchObject({ kind: "success", data: { path: "assets/hero.png", size: pngV2.byteLength } });
+  if (secondUpload.kind !== "success") throw new Error("Expected second upload to succeed");
+  const commitV2 = (secondUpload.data as { commit: string }).commit;
+  await publishApplicationBuilderSource(owner, credentials, appId, { commit: commitV2 });
+  expect(appAssets.get(appId)?.find(a => a.path === "assets/hero.png")?.bytes.equals(pngV2)).toBe(true);
+
+  await rollbackApplicationBuilderRelease(owner, credentials, appId, relV1.releaseId);
+  expect(appAssets.get(appId)?.find(a => a.path === "assets/hero.png")?.bytes.equals(pngV1)).toBe(true);
+
+  // Legal long filename (200 chars) succeeds without exceeding workspace commit message length limit.
+  const longName = `${"a".repeat(196)}.png`;
+  const longUpload = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: longName, mime: "image/png", size: pngV1.byteLength, bytes: pngV1 } },
+    randomUUID(),
+  );
+  expect(longUpload).toMatchObject({ kind: "success", data: { path: `assets/${longName}` } });
+});
+
+it("refuses managed workspace editing and CLI publication before touching the workspace", async () => {
+  const appId = "app-managed";
+  published(appId);
+  managedApps.add(appId);
+
+  await expect(ensureMaterializedWorkspace(owner, credentials, appId))
+    .rejects.toMatchObject({ code: "MARKET_INSTALLATION_MANAGED" });
+  await expect(publishApplicationSourceFiles(owner, credentials, appId, []))
+    .rejects.toMatchObject({ code: "MARKET_INSTALLATION_MANAGED" });
+  await expect(publishApplicationBuilderSource(owner, credentials, appId, {}))
+    .rejects.toMatchObject({ code: "MARKET_INSTALLATION_MANAGED" });
+  expect(projects.has(appId)).toBe(false);
+});
+
+it("enforces applications.save and atomic author/coauthor checks on draft meta updates and first publish", async () => {
+  const draft = await createDraftProject(owner, credentials, { name: "Guarded Draft" });
+  const project = projects.get(draft.appId)!;
+  project.coauthorIds = ["bob"];
+  const coauthor = { domainId: owner.domainId, userId: "bob" };
+  const coauthorCreds = { token: "bob-token", locale: "en" };
+
+  // 1. Draft coauthor without applications.save is rejected with 403.
+  const defaultPost = vi.mocked(backendPost).getMockImplementation()!;
+  vi.mocked(backendPost).mockImplementationOnce(async (op, raw, values, opts) => {
+    const url = new URL(raw, "http://java.test");
+    if (url.pathname === "/authorization/objects/decide-batch") {
+      return answer({ decisions: [{ allowed: false, code: "FORBIDDEN", reason: "applications.save required" }] });
+    }
+    return defaultPost(op, raw, values, opts);
+  });
+  await expect(updateDraftProjectMeta(coauthor, coauthorCreds, draft.appId, { name: "No Save" }))
+    .rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
+
+  // 2. Concurrently removed coauthor fails atomic SQL update with 403 FORBIDDEN (not 404).
+  vi.spyOn(appBuilderProjectStore, "updateDraftMeta").mockImplementationOnce(async (_domain, appId, actorUserId) => {
+    // Simulate concurrent removal before the UPDATE executes.
+    projects.get(appId)!.coauthorIds = [];
+    const latest = projects.get(appId)!;
+    if (latest.createdBy !== actorUserId && !latest.coauthorIds.includes(actorUserId)) return null;
+    return latest;
+  });
+  await expect(updateDraftProjectMeta(coauthor, coauthorCreds, draft.appId, { name: "Removed Midflight" }))
+    .rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
+
+  // 3. First publish re-reads the latest draft row after export:
+  //    (a) concurrently removed coauthor is rejected with 403;
+  //    (b) updated coauthorIds are forwarded instead of the stale pre-export snapshot.
+  project.coauthorIds = ["bob"];
+  const freshPanelId = "fresh-guarded-panel";
+  const freshProjId = "fresh-guarded-proj";
+  const base = application(draft.appId);
+  const manifest = {
+    ...base,
+    panelUses: [{ ...base.panelUses.filter(isApplicationPanelUse)[0]!, panelId: freshPanelId }],
+    delivery: { ...base.delivery!, panels: [freshPanelId], projections: [freshProjId] },
+    initialOpenEntryIds: ["main"],
+  };
+  const freshPanel = {
+    ...originalPanel,
+    manifest: { ...originalPanel.manifest, members: { summary: { target: { projectionId: freshProjId } } } },
+  };
+  const workspace = workspaces.get(draft.workspaceId)!;
+  workspace.commits.set(workspace.head, serializeApplicationSource({
+    kind: "panel", appId: draft.appId, application: manifest,
+    panels: [{ id: freshPanelId, revision: 0, input: freshPanel }],
+    projections: [{ id: freshProjId, revision: 0, input: projection }],
+  }));
+
+  const baseFindForUpdate = vi.mocked(appBuilderProjectStore.findByAppIdForUpdate).getMockImplementation()!;
+  vi.mocked(appBuilderProjectStore.findByAppIdForUpdate).mockImplementationOnce(async (domain, id, client) => {
+    const row = await baseFindForUpdate(domain, id, client);
+    // Simulate bob being removed before the publish transaction acquires the FOR UPDATE row lock.
+    return row ? { ...row, coauthorIds: [] } : null;
+  });
+  await expect(publishApplicationBuilderSource(coauthor, coauthorCreds, draft.appId, { commit: workspace.head }))
+    .rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
+
+  vi.mocked(appBuilderProjectStore.findByAppIdForUpdate).mockImplementationOnce(async (domain, id, client) => {
+    const row = await baseFindForUpdate(domain, id, client);
+    // Simulate carol being added concurrently before the publish transaction locks the draft row.
+    return row ? { ...row, coauthorIds: ["bob", "carol"] } : null;
+  });
+  await publishApplicationBuilderSource(coauthor, coauthorCreds, draft.appId, { commit: workspace.head });
+  expect(backendPut).toHaveBeenLastCalledWith(
+    "application-catalogue-publish-source",
+    expect.stringContaining("/source-publication?create=true"),
+    expect.objectContaining({
+      registration: expect.objectContaining({
+        draftOwnerUserId: owner.userId,
+        draftCoauthorIds: ["bob", "carol"],
+      }),
+      declaredOwnedTargets: [
+        { kind: "PANEL", id: freshPanelId },
+        { kind: "PROJECTION", id: freshProjId },
+      ],
+    }),
+    expect.anything(),
+  );
+  vi.mocked(appBuilderProjectStore.findByAppIdForUpdate).mockImplementation(baseFindForUpdate);
 });

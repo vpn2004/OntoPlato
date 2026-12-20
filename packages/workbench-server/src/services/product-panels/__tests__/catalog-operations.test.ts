@@ -12,9 +12,9 @@ const applicationRecord = vi.hoisted(() => vi.fn());
 const javaReads = vi.hoisted(() => ({ answer: (() => ({})) as () => object, items: [] as unknown[] }));
 vi.mock("../java-panel-reads", async importOriginal => ({
   ...await importOriginal<typeof import("../java-panel-reads")>(),
-  readViaJava: async (viewer: unknown, reads: unknown[]) => {
+  readViaJava: async (viewer: unknown, reads: { call?: Parameters<typeof allowManagementRead>[0] }[]) => {
     javaReads.items.push(reads);
-    return { viewer, results: reads.map(() => javaReads.answer()) };
+    return { viewer, results: reads.map(({ call }) => allowManagementRead(call) ?? javaReads.answer()) };
   },
 }));
 vi.mock("../application-catalogue", async importOriginal => {
@@ -63,7 +63,7 @@ import type { PanelOperationHost } from "../server-operations";
 import { HttpError } from "../../../utils/errors";
 
 
-const { readRegisteredProjectionOperations } = await import("./registered-operations-fixture");
+const { allowManagementRead, readRegisteredProjectionOperations } = await import("./registered-operations-fixture");
 
 beforeEach(() => {
   applicationRecord.mockReset();
@@ -255,7 +255,7 @@ it.each([
   ["not found", { status: "error", code: "APPLICATION_NOT_FOUND", error: "Not found" }, undefined],
   ["forbidden", { status: "forbidden", error: "Forbidden" }, { status: "forbidden", reason: "Forbidden" }],
   ["owner error", { status: "error", code: "PANEL_READ_FAILED", error: "ECONNREFUSED" },
-    { status: "error", code: "PANEL_READ_FAILED", message: "ECONNREFUSED" }],
+    { status: "error", error: { code: "PANEL_READ_FAILED", detail: "ECONNREFUSED" } }],
 ] as const)("refuses applications.delete for a missing application and fails on an owner refusal (%s)", async (_kind, result, failure) => {
   javaReads.answer = () => result;
   const owner = { domainId: "domain", userId: "reader" };
@@ -498,6 +498,7 @@ it("deletes only the application when the option is unchecked or none was offere
   applicationProducts.delete.mockReset();
   const onlyTheApplication = {
     kind: "success", data: {},
+    message: "Application deleted.",
     affected: { objects: [{ objectType: APPLICATION, primaryKey: "app-orders" }], objectTypes: [APPLICATION] },
   };
   await expect(deleteApplication({ products: onlyThisApplication }, false)).resolves.toEqual(onlyTheApplication);

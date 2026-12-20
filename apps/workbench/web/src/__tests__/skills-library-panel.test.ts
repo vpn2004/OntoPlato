@@ -1,3 +1,4 @@
+import { productProjectionSchema } from "@ontomato/contracts/product-panels";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineComponent, h } from "vue";
 import { createMemoryHistory, createRouter, RouterView } from "vue-router";
@@ -11,6 +12,8 @@ import { panelRowOperationKey } from "@ontomato/contracts/panel-projection";
 import type { ProductProjection } from "@ontomato/contracts/product-panels";
 import {
   DELETE_SKILL,
+  DOWNLOAD_PLATFORM_SKILLS,
+  DOWNLOAD_SKILL_FILE,
   EXPORT_SKILL,
   IMPORT_SKILL,
   SKILL,
@@ -86,6 +89,32 @@ const skillTypeEntry = platformTypeTableEntrySchema.parse({
       inputSchema: { type: "object" },
       target: { source: "input", input: "skill" },
     },
+    {
+      id: DOWNLOAD_SKILL_FILE,
+      kind: "action",
+      effect: "read",
+      batch: false,
+      inputSchema: {
+        type: "object",
+        properties: { path: { type: "string" } },
+        required: ["path"],
+      },
+      target: { source: "input", input: "skill" },
+    },
+    {
+      id: DOWNLOAD_PLATFORM_SKILLS,
+      kind: "action",
+      effect: "read",
+      batch: false,
+      inputSchema: {
+        type: "object",
+        properties: {
+          language: { type: "string", enum: ["zh", "en"] },
+          includeApiKey: { type: "boolean" },
+        },
+      },
+      target: { source: "none" },
+    },
   ],
 });
 
@@ -117,7 +146,7 @@ function buildPanel(
         typeTable: { objectTypes: { [SKILL]: skillTypeEntry } },
         components: catalogue,
       });
-      projections.set(definition.id!, {
+      projections.set(definition.id!, productProjectionSchema.parse({
         ...projection,
         id: definition.id!,
         name: memberName,
@@ -129,7 +158,7 @@ function buildPanel(
         revision: 1,
         createdAt: "2026-11-24T00:00:00Z",
         updatedAt: "2026-11-24T00:00:00Z",
-      });
+      }));
       return [memberName, { ...placement, target: { projectionId: definition.id! } }];
     }),
   );
@@ -227,6 +256,38 @@ const deleteOpDescriptor = {
   label: "Delete",
   target: { source: "input", input: "skill" },
   inputSchema: {},
+  resultSchema: {},
+};
+
+const downloadFileOpDescriptor = {
+  kind: "action",
+  handlerRef: DOWNLOAD_SKILL_FILE,
+  effect: "read",
+  batch: false,
+  label: "Download file",
+  target: { source: "input", input: "skill" },
+  inputSchema: {
+    type: "object",
+    properties: { path: { type: "string" } },
+    required: ["path"],
+  },
+  resultSchema: {},
+};
+
+const downloadPlatformBundleOpDescriptor = {
+  kind: "action",
+  handlerRef: DOWNLOAD_PLATFORM_SKILLS,
+  effect: "read",
+  batch: false,
+  label: "Download external Agent skills",
+  target: { source: "none" },
+  inputSchema: {
+    type: "object",
+    properties: {
+      language: { type: "string", enum: ["zh", "en"], default: "en" },
+      includeApiKey: { type: "boolean" },
+    },
+  },
   resultSchema: {},
 };
 
@@ -448,11 +509,13 @@ describe("skills-library two-entry builtin panels", () => {
       // Diagnostics banner rendered by ObjectList.
       expect(element.querySelector(".sdk-object-list-diagnostics")?.textContent).toContain("broken-skill");
 
-      // Catalog header keeps only the primary Import Skill button with its upload icon (no extra refresh button).
+      // Catalog header exposes the external Agent skill bundle download button beside the primary Import Skill button.
       const headerButtons = [...element.querySelectorAll<HTMLButtonElement>(".sdk-page-header-actions button")];
-      expect(headerButtons.length).toBe(1);
-      expect(headerButtons[0]!.textContent?.trim()).toBe("Import Skill");
-      expect(headerButtons[0]!.querySelector("svg")).not.toBeNull();
+      expect(headerButtons.length).toBe(2);
+      expect(headerButtons[0]!.textContent?.trim()).toBe("Download external Agent skills");
+      expect(headerButtons[1]!.textContent?.trim()).toBe("Import Skill");
+      expect(headerButtons[1]!.querySelector("svg")).not.toBeNull();
+      expect(queryReads[0]).toMatchObject({ size: 50 });
 
       // Cards render title, source badge, description, and footer Export / Delete icon buttons so long titles are not squeezed.
       const cards = [...element.querySelectorAll<HTMLElement>(".sdk-object-list-card")];
@@ -919,7 +982,7 @@ describe("skills-library two-entry builtin panels", () => {
         const member = body.memberPath[0]?.member;
         if (member === "headerTitle") {
           headerReads += 1;
-          if (headerReads === 1) return Response.json({ status: "error", message: "Skill service unavailable" });
+          if (headerReads === 1) return Response.json({ status: "error", error: { code: "PANEL_READ_FAILED", message: "Skill service unavailable" } });
           return Response.json({
             status: "ready",
             value: skillRow("flaky-skill", "Recovered Skill", "Back online", "Domain"),
@@ -1062,7 +1125,7 @@ describe("skills-library two-entry builtin panels", () => {
           contentReads.push({ skill: skillId, path: requestedPath });
           const text = typeof requestedPath === "string" ? filesBySkill[skillId]?.[requestedPath] : undefined;
           if (text === undefined) {
-            return Response.json({ status: "error", message: `File not found: ${String(requestedPath)}` });
+            return Response.json({ status: "error", error: { code: "PANEL_READ_FAILED", message: `File not found: ${String(requestedPath)}` } });
           }
           return Response.json({
             status: "ready",
@@ -1253,7 +1316,7 @@ describe("skills-library two-entry builtin panels", () => {
         }
         if (member === "content") {
           contentReads.push(body.inputs.path);
-          return Response.json({ status: "error", message: "Requested file does not exist" });
+          return Response.json({ status: "error", error: { code: "PANEL_READ_FAILED", message: "Requested file does not exist" } });
         }
         return Response.json({ status: "empty" });
       },
@@ -1275,6 +1338,258 @@ describe("skills-library two-entry builtin panels", () => {
       expect(contentReads).toEqual(["references/does-not-exist.md"]);
     } finally {
       app.unmount();
+    }
+  });
+
+  it("shows localized binary-file notice and downloads exact file bytes when selecting a binary asset", async () => {
+    const readOpCalls: unknown[] = [];
+    const docxBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe]);
+    const savedDownloads: Array<{ name: string; type: string }> = [];
+    const createdBlobs: Blob[] = [];
+    vi.spyOn(URL, "createObjectURL").mockImplementation((blob: Blob | MediaSource) => {
+      if (blob instanceof Blob) createdBlobs.push(blob);
+      return "blob:binary-file";
+    });
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      savedDownloads.push({ name: this.download, type: createdBlobs.at(-1)!.type });
+    });
+
+    const route = mountSkillsRoutes({
+      initialPath: detailUse.path,
+      initialState: { selected: skillRef("binary-skill"), filePath: "templates/report.docx" },
+      onRead(body) {
+        const member = body.memberPath[0]?.member;
+        if (member === "headerTitle" || member === "summary") {
+          return Response.json({
+            status: "ready",
+            value: skillRow("binary-skill", "Binary Skill", "Contains Word template", "Domain"),
+          });
+        }
+        if (member === "tree") {
+          return Response.json({
+            status: "ready",
+            value: [
+              { primaryKey: "SKILL.md", label: "SKILL.md", fieldLabels: { size: "Size" }, fields: { size: "42" } },
+              { primaryKey: "templates/report.docx", label: "templates/report.docx", fieldLabels: { size: "Size" }, fields: { size: "6" } },
+            ],
+          });
+        }
+        if (member === "content") {
+          return Response.json({
+            status: "ready",
+            value: {
+              primaryKey: "templates/report.docx",
+              label: "templates/report.docx",
+              fieldLabels: { content: "Content", size: "Size" },
+              fields: { content: "", binary: true, size: 6 },
+            },
+          });
+        }
+        return Response.json({ status: "empty" });
+      },
+      onOperations(body) {
+        const member = body.memberPath[0]?.member;
+        if (member === "exportSkill") return Response.json({ status: "ready", value: { export: exportOpDescriptor } });
+        if (member === "remove") return Response.json({ status: "ready", value: { delete: deleteOpDescriptor } });
+        if (member === "downloadFile") return Response.json({ status: "ready", value: { downloadFile: downloadFileOpDescriptor } });
+        return Response.json({ status: "ready", value: {} });
+      },
+      onOperate(request) {
+        if (request.path === "/api/panel-operations/read") {
+          readOpCalls.push(request.body);
+          return new Response(docxBytes, {
+            status: 200,
+            headers: {
+              "content-type": "application/octet-stream",
+              "content-disposition": 'attachment; filename="report.docx"',
+            },
+          });
+        }
+        return nothingAt(request);
+      },
+    });
+
+    const { app, element } = await route.open();
+    try {
+      await waitFor(() => {
+        const notice = element.querySelector(".sdk-object-text-reader-binary-note");
+        expect(notice?.textContent?.trim()).toBe("Binary file, available for download");
+        const downloadButton = element.querySelector<HTMLButtonElement>(".sdk-object-text-reader-binary-actions button");
+        expect(downloadButton?.textContent?.trim()).toBe("Download file");
+      });
+
+      const downloadButton = element.querySelector<HTMLButtonElement>(".sdk-object-text-reader-binary-actions button")!;
+      downloadButton.click();
+      await waitFor(() => {
+        expect(savedDownloads).toEqual([{ name: "report.docx", type: "application/octet-stream" }]);
+      });
+      expect(readOpCalls).toEqual([
+        expect.objectContaining({
+          operationId: "downloadFile.downloadFile",
+          call: expect.objectContaining({
+            target: { kind: "object", objectType: SKILL, primaryKey: "binary-skill" },
+            input: { path: "templates/report.docx" },
+          }),
+        }),
+      ]);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("opens the external Agent skill bundle dialog with clear copy, defaults to UI language, supports switching and optional API key", async () => {
+    const readOpCalls: Array<Record<string, unknown>> = [];
+    const savedDownloads: string[] = [];
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:bundle-export");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      savedDownloads.push(this.download);
+    });
+
+    const route = mountSkillsRoutes({
+      initialPath: catalogUse.path,
+      onRead(body) {
+        if (body.memberPath[0]?.member === "list") {
+          return Response.json({
+            status: "ready",
+            value: { rows: [skillRow("ontoplato-query", "OntoPlato Query", "Query ontology", "Platform")], total: 1 },
+          });
+        }
+        return Response.json({ status: "empty" });
+      },
+      onOperations(body) {
+        const member = body.memberPath[0]?.member;
+        if (member === "list") return Response.json({ status: "ready", value: listOperations });
+        if (member === "downloadBundle") {
+          return Response.json({ status: "ready", value: { downloadPlatformBundle: downloadPlatformBundleOpDescriptor } });
+        }
+        return Response.json({ status: "ready", value: {} });
+      },
+      onOperate(request) {
+        if (request.path === "/api/panel-operations/read") {
+          const body = request.body as Record<string, unknown>;
+          readOpCalls.push(body);
+          const input = (body.call as { input?: { language?: string } } | undefined)?.input;
+          const lang = input?.language === "zh" ? "zh" : "en";
+          return new Response(new Uint8Array([0x50, 0x4b, 0x05, 0x06]), {
+            status: 200,
+            headers: {
+              "content-type": "application/zip",
+              "content-disposition": `attachment; filename="ontoplato-skills-${lang}.zip"`,
+            },
+          });
+        }
+        return nothingAt(request);
+      },
+    });
+
+    const { app, element } = await route.open();
+    try {
+      await waitFor(() => {
+        expect(element.querySelector('[data-action="download-external-bundle"]')).not.toBeNull();
+      });
+
+      const triggerBtn = element.querySelector<HTMLButtonElement>('[data-action="download-external-bundle"]')!;
+      triggerBtn.click();
+      await waitFor(() => {
+        const dialog = document.body.querySelector(".el-dialog");
+        expect(dialog).not.toBeNull();
+        expect(dialog!.textContent).toContain("application.yml");
+        expect(dialog!.textContent).toContain("Also generate an API key and write it into the configuration");
+        expect(dialog!.textContent).toContain("do not forward it");
+        expect(dialog!.textContent).toContain("revoke it anytime");
+      });
+
+      // Default language is English (matching UI locale) and API key checkbox is unchecked by default.
+      const apiKeyCheckbox = document.body.querySelector<HTMLInputElement>('[data-action="bundle-include-api-key"] input[type="checkbox"]')!;
+      expect(apiKeyCheckbox.checked).toBe(false);
+
+      const confirmBtn = document.body.querySelector<HTMLButtonElement>('[data-action="confirm-download-external-bundle"]')!;
+      confirmBtn.click();
+      await waitFor(() => {
+        expect(savedDownloads).toEqual(["ontoplato-skills-en.zip"]);
+      });
+
+      // Reopen dialog, switch language to Chinese, check API key checkbox, and download again.
+      triggerBtn.click();
+      await waitFor(() => {
+        expect(document.body.querySelector('[data-action="confirm-download-external-bundle"]')).not.toBeNull();
+      });
+      const zhRadio = [...document.body.querySelectorAll<HTMLLabelElement>(".el-radio-button")]
+        .find((label) => label.textContent?.trim() === "Chinese")!;
+      zhRadio.click();
+      const reopenedCheckbox = document.body.querySelector<HTMLLabelElement>('[data-action="bundle-include-api-key"]')!;
+      reopenedCheckbox.click();
+      document.body.querySelector<HTMLButtonElement>('[data-action="confirm-download-external-bundle"]')!.click();
+      await waitFor(() => {
+        expect(savedDownloads).toEqual(["ontoplato-skills-en.zip", "ontoplato-skills-zh.zip"]);
+      });
+
+      expect(readOpCalls).toEqual([
+        expect.objectContaining({
+          operationId: "downloadBundle.downloadPlatformBundle",
+          call: expect.objectContaining({ input: { language: "en" } }),
+        }),
+        expect.objectContaining({
+          operationId: "downloadBundle.downloadPlatformBundle",
+          call: expect.objectContaining({ input: { language: "zh", includeApiKey: true } }),
+        }),
+      ]);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("hides the API key checkbox when the server omits includeApiKey from the operation schema", async () => {
+    const route = mountSkillsRoutes({
+      initialPath: catalogUse.path,
+      onRead(body) {
+        if (body.memberPath[0]?.member === "list") {
+          return Response.json({ status: "ready", value: { rows: [], total: 0 } });
+        }
+        return Response.json({ status: "empty" });
+      },
+      onOperations(body) {
+        const member = body.memberPath[0]?.member;
+        if (member === "list") return Response.json({ status: "ready", value: listOperations });
+        if (member === "downloadBundle") {
+          return Response.json({
+            status: "ready",
+            value: {
+              downloadPlatformBundle: {
+                ...downloadPlatformBundleOpDescriptor,
+                inputSchema: { type: "object", properties: { language: { type: "string", enum: ["zh", "en"], default: "zh" } } },
+              },
+            },
+          });
+        }
+        return Response.json({ status: "ready", value: {} });
+      },
+    });
+
+    const { app, element } = await route.open();
+    try {
+      await waitFor(() => {
+        expect(element.querySelector('[data-action="download-external-bundle"]')).not.toBeNull();
+      });
+      element.querySelector<HTMLButtonElement>('[data-action="download-external-bundle"]')!.click();
+      await waitFor(() => {
+        expect(document.body.querySelector('[data-action="confirm-download-external-bundle"]')).not.toBeNull();
+      });
+      expect(document.body.querySelector('[data-action="bundle-include-api-key"]')).toBeNull();
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("sets skills-library list pageSize to 50 and keeps all 8 locales in parity", () => {
+    expect(catalogSource.manifest.members.list.config.pageSize).toBe(50);
+    const messages = catalogSource.content.messages as Record<string, Record<string, string>>;
+    expect(Object.keys(messages).sort()).toEqual(["ar", "de", "en", "fr", "it", "ja", "zh-CN", "zh-TW"]);
+    const enKeys = Object.keys(messages.en!).sort();
+    for (const [locale, dict] of Object.entries(messages)) {
+      expect(Object.keys(dict).sort(), `locale ${locale} keys must match en`).toEqual(enKeys);
     }
   });
 });

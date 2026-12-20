@@ -99,7 +99,8 @@ function snapshot(seq: number, stream = streamId, stopped = false): RuntimeRunSn
     pendingMessages: [],
     pendingQuestions: [{ requestId: questionId, source: question.source, message: question.content, defaultAssumption: "April" }],
     toolExecutions: [{
-      toolCallId: "tool-1", toolName: "bash", args: { command: "node skills/demo/run.mjs" }, status: "completed",
+      toolCallId: "tool-1", toolName: "bash", args: { command: "node skills/demo/run.mjs" },
+      display: { kind: "command", command: "node skills/demo/run.mjs" }, status: "completed",
       result: { content: [{ type: "text", text: "Partial rows" }], details: { artifactIds: [], data: { private: "Private tool facts" } } },
     }],
     artifacts: [],
@@ -244,7 +245,7 @@ it("resumes the admitted child, replaces its cut when required, and releases the
     first.send(frame(3, { type: "message_end", messageId: instructionId, messageSeq: 1, contextSeq: 1, message: instruction }));
     first.send(frame(4, { type: "usage_updated", usage: { last: usageCounts, total: null, turn: null, messageId: noteId } }));
     first.send(frame(5, { type: "tool_execution_update", toolCallId: "tool-1", toolName: "bash", args: { command: "echo demo" },
-      partialResult: { text: "Still working", data: { private: "Hidden partial data" } } }));
+      display: { kind: "command", command: "echo demo" }, partialResult: { text: "Still working", data: { private: "Hidden partial data" } } }));
     first.send(frame(6, { type: "message_end", messageId: inputId, messageSeq: 4, contextSeq: 4, message: input }));
     await vi.waitFor(() => expect(output.append).toHaveBeenCalledTimes(2));
     expect(output.calls).toMatchObject([
@@ -305,7 +306,7 @@ it("never follows the run named by a forged resume cursor or returns a different
   const { fetch, sources } = runtime(() => latest);
   const forged = sink();
   const releaseForged = await continuous.open(context, encodeAgentSessionRunPosition({ runId: id(30), streamId, seq: 1 }), forged);
-  await vi.waitFor(() => expect(forged.end).toHaveBeenCalledWith(expect.objectContaining({ code: "AGENT_SESSION_RUN_POSITION_INVALID" })));
+  await vi.waitFor(() => expect(forged.end).toHaveBeenCalledWith(expect.objectContaining({ status: "error", error: expect.objectContaining({ code: "AGENT_SESSION_RUN_POSITION_INVALID" }) })));
   expect(forged.append).not.toHaveBeenCalled();
   expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([processPath]);
   releaseForged();
@@ -313,7 +314,7 @@ it("never follows the run named by a forged resume cursor or returns a different
   latest = { ...snapshot(8), cursor: { runId: id(30), streamId, seq: 8 } };
   const invalidCut = sink();
   const releaseInvalidCut = await continuous.open(context, undefined, invalidCut);
-  await vi.waitFor(() => expect(invalidCut.end).toHaveBeenCalledWith(expect.objectContaining({ code: "PANEL_READ_OWNER_RESPONSE_INVALID" })));
+  await vi.waitFor(() => expect(invalidCut.end).toHaveBeenCalledWith(expect.objectContaining({ status: "error", error: expect.objectContaining({ code: "PANEL_READ_OWNER_RESPONSE_INVALID" }) })));
   expect(invalidCut.append).not.toHaveBeenCalled();
   expect(sources).toHaveLength(0);
   releaseInvalidCut();
@@ -324,7 +325,7 @@ it("never follows the run named by a forged resume cursor or returns a different
   await vi.waitFor(() => expect(sources).toHaveLength(1));
   latest = { ...snapshot(9), run: { ...snapshot(9).run, sessionId: id(30) } };
   sources[0]!.send({ type: "snapshot_required", runId: childRun, reason: "stream_replaced" });
-  await vi.waitFor(() => expect(mismatch.end).toHaveBeenCalledWith(expect.objectContaining({ code: "NOT_FOUND" })));
+  await vi.waitFor(() => expect(mismatch.end).toHaveBeenCalledWith(expect.objectContaining({ status: "error", error: expect.objectContaining({ code: "NOT_FOUND" }) })));
   expect(mismatch.append).toHaveBeenCalledTimes(1);
   expect(sources).toHaveLength(1);
   releaseMismatch();
@@ -408,7 +409,7 @@ function siblingRuntime(order: readonly Card[]) {
       const release = vi.fn();
       sources.set(run, { release, send(seq) {
         const item = frame(seq, { type: "tool_execution_update", toolCallId: "tool-1", toolName: "bash",
-          args: {}, partialResult: { text: "row " + seq } });
+          args: {}, display: { kind: "other" }, partialResult: { text: "row " + seq } });
         item.envelope.cursor.runId = run;
         item.envelope.sessionId = intents.find(intent => intent.id === run)!.session.sessionId;
         emit(item);

@@ -1,3 +1,4 @@
+import { productProjectionSchema } from "@ontomato/contracts/product-panels";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { defineComponent, h, nextTick } from "vue";
 import { createMemoryHistory, createRouter, RouterView } from "vue-router";
@@ -50,6 +51,7 @@ beforeAll(() => warmPanelComponents("RecordGraph"));
 
 const canvasState = {
   nodes: [] as readonly GraphCanvasNode[],
+  fitCalls: [] as Array<{ nodes: string[]; options: Record<string, unknown> }>,
   edges: [] as readonly GraphCanvasEdge[],
   styleOverrides: undefined as GraphCanvasStyleOverrides | undefined,
   emit: null as null | ((event: string, ...args: unknown[]) => void),
@@ -77,7 +79,10 @@ vi.mock("@ontomato/foundation-ui/graph/g6", async () => {
     setup(props, { emit, expose }) {
       canvasState.emit = emit as never;
       expose({
-        fit: async () => true,
+        fit: async (options: Record<string, unknown>) => {
+          canvasState.fitCalls.push({ nodes: (props.nodes as GraphCanvasNode[]).map(node => node.id), options });
+          return true;
+        },
         focus: async () => undefined,
         zoomBy: async () => 1,
         relayout: async () => undefined,
@@ -144,7 +149,7 @@ const members = Object.fromEntries(
       typeTable: { objectTypes },
       components: catalogue,
     });
-    projections.set(definition.id!, {
+    projections.set(definition.id!, productProjectionSchema.parse({
       ...projection,
       id: definition.id!,
       name,
@@ -156,7 +161,7 @@ const members = Object.fromEntries(
       revision: 1,
       createdAt: "2026-11-23T00:00:00Z",
       updatedAt: "2026-11-23T00:00:00Z",
-    });
+    }));
     return [name, { ...placement, target: { projectionId: definition.id! } }];
   }),
 );
@@ -380,6 +385,7 @@ function mountVisualModeling(options: {
   confirmLeave?: () => boolean | Promise<boolean>;
 } = {}) {
   canvasState.nodes = [];
+  canvasState.fitCalls = [];
   canvasState.edges = [];
   canvasState.styleOverrides = undefined;
   canvasState.emit = null;
@@ -480,14 +486,14 @@ function mountVisualModeling(options: {
         const found = sampleNodes.find((item) => item.primaryKey === key);
         return found
           ? Response.json({ status: "ready", value: found })
-          : Response.json({ status: "error", message: "Not found" });
+          : Response.json({ status: "error", error: { code: "PANEL_READ_FAILED", message: "Not found" } });
       }
       if (member === "edgeHeader" && body.dataName === "record") {
         const key = (body.inputs.target as { primaryKey?: string } | undefined)?.primaryKey ?? "";
         const found = sampleEdges.find((item) => item.primaryKey === key);
         return found
           ? Response.json({ status: "ready", value: found })
-          : Response.json({ status: "error", message: "Not found" });
+          : Response.json({ status: "error", error: { code: "PANEL_READ_FAILED", message: "Not found" } });
       }
       if (member === "attributes" && body.dataName === "rows") {
         const cls = body.inputs.className;
@@ -613,7 +619,61 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function chooseModelLayer(element: HTMLElement, label: string) {
+  element.querySelector<HTMLElement>(".model-layer-control .el-select__wrapper")!.click();
+  const option = await vi.waitFor(() => {
+    const found = Array.from(document.querySelectorAll<HTMLElement>(".el-select-dropdown__item")).find(item => item.textContent?.trim() === label);
+    expect(found).toBeTruthy();
+    return found!;
+  });
+  option.click();
+}
+
 describe("ontology-visual-modeling builtin panel", () => {
+  it("fits the full model after changing layers without resetting the view when a node moves", async () => {
+    const documents = [
+      { primaryKey: "episteme_document", label: "Document", fields: { className: "episteme_document" } },
+      { primaryKey: "episteme_version", label: "Version", fields: { className: "episteme_version" } },
+    ];
+    const harness = mountVisualModeling({ onRead(body) {
+      if (body.memberPath[0]?.member !== "graph") return;
+      return Response.json({ status: "ready", value: body.dataName === "edges" ? []
+        : body.inputs.modelLayer === "knowledge" ? documents : sampleNodes });
+    } });
+    const { app, element } = await harness.open();
+    try {
+      await vi.waitFor(() => expect(canvasState.fitCalls.some(call => call.nodes.includes("Order"))).toBe(true));
+      await chooseModelLayer(element, "Knowledge model");
+      await vi.waitFor(() => expect(canvasState.fitCalls.some(call =>
+        call.nodes.includes("episteme_document") && call.options.keepNames !== true,
+      )).toBe(true));
+      const fitCount = canvasState.fitCalls.length;
+      canvasState.emit!("move", "episteme_document", { x: 240, y: 160 });
+      await nextTick();
+      await nextTick();
+      expect(canvasState.nodes.find(node => node.id === "episteme_document")).toMatchObject({ x: 240, y: 160 });
+      expect(canvasState.fitCalls).toHaveLength(fitCount);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("keeps the header scope switch available when a model has no nodes", async () => {
+    const harness = mountVisualModeling({ onRead(body) {
+      if (body.memberPath[0]?.member !== "graph") return;
+      return Response.json({ status: "ready", value: body.dataName === "edges" || body.inputs.modelLayer === "knowledge" ? [] : sampleNodes });
+    } });
+    const { app, element } = await harness.open();
+    try {
+      await vi.waitFor(() => expect(canvasState.nodes.some(node => node.id === "Order")).toBe(true));
+      await chooseModelLayer(element, "Knowledge model");
+      await vi.waitFor(() => expect(element.querySelector(".sdk-object-graph-canvas-stage .el-empty")).not.toBeNull());
+      await chooseModelLayer(element, "Business model");
+      await vi.waitFor(() => expect(harness.router.currentRoute.value.query.modelLayer).toBe("business"));
+      await vi.waitFor(() => expect(element.querySelector(".sdk-object-graph-canvas-stage .el-empty")).toBeNull());
+    } finally { app.unmount(); }
+  });
+
   it("composes exclusively from official projections with zero PanelData or DOM fit hacks", () => {
     expect(module).not.toContain("usePanelData");
     expect(module).not.toContain("querySelector");
@@ -870,7 +930,7 @@ describe("ontology-visual-modeling builtin panel", () => {
       },
       onRead: (body) => {
         if (body.memberPath[0]?.member === "nodeHeader" && body.dataName === "record" && failing) {
-          return Response.json({ status: "error", message: "Temporary read failure" });
+          return Response.json({ status: "error", error: { code: "PANEL_READ_FAILED", message: "Temporary read failure" } });
         }
         return undefined;
       },

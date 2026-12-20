@@ -20,6 +20,7 @@ import com.alibaba.fastjson2.JSONObject;
 import io.ontomato.dataengine.config.AuthExceptionHandler;
 import io.ontomato.dataengine.config.BaseControllerAdvice;
 import io.ontomato.dataengine.config.ControllerConst;
+import io.ontomato.dataengine.config.DatabaseExceptionAdvice;
 import io.ontomato.dataengine.config.ManagementEndpointConfig;
 import io.ontomato.dataengine.core.bean.User;
 import io.ontomato.dataengine.dao.sys.SysDomain;
@@ -43,6 +44,7 @@ import io.ontomato.dataengine.service.sys.UserPermissionSvc;
 import io.ontomato.dataengine.service.sys.UserSvc;
 import io.ontomato.dataengine.service.sys.bean.ApiKeyBatchResult;
 import io.ontomato.dataengine.service.sys.impl.MemberCapabilityGrantLookup;
+import io.ontomato.dataengine.service.sys.panel.GovernanceRefusals;
 import io.ontomato.dataengine.service.sys.panel.PermissionPolicyGovernancePanelSvc;
 import io.ontomato.dataengine.service.sys.panel.UserGovernancePanelSvc;
 import io.ontomato.dataengine.util.SaTokenSession;
@@ -98,7 +100,7 @@ class GovernancePanelControllerTest {
                             """))
                     .andExpect(status().isOk())
                     .andExpect(content().json("""
-                            {"success":true,"data":{"id":"u1"}}
+                            {"kind":"success","data":{"id":"u1"}}
                             """, org.springframework.test.json.JsonCompareMode.STRICT));
         }
     }
@@ -111,6 +113,7 @@ class GovernancePanelControllerTest {
         when(policies.save(eq(caller), any(), any()))
                 .thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN, "Management permission denied"));
         var mvc = MockMvcBuilders.standaloneSetup(new GovernancePanelController(null, null, policies, null, null, null))
+                .setControllerAdvice(new BaseControllerAdvice())
                 .setMessageConverters(new MappingJackson2HttpMessageConverter()).build();
 
         try (var identity = mockStatic(SystemUtils.class)) {
@@ -120,13 +123,13 @@ class GovernancePanelControllerTest {
                     .content("""
                             {
                               "id": "p1",
-                              "values": {"managementGroups": {"authorization": "READ"}},
-                              "submittedFields": ["/managementGroups"]
+                              "values": {"managementOperations": ["authorization.policies.read"]},
+                              "submittedFields": ["/managementOperations"]
                             }
                             """))
                     .andExpect(status().isOk())
                     .andExpect(content().json("""
-                            {"success":false,"code":"FORBIDDEN","message":"Management permission denied"}
+                            {"kind":"refusal","code":"FORBIDDEN","message":"Management permission denied"}
                             """, org.springframework.test.json.JsonCompareMode.STRICT));
         }
     }
@@ -139,6 +142,7 @@ class GovernancePanelControllerTest {
         when(policies.save(eq(caller), any(), any()))
                 .thenThrow(new OwnerFieldRefusal(PostSvc.POLICY_NAME_EXISTS, "/postName", "already_exists", "该类型下已有同名策略"));
         var mvc = MockMvcBuilders.standaloneSetup(new GovernancePanelController(null, null, policies, null, null, null))
+                .setControllerAdvice(new BaseControllerAdvice())
                 .setMessageConverters(new MappingJackson2HttpMessageConverter()).build();
 
         try (var identity = mockStatic(SystemUtils.class)) {
@@ -154,7 +158,7 @@ class GovernancePanelControllerTest {
                     .andExpect(status().isOk())
                     .andExpect(content().json("""
                             {
-                              "success": false,
+                              "kind": "refusal",
                               "code": "POLICY_NAME_EXISTS",
                               "message": "该类型下已有同名策略",
                               "errors": [
@@ -199,13 +203,13 @@ class GovernancePanelControllerTest {
     }
 
     @Test
-    void memberApiKeyManagementFollowsMemberApiKeysGroupAcrossPanelAndDirectEndpoints() throws Exception {
+    void memberApiKeysRequireTheirOperationsAcrossPanelAndDirectEndpoints() throws Exception {
         User caller = mock(User.class);
         when(caller.getId()).thenReturn("u-operator");
         when(caller.getDomainId()).thenReturn("d1");
         when(caller.isEnable()).thenReturn(true);
 
-        var granted = new AtomicReference<Map<String, ManagementOperations.Access>>(Map.of());
+        var granted = new AtomicReference<Set<String>>(Set.of());
         var identity = mock(SaTokenIdentityService.class);
         when(identity.getCurrentUser()).thenReturn(caller);
         when(identity.workbenchSubjectId(caller)).thenReturn("u-operator");
@@ -216,7 +220,7 @@ class GovernancePanelControllerTest {
         var store = mock(JdbcAuthorizationStore.class);
         when(store.policies("d1", Set.of("r-operator"))).thenReturn(List.of(
                 new PolicyRef("r-operator", "p-mgmt", PolicyKind.MANAGEMENT)));
-        when(store.managementGroups("d1", Set.of("p-mgmt"))).thenAnswer(invocation -> granted.get());
+        when(store.managementOperations("d1", Set.of("p-mgmt"))).thenAnswer(invocation -> granted.get());
         var authorization = new AuthorizationService(subjects, store, operations,
                 mock(MemberCapabilityGrantLookup.class), mock(UserPermissionSvc.class));
         var access = new ManagementRequestAccess(identity, authorization, operations);
@@ -278,10 +282,8 @@ class GovernancePanelControllerTest {
             current.when(SystemUtils::getCurUser).thenReturn(caller);
             session.when(SaTokenSession::isInteractiveLogin).thenReturn(true);
 
-            // Non-admin with members:READ + member-api-keys:CHANGE can inspect, batch-issue, and revoke on both paths.
-            granted.set(Map.of(
-                    "members", ManagementOperations.Access.READ,
-                    "member-api-keys", ManagementOperations.Access.CHANGE));
+            granted.set(Set.of(UserController.Operations.API_KEYS_INSPECT,
+                    UserController.Operations.API_KEYS_ISSUE_BATCH, UserController.Operations.API_KEY_REVOKE));
             mvc.perform(post("/panel/governance/users/api-key/batch/inspect")
                     .contentType(MediaType.APPLICATION_JSON)
                     .content("""
@@ -296,7 +298,7 @@ class GovernancePanelControllerTest {
                             {"scope":"selected","userIds":["u-target"],"regenerate":false}
                             """))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.success").value(true))
+                    .andExpect(jsonPath("$.kind").value("success"))
                     .andExpect(jsonPath("$.data.issuedCount").value(1));
             mvc.perform(post("/panel/governance/users/revoke-api-key")
                     .contentType(MediaType.APPLICATION_JSON)
@@ -304,7 +306,7 @@ class GovernancePanelControllerTest {
                             {"id":"u-target"}
                             """))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.success").value(true))
+                    .andExpect(jsonPath("$.kind").value("success"))
                     .andExpect(jsonPath("$.data.id").value("u-target"));
             mvc.perform(post("/user/issueApiKeyBatch")
                     .contentType(MediaType.APPLICATION_JSON)
@@ -353,9 +355,9 @@ class GovernancePanelControllerTest {
             verify(userSvc, times(2)).issueApiKeyBatch(List.of("u-target"), false, "d1");
             verify(userSvc, times(2)).revokeApiKeys("u-target", "d1");
 
-            // Non-admin with members:CHANGE only (without member-api-keys) is rejected on both panel and direct paths.
+            // Member maintenance alone does not authorize API-key operations.
             session.when(SaTokenSession::isInteractiveLogin).thenReturn(true);
-            granted.set(Map.of("members", ManagementOperations.Access.CHANGE));
+            granted.set(Set.of("members.add", "members.save"));
             mvc.perform(post("/panel/governance/users/issue-api-key-batch")
                     .contentType(MediaType.APPLICATION_JSON)
                     .content("""
@@ -383,6 +385,76 @@ class GovernancePanelControllerTest {
             verify(userSvc, times(2)).issueApiKeyBatch(List.of("u-target"), false, "d1");
             verify(userSvc, times(2)).revokeApiKeys("u-target", "d1");
             verify(userSvc, never()).issueApiKeyBatch(List.of("u-target"), true, "d1");
+        }
+    }
+
+    @Test
+    void legacyRestAndPanelEndpointsSerializeLocalizedOwnerRefusalWithStableCode() throws Exception {
+        User caller = mock(User.class);
+        when(caller.getDomainId()).thenReturn("d1");
+        UserSvc userSvc = mock(UserSvc.class);
+        UserGovernancePanelSvc panelSvc = mock(UserGovernancePanelSvc.class);
+        org.springframework.context.i18n.LocaleContextHolder.setLocale(java.util.Locale.SIMPLIFIED_CHINESE);
+        try {
+            var refusal = GovernanceRefusals.memberDomainAdminElsewhere();
+            when(userSvc.addMember(eq("admin-other"), eq(Set.of()), eq("d1"))).thenThrow(refusal);
+            when(panelSvc.addToDomain(eq("d1"), eq("admin-other"), eq(null), eq(List.of()), any())).thenThrow(refusal);
+            var mvc = MockMvcBuilders.standaloneSetup(
+                    new UserController(userSvc, null, null, null),
+                    new GovernancePanelController(panelSvc, null, null, null, null, null))
+                    .setControllerAdvice(new BaseControllerAdvice())
+                    .setMessageConverters(new MappingJackson2HttpMessageConverter()).build();
+
+            try (var identity = mockStatic(SystemUtils.class)) {
+                identity.when(SystemUtils::getCurUser).thenReturn(caller);
+                mvc.perform(post("/user/addMember")
+                        .header(ControllerConst.LANG_HEADER_KEY, "zh-CN")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"userId":"admin-other","roleIds":[]}
+                                """))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.success").value(false))
+                        .andExpect(jsonPath("$.code").value("MEMBER_DOMAIN_ADMIN_ELSEWHERE"))
+                        .andExpect(jsonPath("$.message").value("内置域管理员不能加入其他域。"));
+
+                mvc.perform(post("/panel/governance/users/add-member")
+                        .header(ControllerConst.LANG_HEADER_KEY, "zh-CN")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"userId":"admin-other","roleIds":[]}
+                                """))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.kind").value("refusal"))
+                        .andExpect(jsonPath("$.code").value("MEMBER_DOMAIN_ADMIN_ELSEWHERE"))
+                        .andExpect(jsonPath("$.message").value("内置域管理员不能加入其他域。"));
+            }
+        } finally {
+            org.springframework.context.i18n.LocaleContextHolder.resetLocaleContext();
+        }
+    }
+
+    @Test
+    void delegatesDatabaseExceptionsToDatabaseExceptionAdviceInsteadOfSwallowingSql() throws Exception {
+        User caller = mock(User.class);
+        when(caller.getDomainId()).thenReturn("d1");
+        PermissionPolicyGovernancePanelSvc policies = mock(PermissionPolicyGovernancePanelSvc.class);
+        when(policies.save(eq(caller), any(), any()))
+                .thenThrow(new org.springframework.dao.DataIntegrityViolationException("ERROR: duplicate key value violates unique constraint \"sys_post_pkey\""));
+        var mvc = MockMvcBuilders.standaloneSetup(new GovernancePanelController(null, null, policies, null, null, null))
+                .setControllerAdvice(new DatabaseExceptionAdvice(), new BaseControllerAdvice())
+                .setMessageConverters(new MappingJackson2HttpMessageConverter()).build();
+
+        try (var identity = mockStatic(SystemUtils.class)) {
+            identity.when(SystemUtils::getCurUser).thenReturn(caller);
+            mvc.perform(post("/panel/governance/policies/save")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                            {"values": {"postName": "dup", "postType": 3}}
+                            """))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.code").value(DatabaseExceptionAdvice.DATABASE_ERROR_CODE))
+                    .andExpect(jsonPath("$.message").doesNotExist());
         }
     }
 

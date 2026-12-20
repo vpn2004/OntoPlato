@@ -12,6 +12,35 @@ timeZone / notifyEmail
 
 `frequency.kind="event"` 只用于事件 Trigger。事件 Trigger 的 `source.kind` 必须也是 `event`。定时 Trigger 使用 `source.kind="schedule"`，不能套用事件结构。
 
+## 定时让智能体按指令运行（唯一写法）
+
+让单个智能体按时执行一段指令时，统一使用 `application` / `agents` 路径（在任务触发面板表单中对应目标类型「智能体」`agent`）；不要使用 `agentMailbox` 创建定时智能体任务：
+
+```json
+{
+  "title": "每天九点汇总待办",
+  "description": "按时调用指定智能体生成待办摘要。",
+  "executorId": "ops-admin",
+  "content": {
+    "source": { "kind": "schedule" },
+    "activation": {
+      "kind": "application",
+      "id": "agents",
+      "formRevision": "agents-v1",
+      "values": {
+        "agentId": "<agentUuid>",
+        "instruction": "汇总今日待处理的业务待办并给出处理建议。"
+      }
+    }
+  },
+  "frequency": { "kind": "daily", "time": "09:00" },
+  "timeZone": "Asia/Shanghai",
+  "notifyEmail": null
+}
+```
+
+`values.agentId` 必须是当前域启用且执行人有权使用的智能体 UUID；执行结果会生成一条定时对话记录，可在任务触发运行记录中直接打开查看。
+
 ## 定时启动 Agent 工作流
 
 ```json
@@ -113,6 +142,24 @@ Content-Type: application/json
 ```
 
 运行中固定注入 `variables.event`，Action 或 Agent 可读取完整 CloudEvent。事件 ID 是幂等键；HTTP 头存在时必须与 `event.id` 相同。
+
+## 免登录 HTTP 接口
+
+让不登录的调用方（如其他部署上的智能体）只能启动这一个目标时，在 HTTP ingress 上设 `access="public"` 并给出每分钟上限：
+
+```json
+"ingress": {
+  "kind": "http",
+  "access": "public",
+  "maxPerMinute": 30,
+  "eventTypes": ["feedback.submitted"]
+}
+```
+
+- 调用方不带 `tk` 或 `X-API-Key`，同样向上面的地址投递一条 CloudEvent；平台以 `executorId` 执行，只回 `{"id":"<runId>","status":"queued"}`，运行编号等于 CloudEvent 的 `id`。
+- 超过每分钟上限返回 429 `RATE_LIMITED`，请求体超过 `ingress.maxEventKiB`（仅免登录 HTTP，默认 64 KiB，可设 1–65536 KiB）返回 413 `EVENT_TOO_LARGE`。不设 `access` 或设为 `member` 时仍要求登录令牌或 API Key。
+- 设为免登录的 Trigger 发布时需要管理更改权限。执行人用专为这个入口建的成员，只授它启动目标所需的最小角色和这条 Trigger 的使用权限：匿名调用方只能控制 `data`，能做的事不超过执行人。
+- 模型消耗只受每分钟上限约束，所以智能体步骤放在人工步骤（如认领）之后，不要让匿名提交直接启动智能体。
 
 ## RabbitMQ 事件
 
@@ -249,7 +296,7 @@ Kafka value 必须是一条完整 CloudEvent JSON。Kafka 分区之外，Trigger
 }
 ```
 
-AgentMailbox 是独立于 Workflow Run 的拉取式待办，不会创建 Workflow Run。
+AgentMailbox 是 Praxis 流程引擎内部的拉取式待办（仅限后端 API/流程事件投递场景，不出现在任务触发面板表单与筛选中），不会创建 Workflow Run；普通定时智能体任务请一律使用上文的 `application` / `agents` 写法。
 
 ## 验收
 

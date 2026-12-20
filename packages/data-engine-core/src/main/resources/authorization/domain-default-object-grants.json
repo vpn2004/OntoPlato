@@ -29,12 +29,18 @@
         "ontology/use-ontology-application-detail",
         "ontology/ontology-agent-settings",
         "ontology/ontology-agent-detail"
+      ],
+      "managementOperations": [
+        "ontology-model.read"
       ]
     },
     "business-knowledge": {
       "audience": "USER",
       "keys": [
         "ontology/business-knowledge"
+      ],
+      "managementOperations": [
+        "business-knowledge.read"
       ]
     },
     "action-management": {
@@ -45,6 +51,9 @@
         "ontology/ontology-workflows",
         "ontology/ontology-triggers",
         "ontology/capability-map"
+      ],
+      "managementOperations": [
+        "workflow.grants.read"
       ]
     },
     "skill-management": {
@@ -52,6 +61,9 @@
       "keys": [
         "ontology/ontology-skills",
         "ontology/ontology-skill-detail"
+      ],
+      "managementOperations": [
+        "skills.library.read"
       ]
     },
     "system-config": {
@@ -60,7 +72,9 @@
         "settings/model-usage",
         "settings/model-connections",
         "settings/general-settings",
-        "settings/data-adapters"
+        "settings/rail-defaults",
+        "settings/data-adapters",
+        "settings/sandbox-egress"
       ]
     },
     "mcp-service": {
@@ -68,6 +82,10 @@
       "keys": [
         "settings/external-mcp",
         "settings/published-mcp"
+      ],
+      "managementOperations": [
+        "mcp.services.read",
+        "mcp.published.read"
       ]
     },
     "audit-logs": {
@@ -116,11 +134,12 @@
     "domain-member": {
       "audience": "DOMAIN",
       "keys": [
-        "data-governance/main",
         "application-gallery/application-gallery",
         "home/home",
         "home/home-object-detail-body",
+        "home/home-share-links",
         "agents/agents",
+        "app-datagov-workbench/datagov-workbench-main",
         "dashboards/dashboards-main",
         "schedules/schedules-tasks"
       ]
@@ -158,25 +177,5 @@
         "app-builder/app-builder"
       ]
     }
-  },
-  "createKinds": {
-    "domain": [
-      "AGENT",
-      "METRIC",
-      "TRIGGER"
-    ],
-    "admin": [
-      "ACTION",
-      "AGENT",
-      "APPLICATION",
-      "COMPONENT",
-      "METRIC",
-      "PANEL",
-      "PROJECTION",
-      "READ_FUNCTION",
-      "TRIGGER",
-      "WORKFLOW",
-      "WRITE_FUNCTION"
-    ]
   }
 }

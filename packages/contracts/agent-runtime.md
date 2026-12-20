@@ -139,21 +139,23 @@ runtime design for crash recovery and deletion order.
 ```ts
 type PublishSkill = {
   skill: SkillRef;
-  files: {path:string; content:string}[]; // UTF-8 source files in this batch
+  files: {path:string; content:string}[]; // canonical Base64 raw bytes (no encoding field), <= 20 MiB decoded total
 };
 type PublishedSkill = RuntimeSkillVersion & { description: string };
 ```
 
-A package is a directory with standard `SKILL.md`, scripts and references.
-Frontmatter uses only [Agent Skills specification](https://agentskills.io/specification)
-fields; no runtime manifest metadata is required. Name must match the directory,
-be unique in the selected run, and description must be nonempty. The runtime
-validates portable paths, duplicate files and package bounds; no absolute paths,
-traversal, links, remote fetching or host-directory imports. UTF-8 is sufficient
-for the three source packages in scope; binary package transport is deferred.
+A package is a directory with standard `SKILL.md`, scripts, references, and
+optional binary assets (templates, images, etc.). Frontmatter uses only
+[Agent Skills specification](https://agentskills.io/specification) fields; no
+runtime manifest metadata is required. Name must match the directory, be unique
+in the selected run, and description must be nonempty. The runtime validates
+portable paths, duplicate files, canonical Base64 content, strict UTF-8
+`SKILL.md`, and the 20 MiB decoded byte limit; no absolute paths, traversal,
+links, remote fetching, or host-directory imports. Every file is written to disk
+as its exact decoded raw bytes.
 
-Compute SHA-256 from the UTF-8 canonical JSON array of `[path,content]` pairs,
-sorted by path without Unicode/newline rewriting. Store immutable files by
+Compute SHA-256 from the canonical JSON array of `[path,content]` pairs (where
+`content` is canonical Base64), sorted by path without byte rewriting. Store immutable files by
 namespace/name/digest on the runtime volume and store matching metadata in PG.
 Identical publication is idempotent. Hosts select and authorize package content
 during preparation and bind the publication response's ref and digest into
@@ -273,6 +275,15 @@ and live subscription. Missing volatile tails produce snapshot_required and
 close; clients replace the snapshot and reconnect. A stopped snapshot at the
 final cursor needs no further stream. No promise of lost-token replay is added.
 
+Every tool call carries a `display`, the same for every execution engine: the
+engine's own command tools are `command` with the command line, its file-editing
+tools `file_change` with every changed path, and every other call, platform tools
+included, is `other` and is shown by its name and arguments. The toolCall block,
+the `tool_execution_*` events and the snapshot's tool executions all carry it.
+Readers decide how to show a call from `display`, never from an engine's tool
+name. Records stored before the field existed get it once when the runtime opens
+its storage, from their own session's engine.
+
 ```ts
 type Artifact = {
   id: UUID; sessionId: UUID; runId: UUID; toolCallId: string | null;
@@ -351,7 +362,7 @@ Host conversation sends return `{delivery,input,pendingQuestions,replayed}`. `de
 `messageId/sessionRef/runId`, `delivery: "steer" | "run"` and `status: "starting" | "running"`.
 The actual run ID can differ from the input request ID; a preparing intent has no run snapshot.
 Web user sends steer by default and answers use replyTo with an authenticated user source.
-All host shell clients expose send, including governance, Action creation and diagnosis.
+All host shell clients expose send, including governance and diagnosis.
 Session/history/run snapshots include the session-level pendingQuestions, independently of
 the loaded history window; pending_questions_changed carries its complete current projection.
 Questions have optional options with label, description and exactly one isDefault.
@@ -369,7 +380,7 @@ mismatched run headers fail with 401; targets no longer in `active` fail with 40
 mismatched credentials on an active run fail with 401; sealed, aborted or stopped active runs fail
 with 409 `RUN_CLOSED`. Valid active requests run `channel.execute(active.scope, active.run, command)`
 with the real `RuntimeRun` so `requestedBy`, `root`, `actor`, `authority`, `userRecipient` and
-execution identity match a native tool call. Retrieval, Action creation and ontology model generation all enter through provider prepare. `start` creates a child session; `send` is
+execution identity match a native tool call. Retrieval and ontology model generation enter through provider prepare. `start` creates a child session; `send` is
 restricted to the creator and created children. Inputs have one stable message ID and sequence
 assigned on receipt, with a null runId until consumed. Notifications retain their role through
 history and UI; only the model boundary presents them as explicitly attributed context.
@@ -405,8 +416,13 @@ cancelled (with the failure or cancellation reason where available) and the runt
 to read the result. `read` is the result payload path: it reads the child run's final assistant reply
 and returns it with the exact paths registered during that settlement mapping; it does not repeat the
 mapping. The parent session resolves those paths as artifact references without copying their bytes. Cancel closes eligibility
-before runtime cancellation. Runtime cancellation includes execution descendants and suppresses
-automatic wakeup from that cancellation. No platform task table or delegation budget is added.
+before runtime cancellation and includes execution descendants. Each terminal outcome, including
+cancellation during preparation, goes to the direct delegating execution. The same notification
+reaches a waiting parent or starts a new turn on its original chain if the conversation is idle.
+If that delegating execution was itself cancelled, the runtime neither delivers the result nor
+queues input or starts a turn. Cancelling a chain or subtree also closes the return path to
+finished delegators of active children within it. Their recorded outcomes, replies and deliveries
+remain intact. Later user turns can still delegate to the same child sessions.
 
 ### Admission and external commands
 
@@ -418,7 +434,7 @@ result notification. A check of the data a reply cited runs under that reply's r
 candidate model calls inherit the reply's credential chain by run reference, and the reply's
 provider read stays unsettled until they finish. Generic cancel covers the execution and its
 delegated descendants. Natural parent completion does not cancel children.
-Action creation and generation prepare retain their existing write and sandbox admission.
+Generation prepare retains its existing write and sandbox admission.
 
 Provider prepare also receives inputId, the stable receipt ID used to bound host user quotes.
 A genuine user answer retains source.kind=user; agent and external answers are confirmed

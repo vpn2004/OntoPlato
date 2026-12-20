@@ -9,7 +9,7 @@ import type { ProductProjection } from "@ontomato/contracts/product-panels";
 import ReferenceChoice from "../../../apps-sdk/src/base/ReferenceChoice.vue";
 import ObjectForm from "../../../apps-sdk/src/base/ObjectForm.vue";
 import { panelContextKey, projectionKey, type PanelContext } from "@ontomato/panel-runtime/core/context";
-import { resolveFormSaveAnswer } from "@ontomato/panel-runtime/core/member-forms";
+import { isFormSurfacedError, resolveFormSaveAnswer } from "@ontomato/panel-runtime/core/member-forms";
 import { createPanelInstance, PanelConfirmationDeferred, PanelOperationDeferred, type PanelInstance, type PanelWriteResult } from "@ontomato/panel-runtime/core/instance";
 import { panelMemberKey, type PanelMemberContext } from "@ontomato/panel-runtime/core/member";
 import type { MemberOperationsState } from "@ontomato/panel-runtime/core/member-operations";
@@ -67,7 +67,7 @@ function customerAction(
 const editTarget = { input: "target" };
 const updateCustomer = { operation: { kind: "Action", id: "update-customer" }, target: editTarget } as const;
 
-function openForm({ platform = false, auxiliary = false, campus, actions, createForm = description(""), renderFields = false, confirmLeaveUnsaved }: {
+function openForm({ platform = false, auxiliary = false, campus, actions, createForm = description(""), renderFields = false, disabled = false, confirmLeaveUnsaved }: {
   platform?: boolean;
   auxiliary?: boolean;
   campus?: ProjectionOperationParam;
@@ -77,6 +77,7 @@ function openForm({ platform = false, auxiliary = false, campus, actions, create
   };
   createForm?: PanelFormDescription;
   renderFields?: boolean;
+  disabled?: boolean;
   confirmLeaveUnsaved?: () => Promise<boolean>;
 } = {}) {
   const className = platform ? platformType : customerType;
@@ -159,7 +160,10 @@ function openForm({ platform = false, auxiliary = false, campus, actions, create
     data: { read, observe: () => () => {}, use: () => computed(() => ({ status: "awaiting" })), follow: () => {} },
   };
   const wrapper = mount(ObjectForm, {
-    props: { fixedFields: projection.config.fixedFields as InstanceType<typeof ObjectForm>["$props"]["fixedFields"] },
+    props: {
+      fixedFields: projection.config.fixedFields as InstanceType<typeof ObjectForm>["$props"]["fixedFields"],
+      disabled,
+    },
     slots: renderFields ? {} : { default: () => "Customer editor" },
     global: {
       plugins: [createI18n({ legacy: false, locale: "en", missingWarn: false, fallbackWarn: false })],
@@ -595,6 +599,120 @@ describe("ObjectForm save", () => {
     });
   });
 
+  it("shows each button-triggered save refusal in exactly one place (toast for top-level refusals with or without metadata details; footer only for structured details.problems)", async () => {
+    // 1. Top-level refusal without details -> top toast ONLY, never duplicated in form footer.
+    const plainTopLevel = openForm();
+    await flushPromises();
+    plainTopLevel.form.set("/name", "TopLevel Plain");
+    plainTopLevel.write.mockResolvedValueOnce({
+      decision: "confirm",
+      named: [],
+      response: {
+        kind: "dispatched",
+        intentId: "save-intent-plain",
+        outcome: {
+          kind: "refusal",
+          code: "INVALID_PANEL_REFERENCE",
+          message: "Panel 'missing-1' is not a current definition",
+        },
+      },
+    });
+    await plainTopLevel.wrapper.findAll(".sdk-owner-form-actions button").at(-1)!.trigger("click");
+    await flushPromises();
+    expect(plainTopLevel.notify).toHaveBeenCalledTimes(1);
+    expect(plainTopLevel.notify).toHaveBeenCalledWith({
+      kind: "error",
+      text: "Panel 'missing-1' is not a current definition",
+    });
+    expect(plainTopLevel.wrapper.find(".sdk-owner-form-refusal").exists()).toBe(false);
+    plainTopLevel.wrapper.unmount();
+
+    // 2. Top-level refusal carrying non-problems metadata details -> top toast ONLY, never duplicated in form footer.
+    const detailsTopLevel = openForm();
+    await flushPromises();
+    detailsTopLevel.form.set("/name", "TopLevel Details");
+    detailsTopLevel.write.mockResolvedValueOnce({
+      decision: "confirm",
+      named: [],
+      response: {
+        kind: "dispatched",
+        intentId: "save-intent-details",
+        outcome: {
+          kind: "refusal",
+          code: "INVALID_PANEL_REFERENCE",
+          message: "Panel 'usssi1' is not a current definition",
+          details: { panelId: "usssi1" },
+        },
+      },
+    });
+    await detailsTopLevel.wrapper.findAll(".sdk-owner-form-actions button").at(-1)!.trigger("click");
+    await flushPromises();
+    expect(detailsTopLevel.notify).toHaveBeenCalledTimes(1);
+    expect(detailsTopLevel.notify).toHaveBeenCalledWith({
+      kind: "error",
+      text: "Panel 'usssi1' is not a current definition",
+    });
+    expect(detailsTopLevel.wrapper.find(".sdk-owner-form-refusal").exists()).toBe(false);
+    detailsTopLevel.wrapper.unmount();
+
+    // 3. Structured details.problems refusal -> form footer alert ONLY, never duplicated as top toast.
+    const problemDetails = openForm();
+    await flushPromises();
+    problemDetails.form.set("/name", "Structured Problems");
+    problemDetails.write.mockResolvedValueOnce({
+      decision: "confirm",
+      named: [],
+      response: {
+        kind: "dispatched",
+        intentId: "save-intent-problems",
+        outcome: {
+          kind: "refusal",
+          code: "VALIDATION_FAILED",
+          message: "Configuration validation failed",
+          details: {
+            problems: [{ path: "entries[0].panelId", message: "Panel does not exist" }],
+          },
+        },
+      },
+    });
+    await problemDetails.wrapper.findAll(".sdk-owner-form-actions button").at(-1)!.trigger("click");
+    await flushPromises();
+    expect(problemDetails.notify).not.toHaveBeenCalled();
+    expect(problemDetails.wrapper.find(".sdk-owner-form-refusal").exists()).toBe(true);
+    expect(problemDetails.wrapper.find(".sdk-owner-form-refusal").text()).toContain("Panel does not exist");
+    problemDetails.wrapper.unmount();
+
+    // 4. `not-dispatched` response from save: surfaced once in form footer AND marked surfaced so wrapping
+    //    `operationDrafts` runners do not duplicate it beside OperationButton.
+    const notDispatchedMessage = "The confirmation expired before the save ran.";
+    const notDispatched = openForm();
+    await flushPromises();
+    notDispatched.form.set("/name", "Expired Confirmation");
+    notDispatched.write.mockResolvedValueOnce({
+      decision: "confirm",
+      named: [],
+      response: {
+        kind: "not-dispatched",
+        intentId: "save-intent-not-dispatched",
+        code: "CONFIRMATION_EXPIRED",
+        message: notDispatchedMessage,
+      },
+    });
+    let thrown: unknown;
+    try {
+      await notDispatched.forms.submit("form");
+    } catch (error) {
+      thrown = error;
+    }
+    await flushPromises();
+    expect(thrown).toBeInstanceOf(Error);
+    expect(isFormSurfacedError(thrown)).toBe(true);
+    expect(notDispatched.notify).not.toHaveBeenCalled();
+    expect(notDispatched.wrapper.find(".sdk-owner-form-refusal").exists()).toBe(true);
+    expect(notDispatched.wrapper.find(".sdk-owner-form-refusal").text()).toContain(notDispatchedMessage);
+    notDispatched.wrapper.unmount();
+  });
+
   it("marks all non-hidden platform form fields read-only without Action copy when form.save is not admitted, and unlocks once admitted", async () => {
     const ownerReason = "Owner locked field";
     const platformSave: PanelOwnerOperationDescriptor = {
@@ -893,7 +1011,7 @@ describe("ReferenceChoice refresh", () => {
     const select = wrapper.findComponent({ name: "ElSelect" });
     await (select.props("remoteMethod") as (word: string) => Promise<void>)("needle");
     read.mockRejectedValueOnce(new Error("private transport detail"))
-      .mockResolvedValueOnce({ status: "error", message: "private owner detail" });
+      .mockResolvedValueOnce({ status: "error", error: { code: "OWNER_FAILED", detail: "private owner detail" } });
     await wrapper.get('button[aria-label="common.refresh"]').trigger("click");
     await flushPromises();
     expect(wrapper.get('[role="alert"]').text()).not.toContain("private");
@@ -907,5 +1025,105 @@ describe("ReferenceChoice refresh", () => {
     expect(form.values.value).toMatchObject({ name: "held", note: "unsaved" });
     wrapper.unmount();
     formWrapper.unmount();
+  });
+});
+
+describe("ObjectForm read-only and disabled guards", () => {
+  it("passes readOnly=true to FileBundleEditor when the form is disabled even if the field is editable, and ignores control edits", async () => {
+    const bundleForm: PanelFormDescription = {
+      revision: 1,
+      fields: [
+        {
+          path: "/name",
+          label: "Name",
+          valueSchema: { type: "string" },
+          required: true,
+          readOnly: false,
+          control: { kind: "text" },
+        },
+        {
+          path: "/files",
+          label: "Files",
+          valueSchema: { type: "array" },
+          required: false,
+          readOnly: false,
+          control: { kind: "code-files" },
+        },
+      ],
+      values: {
+        name: "demo_fn",
+        files: [{ path: "main.py", content: "print('hi')" }],
+      },
+      errors: [],
+      save: { method: "POST", path: "/save", bodySchema: {} },
+    };
+    const { wrapper, form } = openForm({ platform: true, createForm: bundleForm, renderFields: true, disabled: true });
+    await flushPromises();
+
+    const bundleEditor = wrapper.findComponent({ name: "FileBundleEditor" });
+    expect(bundleEditor.exists()).toBe(true);
+    expect(bundleEditor.props("disabled")).toBe(true);
+    expect(bundleEditor.props("readOnly")).toBe(true);
+    expect(wrapper.find('[data-file-action="add"]').exists()).toBe(false);
+
+    form.setFromControl!("/name", "mutated");
+    form.setFromControl!("/files", [{ path: "main.py", content: "mutated" }]);
+    await flushPromises();
+
+    expect(form.values.value).toEqual(bundleForm.values);
+    expect(form.dirty.value).toBe(false);
+    expect(wrapper.find(".sdk-owner-form-unsaved").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("ignores control edits on allReadOnly edit forms so unsaved-changes indicators never appear", async () => {
+    const readOnlyForm: PanelFormDescription = {
+      revision: 1,
+      fields: [
+        {
+          path: "/name",
+          label: "Name",
+          valueSchema: { type: "string" },
+          required: true,
+          readOnly: true,
+          readOnlyReason: "Managed by system",
+          control: { kind: "text" },
+        },
+        {
+          path: "/files",
+          label: "Files",
+          valueSchema: { type: "array" },
+          required: false,
+          readOnly: true,
+          readOnlyReason: "Managed by system",
+          control: { kind: "code-files" },
+        },
+      ],
+      values: {
+        name: "system_fn",
+        files: [{ path: "main.py", content: "print('locked')" }],
+      },
+      errors: [],
+      save: { method: "POST", path: "/save", bodySchema: {} },
+    };
+    const { wrapper, state, selectedRead, form } = openForm({ platform: true, renderFields: true });
+    state.set("selected", objectRef(platformType, "fn-1"));
+    selectedRead.resolve(readOnlyForm);
+    await flushPromises();
+
+    const bundleEditor = wrapper.findComponent({ name: "FileBundleEditor" });
+    expect(bundleEditor.exists()).toBe(true);
+    expect(bundleEditor.props("disabled")).toBe(true);
+    expect(bundleEditor.props("readOnly")).toBe(true);
+
+    form.setFromControl!("/name", "attempted-edit");
+    form.setFromControl!("/files", [{ path: "main.py", content: "attempted-edit" }]);
+    await flushPromises();
+
+    expect(form.values.value).toEqual(readOnlyForm.values);
+    expect(form.dirty.value).toBe(false);
+    expect(wrapper.find(".sdk-owner-form-unsaved").exists()).toBe(false);
+    expect(wrapper.find(".sdk-owner-form-actions").exists()).toBe(false);
+    wrapper.unmount();
   });
 });

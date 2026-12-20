@@ -37,18 +37,6 @@ export const themeTokens: readonly AppsSdkThemeTokenEntry[] = sdkThemeTokenCatal
  */
 const components: readonly ComponentMetadata[] = [
   defineComponentMeta({
-    componentId: "MetricViewData",
-    module: "@ontomato/sdk",
-    exportName: "MetricViewData",
-    role: "presentation",
-    group: "chart",
-    meaning:
-      "Reads one published MetricView and hands its result to the page's own template; the loading state and a failed read reach it as values, and it draws nothing itself.",
-    effects: "Reads the MetricView through the data engine as the reader; it computes no metric of its own.",
-    bindsElement: ["MetricView:*"],
-    configProps: ["metricViewId", "parameters", "parameterTexts"],
-  }),
-  defineComponentMeta({
     componentId: "EChart",
     module: "@ontomato/sdk/chart",
     exportName: "EChart",
@@ -130,8 +118,9 @@ const components: readonly ComponentMetadata[] = [
     exportName: "AgentChat",
     role: "control",
     group: "conversation",
+    omitInReadOnlyHost: true,
     meaning:
-      "Displays the selected agent's conversation. Bind candidates to AgentDefinition.conversationCandidates and history, reply, taskSnapshot, taskProcess and runArtifacts to the selected AgentSession. The member's agent declaration supplies the initial selection. The optional agentKind input requests an agent from the registered candidates. A supplied agentId takes precedence even when that ID is unavailable. Bind the draft input and output to the same string state to prefill and observe the current composer text. The read-only cancelRunId identifies the run that the selected session can stop; offer a stop action only when it has a value. For an additional composer, contextSuffix supplies { sessionId, suffix } from the same member; append a nonempty suffix after a blank line only for the matching session. Bind createSession to the selected agent, and send, answer and cancel to the selected session. Session and agent IDs support reopening a conversation. Set sessionApplicationId to admit requested session IDs against their registered history before opening. Artifact identifies the selected file for AgentArtifactPreview. Skills bound to the selected agent may declare composer shortcuts in ontoplato.json; clicking a shortcut prefills the composer without sending. Use the projection ref to call component.requestArtifactAction(message) to request an artifact action in the open session; it requires acceptance of a new run. A custom conversation component can call useAgentSessionReader() from @ontomato/sdk/chat during setup to use the same history and reply reader as AgentChat. Its member must declare the sessionTarget input and both history and reply reads. Setup reports the name of any missing declaration. The reader exposes history and reply values with separate historyState and replyState. Call refreshTail() for a manual refresh or pass the original successful member operation receipt to follow its run. Calls within one member share their observation. The component claims the page composer while mounted. sessionContext supplies the creation context.",
+      "Displays the selected agent's conversation. Bind candidates to AgentDefinition.conversationCandidates and history, reply, taskSnapshot, taskProcess and runArtifacts to the selected AgentSession. The member's agent declaration supplies the initial selection. The optional agentKind input requests an agent from the registered candidates. A supplied agentId takes precedence even when that ID is unavailable. Bind the draft input and output to the same string state to prefill and observe the current composer text. The read-only cancelRunId identifies the run that the selected session can stop; offer a stop action only when it has a value. The read-only reportSkill reports whether the active agent carries the built-in report skill. For an additional composer, contextSuffix supplies { sessionId, suffix } from the same member; append a nonempty suffix after a blank line only for the matching session. Bind createSession to the selected agent, and send, answer and cancel to the selected session. Session and agent IDs support reopening a conversation. Set sessionApplicationId to admit requested session IDs against their registered history before opening. Artifact identifies the selected file for AgentArtifactPreview. Use the projection ref to call component.requestArtifactAction(message) to request an artifact action in the open session; it requires acceptance of a new run. A custom conversation component can call useAgentSessionReader() from @ontomato/sdk/chat during setup to use the same history and reply reader as AgentChat. Its member must declare the sessionTarget input and both history and reply reads. Setup reports the name of any missing declaration. The reader exposes history and reply values with separate historyState and replyState. Call refreshTail() for a manual refresh or pass the original successful member operation receipt to follow its run. Calls within one member share their observation. The component claims the page composer while mounted. sessionContext supplies the creation context.",
     effects: "Creates conversations and sends, answers or cancels through the member's registered operations. Reads and operations use the current reader's permissions.",
     bindsElement: ["PlatformObjectType:platform:AgentDefinition", "PlatformObjectType:platform:AgentSession"],
     data: {
@@ -165,6 +154,7 @@ const components: readonly ComponentMetadata[] = [
       busy: { kind: "scalar", type: "boolean" },
       cancelRunId: { kind: "scalar", type: "string" },
       contextSuffix: { kind: "json" },
+      reportSkill: { kind: "scalar", type: "boolean" },
     },
     configProps: [
       "showHeader", "placeholderKey", "placeholder", "sessionContext", "sessionApplicationId", "collapsed", "greeting", "greetingKey", "description",
@@ -198,7 +188,7 @@ const components: readonly ComponentMetadata[] = [
     role: "presentation",
     group: "conversation",
     meaning:
-      "Displays one run artifact resolved through the platform chat host, with nested artifact trail navigation, download, and customizable preview slots; bind `artifact` to `AgentChat` or any panel state.\n\n- Accepts a serializable `{ sessionId, runId, path, title? }` target and resolves the artifact metadata and content through the signed-in user's chat host client.\n- Supports both inline layout containers and resizable side-panel presentation (`inline`), optional header bar (`showHeader`), and `#artifact`, `#artifact-actions`, and `#artifact-link` slots.\n- Optionally bind `sessionTarget` (`platform:AgentSession`) and declare `downloadReportPdf` and `createReportDashboard` operations against it to show Download PDF and Create dashboard buttons in the header bar when previewing a report (`outputs/reports/.../report.md`).\n- Following a nested artifact link or stepping back updates the bound `artifact` target; closing emits `null`.",
+      "Displays one run artifact resolved through the platform chat host, with nested artifact trail navigation, download, and customizable preview slots; bind `artifact` to `AgentChat` or any panel state.\n\n- Accepts a serializable `{ sessionId, runId, path, title? }` target and resolves the artifact metadata and content through the signed-in user's chat host client.\n- Supports both inline layout containers and resizable side-panel presentation (`inline`), optional header bar (`showHeader`), and `#artifact`, `#artifact-actions`, and `#artifact-link` slots.\n- Optionally bind `sessionTarget` (`platform:AgentSession`) and declare `downloadReportPdf` and `createReportDashboard` operations against it to show Download PDF and Create dashboard buttons in the header bar when previewing a report (`outputs/reports/.../report.md`). Pass `createPpt(message)` through `:values` only when the active agent carries the report skill to also show Create PPT in the report preview header bar.\n- Following a nested artifact link or stepping back updates the bound `artifact` target; closing emits `null`.",
     effects: "Reads the bound artifact metadata and file content through the agent platform as the signed-in user, and writes only the panel's optional `artifact` state unless report operations are declared.",
     data: {},
     inputs: {
@@ -208,7 +198,7 @@ const components: readonly ComponentMetadata[] = [
     outputs: {
       artifact: { kind: "json" },
     },
-    configProps: ["showHeader", "inline", "artifactRenderers", "continueConversation"],
+    configProps: ["showHeader", "inline", "artifactRenderers", "continueConversation", "createPpt"],
   }),
   defineComponentMeta({
     componentId: "AgentPicker",
@@ -453,7 +443,7 @@ const components: readonly ComponentMetadata[] = [
     configProps: [
       "fixedFields", "initialValues", "layout", "labelPosition", "labelWidth", "actions", "presentation", "groups", "cardColumns",
       "activeGroup", "allowStepJump", "unassignedFields", "showToc", "columns", "showChangeSummary", "emptyText",
-      "changeSummaryTitle", "submitLabel", "persistDraft", "unsavedSwitchMode", "disabled",
+      "changeSummaryTitle", "submitLabel", "persistDraft", "unsavedSwitchMode", "mode", "disabled",
     ],
   }),
   defineComponentMeta({
@@ -482,6 +472,7 @@ const components: readonly ComponentMetadata[] = [
     exportName: "OperationButton",
     role: "control",
     group: "action",
+    omitInReadOnlyHost: true,
     meaning:
       "Runs one declared platform operation or customer business Action on an object, on a checked list, or with no target; use for writes and batch actions.\n\n- It shows and runs the operation as its owner admits it now, never a copy of what the page knew when the panel was written. Set `iconOnly` with an `icon` to show a compact action. Its surface label supplies the hover title and accessible name. When the owner marks the operation unavailable and `hideWhenUnavailable` is false, the button stays disabled and shows the owner's reason in a hover/focus tooltip.\n- When the owner declares editable inputs, a click collects and validates them in a parameter dialog first; an operation without editable parameters runs straight away. `initialValues` fills that dialog with values the reader may change (such as a question taken from the record on the page), while `parameters` are fixed and skip the dialog once every required input is given.\n- The outcome is reported where the reader is looking: one message for a single write, item by item beside a batch, and a refusal or failure beside the button. A read that answers with a top-level message is said in the owner's words too.\n- What a write removed is let go of by the panel: a selection holding it is cleared and a checked list drops it.",
     effects: "Runs the named operation as the reader, as its owner admits it now.",
@@ -489,8 +480,8 @@ const components: readonly ComponentMetadata[] = [
     // The button reads no datum: its operation is the projection's, described by its owner as admitted now.
     data: {},
     configProps: [
-      "operation", "type", "plain", "text", "showBatchCount", "icon", "iconOnly", "parameters", "initialValues", "label", "labelKey", "size",
-      "disabled", "hideWhenUnavailable", "showResult", "notifySuccess",
+      "operation", "triggerOnly", "link", "tooltipPlacement", "type", "plain", "text", "showBatchCount", "icon", "iconOnly", "parameters", "initialValues", "label", "labelKey", "size",
+      "disabled", "loading", "hideWhenUnavailable", "showResult", "notifySuccess",
     ],
     parts: [
       { selector: ".sdk-operation-button", description: "Root wrapper of the operation button projection." },
@@ -516,6 +507,7 @@ const components: readonly ComponentMetadata[] = [
     exportName: "FileUploadControl",
     role: "control",
     group: "action",
+    omitInReadOnlyHost: true,
     meaning:
       "Validates, uploads and runs a declared file-upload operation on the file the reader picks; use for file imports and single-file Actions.\n\n- The operation is the projection's and its owner must declare upload inputs (`uploads[]`): the control checks the picked file's kind and size against that declaration, stages it with the resolved target, and runs the operation once with it. When an operation declares multiple upload inputs, set `input` to select the target input pointer. When the owner marks the operation unavailable, the trigger stays disabled and shows the owner's reason in a hover/focus tooltip.\n- An owner refusal is the panel's to follow up: the control hands back the host's response and the staged file's receipt and stops there.\n- It reads no datum: the operation's owner describes it as admitted now.",
     effects: "Uploads the picked file for the named operation and runs it as the reader, as its owner admits it now.",
@@ -557,7 +549,7 @@ const components: readonly ComponentMetadata[] = [
     role: "control",
     group: "form",
     meaning:
-      "Picks multiple items to add from the bound type's options or records inside a centered dialog with search, checkboxes and a count-bearing confirm button; use for every 'pick items to add' flow instead of hand-writing a dialog.\n\n- Search is automatic with no configuration: a complete list returned by the owner is filtered in memory, while a truncated list (`total > loaded`, `hasMore`, or `nextCursor`) sends the query to the owner (`keyword` on `options`, or `keyword`/`search` on `rows`) and shows a notice asking the reader to search to narrow results.\n- Items already in `selected` are pre-checked on open, unavailable items stay listed with disabled checkboxes and their `disabledReason` inline in the secondary description (never a hover tooltip), and Confirm stays disabled until the selection differs from when the dialog opened.\n- Agents share the same path (standard 2.4.2): `open` and `selected` bind to public panel state so an agent can inspect or update them; when confirming triggers an owner write (such as adding members or policies), the panel invokes a registered panel operation whose parameter reads from `selected` so human confirm and agent `page_action` run the same operation (`PickerDialog` never calls owners directly); when confirming writes into a form field (such as agent skills), agents fill the form directly without going through the dialog.\n- Placement-specific controls (such as a shared grant level) go in `#extra`, backed by the panel's own state. No pagination, inline creation, or tree view.",
+      "Picks multiple items to add from the bound type's options or records inside a centered dialog with search, checkboxes and a count-bearing confirm button; use for every 'pick items to add' flow instead of hand-writing a dialog.\n\n- Search is automatic with no configuration: a complete list returned by the owner is filtered in memory, while a truncated list (`total > loaded`, `hasMore`, or `nextCursor`) sends the query to the owner (`keyword` on `options`, or `keyword`/`search` on `rows`) and shows a notice asking the reader to search to narrow results.\n- 'Select all current results' adds every enabled item already loaded in the current filtered result without fetching hidden pages; it is unavailable while the current result is truncated, and selections outside the current result are preserved.\n- Items already in `selected` are pre-checked on open, unavailable items stay listed with disabled checkboxes and their `disabledReason` inline in the secondary description (never a hover tooltip), and Confirm stays disabled until the selection differs from when the dialog opened.\n- Agents share the same path (standard 2.4.2): `open` and `selected` bind to public panel state so an agent can inspect or update them; when confirming triggers an owner write (such as adding members or policies), the panel invokes a registered panel operation whose parameter reads from `selected` so human confirm and agent `page_action` run the same operation (`PickerDialog` never calls owners directly); when confirming writes into a form field (such as agent skills), agents fill the form directly without going through the dialog.\n- Placement-specific controls (such as a shared grant level) go in `#extra`, backed by the panel's own state. No pagination, inline creation, or tree view.",
     effects:
       "Reads the bound type's `options` or `rows` datum as the reader when opened (and on owner search when truncated), writes only the bound `open` and `selected` panel states on close/confirm, and never invokes owner write operations directly.",
     bindsElement: ["PlatformObjectType:*", "ObjectType:*"],
@@ -797,7 +789,7 @@ const components: readonly ComponentMetadata[] = [
       "Switches one declared scalar panel state between mutually exclusive options — the owner's own counts, or a fixed set; use for a compact filter or view switch. A set larger than the visible limit collapses the rest into a More dropdown whose trigger shows the selected one, and it binds no ontology element.",
     data: { counts: { results: ["panelGroupCounts"], required: false } },
     outputs: { value: { kind: "scalar", type: "string" } },
-    configProps: ["options", "state", "modelValue", "defaultValue", "ariaLabel", "ariaLabelKey", "maxVisible", "disabled"],
+    configProps: ["options", "state", "modelValue", "defaultValue", "ariaLabel", "ariaLabelKey", "maxVisible", "disabled", "floating"],
   }),
   defineComponentMeta({
     componentId: "TwoPaneLayout",
@@ -867,6 +859,20 @@ const components: readonly ComponentMetadata[] = [
       "Draws an application's navigation menu from the entries its frame admits, marking the one the reader is on; use inside an application frame panel.\n\n- It reads the admitted entries and the current entry from the panel host, and navigates through the host too, unless the placement takes the selection over itself.\n- On a narrow screen the same menu becomes a compact selector, where a per-row suffix is plain text and nothing else.\n- What a row shows beside its label is the page's to place, not the menu's: trailing projections keep their own members.",
     effects: "Navigates within the platform through the panel host when the reader selects a menu entry; reads no business data itself.",
     configProps: ["title", "groups", "itemTrailingText", "icons", "foot", "activeId", "ariaLabel", "autoNavigate"],
+  }),
+  defineComponentMeta({
+    componentId: "EntryLink",
+    module: "@ontomato/sdk/base",
+    exportName: "EntryLink",
+    role: "control",
+    group: "layout",
+    meaning:
+      "Links to a platform entry or referenced object only when the current reader can open that entry; renders non-clickable plain text (or omits itself with `hideWhenUnavailable`) otherwise.",
+    effects: "Navigates through the panel host when clicked; reads only the platform's loaded navigation catalogue.",
+    configProps: [
+      "to", "reference", "targetPath", "targetPaths", "label", "appearance", "buttonType", "buttonSize",
+      "hideWhenUnavailable", "disabled", "stopPropagation",
+    ],
   }),
   defineComponentMeta({
     componentId: "TypedValue",
@@ -1080,7 +1086,7 @@ const components: readonly ComponentMetadata[] = [
     role: "presentation",
     group: "content",
     meaning:
-      "Shows one object's text — Markdown, code, a CSV or TSV table, a diff, or paged segments of a longer file — as its owner's reads return it; use for a file or text viewer on a projection.\n\n- One source at a time and one page at a time: a list of sources is drawn as chips, and each More reads the next page of the chosen one.\n- What the text is drawn as follows its own name unless the placement says otherwise; without a recognisable extension it is drawn as preformatted text rather than guessed at.\n- Its active source, anchor and path are read as well as written, so two readers on one page keep one open and a relative Markdown link opens in place.\n- Which sources exist is the owner's read's decision: an issue's cited sources lists only those.",
+      "Shows one object's text — Markdown, code, a CSV or TSV table, a diff, or paged segments of a longer file — as its owner's reads return it; use for a file or text viewer on a projection.\n\n- One source at a time and one page at a time: a list of sources is drawn as chips, and each More reads the next page of the chosen one.\n- What the text is drawn as follows its own name unless the placement says otherwise; without a recognisable extension it is drawn as preformatted text rather than guessed at.\n- When a whole-record file marks `binaryField` (`binary` by default) as true, it shows a localized binary-file notice and optional `#binary-actions` slot (for example a file download button) instead of text.\n- Its active source, anchor and path are read as well as written, so two readers on one page keep one open and a relative Markdown link opens in place.\n- Which sources exist is the owner's read's decision: an issue's cited sources lists only those.",
     effects: "Reads the owner's sources, pages and records as the reader; it writes only the panel's own state.",
     bindsElement: ["PlatformObjectType:*", "ObjectType:*"],
     data: {
@@ -1094,7 +1100,7 @@ const components: readonly ComponentMetadata[] = [
       activeAnchor: { kind: "scalar", type: "string" },
       activePath: { kind: "scalar", type: "string" },
     },
-    configProps: ["textField", "format", "pathField", "anchor", "moreLabel", "closeLabel", "emptyText"],
+    configProps: ["textField", "binaryField", "binaryText", "format", "pathField", "anchor", "moreLabel", "closeLabel", "emptyText"],
   }),
   defineComponentMeta({
     componentId: "AnnotatedCode",
@@ -1131,6 +1137,7 @@ const components: readonly ComponentMetadata[] = [
     exportName: "ConversationEntry",
     role: "control",
     group: "conversation",
+    omitInReadOnlyHost: true,
     meaning:
       "Places a way into a conversation with a platform agent — a button, or an embedded prompt box — from a panel member; use to start or hand off an agent chat.\n\n- As a button it asks the platform host to open the page's composer with what the member declares, so the conversation itself stays the shell's; embedded, it draws the platform's inline composer and serves the page's other triggers while mounted.\n- Nothing is sent that the reader did not mean: an empty prefill is not submitted, and a fresh conversation is a choice the member declares rather than a default.\n- The composer's agent choice is the platform's standard picker; a page whose composer skin differs supplies its own through a slot.",
     effects: "Applies the declared conversation behavior on click. In inline mode, sends the reader's typed prompt to the platform agent counter.",
@@ -1181,7 +1188,7 @@ const components: readonly ComponentMetadata[] = [
     data: {
       record: { results: ["panelRecord"], required: true },
       orgShares: { results: ["panelRecordList"], required: false },
-      managementGroups: { results: ["panelRecordList"], required: false },
+      managementOperations: { results: ["panelRecordList"], required: false },
       subjectData: { results: ["panelRecordList"], required: false },
       managedData: { results: ["panelRecordList"], required: false },
       effectiveData: { results: ["panelRecordList"], required: false },
@@ -1195,17 +1202,18 @@ const components: readonly ComponentMetadata[] = [
     role: "control",
     group: "detail",
     meaning:
-      "Unified Permissions tab shared by every governable object detail panel. Renders domain-wide access, author/built-in rows, policy grants with role/user impact and entry provenance, and an Add-to-Policy dialog backed directly by the authorization owner.",
+      "Unified Permissions tab shared by every governable object detail panel. Renders domain-wide access, creator/coauthors (with coauthor management and inherited app authors), policy grants with role/user impact and entry provenance, and Add-to-Policy / Manage-Coauthors dialogs backed directly by the authorization owner.",
     effects:
-      "Reads the bound `detail` datum (`objectPermissions`) as the reader and dispatches permission changes through the bound `change` operation (`permissionPolicies.changeObjectPermission`).",
+      "Reads the bound `detail` datum (`objectPermissions`) and optional `members` datum (`platform:User.memberOptions`), dispatches permission changes through `change` (`permissionPolicies.changeObjectPermission`), and updates coauthors through `coauthors` (`objectCoauthors.update`).",
     bindsElement: ["PlatformObjectType:*"],
     data: {
       detail: { results: ["platform:PermissionPolicy/ObjectPermissions"], required: true },
+      members: { results: ["panelOptionList"], required: false },
     },
     readOnlyOutputs: {
       status: { kind: "scalar", type: "string" },
     },
-    configProps: ["policyDetailPath", "changeOperation"],
+    configProps: ["policyDetailPath", "changeOperation", "coauthorsOperation"],
   }),
   defineComponentMeta({
     componentId: "ProductAssetGraph",

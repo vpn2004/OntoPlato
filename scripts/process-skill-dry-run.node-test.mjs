@@ -35,14 +35,13 @@ test("process operator run --dry-run never authenticates or executes", () => {
   assert.doesNotMatch(result.stderr, /连不上|登录失败/);
 });
 
-test("process admin action-trial --dry-run sends POST /action/trial without authenticating", () => {
+test("process admin wf-save --dry-run sends POST /workflow/save without authenticating", () => {
   const result = spawnSync(
     process.execPath,
     [
       adminClient,
-      "action-trial",
-      "act-1",
-      '{"sample":{"objDatas":[{"className":"task","rows":[{"id":"t-1"}]}],"relDatas":[],"vectorDatas":[]},"parameters":{"task_id":"t-1"}}',
+      "wf-save",
+      '{"name":"请假审批","runClassName":"leave_request","steps":[]}',
       "--dry-run",
     ],
     {
@@ -62,9 +61,8 @@ test("process admin action-trial --dry-run sends POST /action/trial without auth
 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /"dryRun": true/);
-  assert.match(result.stdout, /"path": "\/action\/trial"/);
-  assert.match(result.stdout, /"id": "act-1"/);
-  assert.match(result.stdout, /"task_id": "t-1"/);
+  assert.match(result.stdout, /"path": "\/workflow\/save"/);
+  assert.match(result.stdout, /"runClassName": "leave_request"/);
   assert.doesNotMatch(result.stderr, /连不上|登录失败/);
 });
 
@@ -91,13 +89,13 @@ test("process admin domain check --dry-run uses the unified Praxis route", () =>
   assert.doesNotMatch(result.stderr, /连不上|登录失败/);
 });
 
-test("process admin concept component writes stay local in dry-run", () => {
+test("process admin trigger-create stays local in dry-run", () => {
   const result = spawnSync(
     process.execPath,
     [
       adminClient,
-      "object-type-create",
-      '{"className":"leave_request","primaryKeyName":"id","showName":"请假申请","classDesc":"员工申请"}',
+      "trigger-create",
+      '{"title":"巡检","content":{"source":{"kind":"schedule"},"activation":{"kind":"workflow","id":"wf-1"}}}',
       "--dry-run",
     ],
     {
@@ -113,8 +111,8 @@ test("process admin concept component writes stay local in dry-run", () => {
   );
 
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /"path": "\/ontology\/model\/object-type\/create"/);
-  assert.match(result.stdout, /"className": "leave_request"/);
+  assert.match(result.stdout, /"path": "\/platform\/triggers\?enabled=false"/);
+  assert.match(result.stdout, /"title": "巡检"/);
   assert.doesNotMatch(result.stderr, /连不上|登录失败/);
 });
 
@@ -368,8 +366,8 @@ test("process admin verify checks actual generated workflow MetricViews instead 
         }));
       } else if (req.url === "/workflow/grants") {
         res.end(JSON.stringify({ success: true, data: [{ roleCode: "APPROVER", inForce: true }] }));
-      } else if (req.url === "/workflow/subjects") {
-        res.end(JSON.stringify({ success: true, data: [{ id: "u-1", roleIds: ["r-1"] }] }));
+      } else if (req.url === "/platform/governance/members") {
+        res.end(JSON.stringify({ members: [{ id: "u-1", roleIds: ["r-1"] }] }));
       } else if (req.url === "/role/getRoleInfoPage") {
         res.end(JSON.stringify({ success: true, data: { records: [{ id: "r-1", roleName: "APPROVER" }] } }));
       } else if (req.url === "/metricView/queryList") {
@@ -433,8 +431,9 @@ test("process admin metric-set-status sends the first-publication audience", asy
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const env = { OA_BASE: `http://127.0.0.1:${server.address().port}`, ONTOMATO_TK: "test-token" };
-  const run = (...args) => runClientAsync(adminClient, ["metric-set-status", "mv-1", "PUBLISHED", ...args], env);
+  const env = { ONTOMATO_ONTOLOGY_URL: `http://127.0.0.1:${server.address().port}`, ONTOMATO_TK: "test-token" };
+  const capClient = "skills/zh/ontoplato-capability-builder/scripts/capability.mjs";
+  const run = (...args) => runClientAsync(capClient, ["metric-view", "publish", "mv-1", ...args], env);
 
   try {
     const refused = await run();

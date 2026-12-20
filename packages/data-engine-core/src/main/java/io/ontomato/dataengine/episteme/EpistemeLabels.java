@@ -14,6 +14,8 @@ public final class EpistemeLabels {
         Map.entry("episteme_qa", "知识问答记录"), Map.entry("episteme_article", "知识条目"),
         Map.entry("episteme_proposal", "知识提案"), Map.entry("episteme_evaluation", "知识评测题"), Map.entry("episteme_evaluation_run", "知识评测结果"));
     private static final Map<String, String> FIELDS = Map.ofEntries(
+        Map.entry("scope_type", "知识范围类型"), Map.entry("organization_id", "所属部门"), Map.entry("include_descendants", "包含下级部门"),
+        Map.entry("access_json", "共享权限"), Map.entry("document_ids", "场景文档"),
         Map.entry("connector_id", "连接器"), Map.entry("source_id", "同步来源"), Map.entry("external_id", "外部标识"),
         Map.entry("scope_json", "订阅范围"), Map.entry("object_refs_json", "变化关联对象"), Map.entry("synced_at", "同步时间"),
         Map.entry("subscription_id", "知识订阅"), Map.entry("change_id", "知识变化"), Map.entry("model_snapshot", "抽取模型快照"),
@@ -24,6 +26,7 @@ public final class EpistemeLabels {
         Map.entry("sources_json", "证据引用"), Map.entry("reviewed_by", "审阅人"), Map.entry("human_edited", "经人工修订"),
         Map.entry("evaluation_id", "评测题"), Map.entry("result_json", "评测结果"), Map.entry("configuration_json", "执行配置"),
         Map.entry("payload", "操作参数"), Map.entry("idempotency_key", "幂等标识"), Map.entry("id", "标识"), Map.entry("title", "名称"), Map.entry("owner_id", "责任人标识"),
+        Map.entry("deleted_at", "删除时间"), Map.entry("deleted_by", "删除人"),
         Map.entry("labels", "敏感标签"), Map.entry("state", "状态"), Map.entry("space_id", "所属知识空间"),
         Map.entry("document_id", "所属文档"), Map.entry("version_id", "所属版本"), Map.entry("passage_id", "证据段落"),
         Map.entry("document_type", "文档类型"), Map.entry("current_version_id", "当前生效版本"),
@@ -31,7 +34,7 @@ public final class EpistemeLabels {
         Map.entry("effective_to", "失效时间"), Map.entry("review_at", "复审日期"), Map.entry("revision", "修订号"), Map.entry("updated_at", "更新时间"),
         Map.entry("filename", "文件名称"), Map.entry("mime", "媒体类型"), Map.entry("file_hash", "文件摘要"),
         Map.entry("media_ref", "原文件引用"), Map.entry("version_no", "版本号"), Map.entry("parse_revision", "解析修订号"),
-        Map.entry("parser_version", "解析器版本"), Map.entry("processing_state", "处理状态"), Map.entry("processing_error_code", "处理失败码"), Map.entry("run_ref", "入库运行"),
+        Map.entry("parser_version", "解析器版本"), Map.entry("chunking_json", "切片设置"), Map.entry("target_document_id", "目标文档"), Map.entry("note", "关系说明"), Map.entry("processing_state", "处理状态"), Map.entry("processing_error_code", "处理失败码"), Map.entry("run_ref", "入库运行"),
         Map.entry("created_by", "创建人"), Map.entry("created_at", "创建时间"), Map.entry("ordinal", "段落顺序"),
         Map.entry("text", "正文"), Map.entry("content_hash", "内容摘要"), Map.entry("heading_path", "标题路径"),
         Map.entry("location", "原文位置"), Map.entry("lineage_id", "段落沿革标识"), Map.entry("target_domain", "关联业务域"),
@@ -46,7 +49,10 @@ public final class EpistemeLabels {
     public static String operation(String key) { return switch (key) {
         case "save-source" -> "维护同步来源"; case "save-source-item" -> "登记来源同步";
         case "save-subscription" -> "维护知识订阅"; case "ack-change" -> "标记知识通知已读";
-        case "save-space" -> "维护知识空间"; case "register" -> "登记文档版本"; case "update-document" -> "更新文档信息";
+        case "save-document-relation" -> "维护文档关系";
+        case "move-document" -> "移动知识文档";
+        case "delete-document" -> "删除知识文档"; case "restore-document" -> "恢复知识文档";
+        case "save-space" -> "维护知识空间"; case "delete-space" -> "删除知识空间"; case "register" -> "登记文档版本"; case "update-document" -> "更新文档信息";
         case "submit-parsed" -> "解析文档与切分段落"; case "submit-extracted" -> "抽取提及与文档声称";
         case "index" -> "构建检索索引"; case "review" -> "审阅知识关联"; case "publish" -> "发布文档版本";
         case "offline" -> "下线知识文档"; case "save-term" -> "维护业务术语"; case "feedback" -> "提交知识反馈";

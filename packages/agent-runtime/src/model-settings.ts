@@ -76,13 +76,13 @@ export class RuntimeModelSettings {
     await this.write(c, domain, settings);
     await c.query(`INSERT INTO ${this.store.table("model_migration")} (domain_id,references_map) VALUES($1,$2::jsonb)
       ON CONFLICT(domain_id) DO NOTHING`, [domain, JSON.stringify(migrated?.mapping.references ?? {})]);
-    if (migrated) runtimeLogger.info("model settings migrated", { domainId: domain, discardedKeyCount: migrated.discardedKeys });
+    if (migrated) runtimeLogger.info(`model settings migrated domainId=${domain} discardedKeyCount=${migrated.discardedKeys}`);
     return settings;
   }
   private read(domain: string) { return this.store.transaction(c => this.current(c, domain)); }
   private projection(data: ModelSettingsWrite): ModelSettingsData {
     const descriptions = Object.fromEntries(Object.entries(data.models).flatMap(([name, model]) => {
-      if (model.type === "embedding") return [];
+      if (model.type !== "chat") return [];
       const { provider, apiBase } = data.connections[model.connection]!;
       return [[name, describe(provider, apiBase, model)]];
     }));
@@ -101,6 +101,7 @@ export class RuntimeModelSettings {
     const data = await this.read(domain);
     const models = Object.entries(data.models).map(([name, model]): ModelOption => {
       if (model.type === "embedding") return { name, type: model.type, dimensions: model.dimensions };
+      if (model.type === "rerank") return { name, type: model.type };
       const { provider, apiBase } = data.connections[model.connection]!;
       const { levels, capabilities } = describe(provider, apiBase, model);
       // The same judgment as a resolved model's supportsVision.
@@ -140,6 +141,7 @@ export class RuntimeModelSettings {
       const row = await gateway.preview(entry, "embeddings", signal);
       return { preview: [{ endpoint: "embeddings", ...row }] };
     }
+    if (model.type === "rerank") return { preview: [] };
     const description = describe(connection.provider, connection.apiBase, model);
     if (!preview || description.wireError) return { description, preview: [] };
 
@@ -180,6 +182,53 @@ export class RuntimeModelSettings {
       return this.projection(data);
     });
   }
+  async inferenceStatus(domain: string): Promise<{
+    chat: {
+      configured: boolean;
+      model?: string;
+      contextWindow?: number;
+      maxOutputTokens?: number;
+      supportsVision?: boolean;
+      supportsReasoning?: boolean;
+    };
+    embedding: {
+      configured: boolean;
+      model?: string;
+      dimensions?: number;
+    };
+  }> {
+    const data = await this.read(domain);
+    const chatModel = configuredModel(data, data.defaultModel, "chat");
+    const embeddingModel = configuredModel(data, data.embeddingModel, "embedding");
+    let chat: {
+      configured: boolean;
+      model?: string;
+      contextWindow?: number;
+      maxOutputTokens?: number;
+      supportsVision?: boolean;
+      supportsReasoning?: boolean;
+    } = { configured: false };
+    if (chatModel && data.defaultModel && data.connections[chatModel.connection]) {
+      const connection = data.connections[chatModel.connection]!;
+      const info = describe(connection.provider, connection.apiBase, chatModel);
+      chat = {
+        configured: true,
+        model: data.defaultModel,
+        contextWindow: chatModel.contextWindow ?? DEFAULT_CHAT_CONTEXT_WINDOW,
+        ...(chatModel.maxOutputTokens !== undefined ? { maxOutputTokens: chatModel.maxOutputTokens } : {}),
+        supportsVision: info.capabilities.includes("vision"),
+        supportsReasoning: info.capabilities.includes("reasoning"),
+      };
+    }
+    const embedding = embeddingModel && data.embeddingModel && data.connections[embeddingModel.connection]
+      ? {
+        configured: true,
+        model: data.embeddingModel,
+        dimensions: embeddingModel.dimensions,
+      }
+      : { configured: false };
+    return { chat, embedding };
+  }
   async resolve(domain: string, name: string | null | undefined, kind: "embedding"): Promise<ResolvedEmbeddingModel>;
   async resolve(domain: string, name?: string | null, kind?: "chat", selection?: ReasoningSelection): Promise<ResolvedChatModel>;
   async resolve(domain: string, name?: string | null, kind: "chat" | "embedding" = "chat", selection?: ReasoningSelection): Promise<ResolvedModel> {
@@ -191,6 +240,13 @@ export class RuntimeModelSettings {
     // Following the domain default model follows its reasoning level, whatever level the selection holds.
     return this.resolveConfigured(chosen!, model.connection, data.connections[model.connection]!, model,
       name == null ? data.defaultReasoningLevel : selection);
+  }
+  async resolveRerank(domain: string): Promise<import("./model").ResolvedRerankModel> {
+    const data = await this.read(domain);
+    const entry = Object.entries(data.models).find(([, model]) => model.type === "rerank");
+    if (!entry) throw new RuntimeError(422, "MODEL_NOT_CONFIGURED", "No rerank model is configured");
+    const [name, model] = entry;
+    return this.resolveConfigured(name, model.connection, data.connections[model.connection]!, model) as import("./model").ResolvedRerankModel;
   }
   /**
    * Resolves a chat model for direct completion. When preferLowest is true and no explicit

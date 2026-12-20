@@ -1,7 +1,6 @@
 package io.ontomato.dataengine.schedules;
 
 import static io.ontomato.dataengine.schedules.ScheduleJson.*;
-import static io.ontomato.dataengine.service.authorization.CapabilityDefinitions.access;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.ontomato.dataengine.bean.action.Action;
@@ -18,8 +17,7 @@ import io.ontomato.dataengine.service.WorkflowService;
 import io.ontomato.dataengine.service.authorization.ActionAuthorization;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.Standalone;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.SubjectContext;
-import io.ontomato.dataengine.service.authorization.AuthorizationTypes.Verb;
-import io.ontomato.dataengine.service.authorization.CapabilityDefinitions;
+import io.ontomato.dataengine.service.authorization.WorkflowStartAuthorization;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -28,7 +26,6 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -39,7 +36,7 @@ class TriggerCapabilities {
   private final ActionService actions;
   private final ActionAuthorization actionAccess;
   private final WorkflowService workflows;
-  private final CapabilityDefinitions definitions;
+  private final WorkflowStartAuthorization workflowStart;
   private final URI praxisBase;
   private final URI praxisRuns;
   private final URI praxisMailbox;
@@ -47,12 +44,12 @@ class TriggerCapabilities {
   private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
   TriggerCapabilities(ActionService actions, ActionAuthorization actionAccess, WorkflowService workflows,
-      CapabilityDefinitions definitions, @Value("${ONTOPRAXIS_BASE_URL:http://127.0.0.1:18600}") String praxis,
+      WorkflowStartAuthorization workflowStart, @Value("${ONTOPRAXIS_BASE_URL:http://127.0.0.1:18600}") String praxis,
       @Value("${ONTOPRAXIS_ADMIN_TOKEN:}") String praxisToken) {
     this.actions = actions;
     this.actionAccess = actionAccess;
     this.workflows = workflows;
-    this.definitions = definitions;
+    this.workflowStart = workflowStart;
     this.praxisBase = URI.create(praxis.replaceAll("/+$", ""));
     this.praxisRuns = praxisBase.resolve("/runs");
     this.praxisMailbox = praxisBase.resolve("/agent-mailbox/items");
@@ -61,10 +58,6 @@ class TriggerCapabilities {
 
   private static ScheduleException missing() {
     return new ScheduleException(422, "TARGET_UNAVAILABLE", "The trigger target is missing or not published");
-  }
-
-  private static ScheduleException denied() {
-    return new ScheduleException(403, "PERMISSION_DENIED", "The member cannot use the trigger target");
   }
 
   private Action action(TaskDefinition definition, String domain, String locale) {
@@ -102,28 +95,31 @@ class TriggerCapabilities {
   }
 
   void authorize(TaskDefinition definition, User user, String locale) {
-    var subject = definitions.subject(user);
     if ("action".equals(definition.activation().kind())) {
+      var subject = actionAccess.subject(user);
       try {
         actionAccess.requireExecution(subject, action(definition, user.getDomainId(), locale),
             new Standalone(), ExecutionTarget.LIVE);
       } catch (ActionAuthorization.Denied refused) {
         throw new ScheduleException(403, "PERMISSION_DENIED", refused.getMessage());
       }
-    } else if ("workflow".equals(definition.activation().kind())
-        && !definitions.allows(subject, access(workflow(definition, user.getDomainId()), Verb.USE))) {
-      throw denied();
+    } else if ("workflow".equals(definition.activation().kind())) {
+      var decision = workflowStart.decide(user.getId(), workflow(definition, user.getDomainId()), locale);
+      if (!decision.allowed()) {
+        throw new ScheduleException(403, "PERMISSION_DENIED", decision.reason());
+      }
     }
   }
 
   JsonNode targets(SubjectContext subject) {
     String domain = subject.identity().domainId();
+    String userId = subject.asJavaUser().identity().userId();
     return object("actions", actions.queryList(Action.STATUS_PUBLISHED, null, null, domain).stream()
         .filter(action -> action.getFunction() == null || !Parameter.hasFileParameter(action.getFunction().getParameters()))
         .filter(action -> actionAccess.standalone(subject, action, ExecutionTarget.LIVE).admitted())
         .map(action -> object("id", action.getId(), "name", action.getName(), "description", action.getDescription())).toList(),
         "workflows", workflows.queryList(Workflow.STATUS_ACTIVE, domain).stream()
-        .filter(workflow -> definitions.allows(subject, access(workflow, Verb.USE)))
+        .filter(workflow -> workflowStart.allows(userId, workflow))
         .map(workflow -> object("id", workflow.getId(), "name", workflow.getName(), "description", workflow.getDescription())).toList());
   }
 
@@ -184,10 +180,7 @@ class TriggerCapabilities {
       throw new ScheduleException(401, "UNAUTHENTICATED", text(body, "error"));
     if (response.statusCode() >= 300) return failed("start_failed", text(body, "error"));
     String runId = dispatchedPraxisId(praxisId, body);
-    var running = ScheduleForms.execution("running");
-    running.set("handle", object("workflowRunId", runId));
-    running.set("executionDetails", object("workflowRunId", runId));
-    return running;
+    return workflowRunState(runId, body);
   }
 
   private static String dispatchedPraxisId(UUID expected, JsonNode body) {
@@ -261,20 +254,57 @@ class TriggerCapabilities {
       throw new ScheduleException(404, "WORKFLOW_RUN_NOT_FOUND", "Workflow run was not found");
     if (response.statusCode() >= 300)
       throw new ScheduleException(503, "DEPENDENCY_UNAVAILABLE", text(body, "error"));
+    return workflowRunState(runId, body);
+  }
+
+  /**
+   * A workflow start and a status read return the same Praxis RunRecord. A synchronously executed
+   * first step may already have failed before the start response arrives, so both paths classify
+   * the returned state with the same terminal rules.
+   */
+  private static JsonNode workflowRunState(String runId, JsonNode body) {
     String status = body.path("status").asText();
-    if (Set.of("completed", "failed", "cancelled").contains(status)) {
-      var state = switch (status) {
-        case "completed" -> ScheduleForms.execution("completed");
-        case "cancelled" -> ScheduleForms.execution("cancelled");
-        default -> failed("workflow_failed", text(body, "error"));
-      };
-      state.set("executionDetails", object("workflowRunId", runId));
-      return state;
-    }
-    var state = ScheduleForms.execution("running");
-    state.set("handle", object("workflowRunId", runId));
+    var state = switch (status) {
+      case "completed" -> ScheduleForms.execution("completed");
+      case "cancelled" -> ScheduleForms.execution("cancelled");
+      case "failed" -> failed("workflow_failed", failureMessage(body, "Workflow run failed"));
+      default -> ScheduleForms.execution("running");
+    };
+    if (!List.of("completed", "failed", "cancelled").contains(status))
+      state.set("handle", object("workflowRunId", runId));
     state.set("executionDetails", object("workflowRunId", runId));
     return state;
+  }
+
+  /**
+   * Praxis records a failed service step on its WorkItem while the Run-level error stays null.
+   * Prefer the Run error when present, then use failed execution details and a stable fallback.
+   */
+  private static String failureMessage(JsonNode body, String fallback) {
+    String message = errorMessage(body.get("error"));
+    if (message != null) return message;
+    for (String field : List.of("workItems", "nodes", "steps")) {
+      for (JsonNode item : body.path(field)) {
+        if ("failed".equals(item.path("status").asText())) {
+          message = errorMessage(item.get("error"));
+          if (message != null) return message;
+        }
+      }
+    }
+    return fallback;
+  }
+
+  private static String errorMessage(JsonNode error) {
+    if (error == null || error.isNull()) return null;
+    if (error.isTextual()) {
+      String text = error.asText().trim();
+      return text.isEmpty() ? null : text;
+    }
+    if (error.isObject()) {
+      String message = errorMessage(error.get("message"));
+      return message != null ? message : errorMessage(error.get("code"));
+    }
+    return null;
   }
 
   JsonNode agentMailboxStatus(
@@ -307,7 +337,7 @@ class TriggerCapabilities {
     var state = switch (status) {
       case "completed" -> ScheduleForms.execution("completed");
       case "cancelled" -> ScheduleForms.execution("cancelled");
-      default -> failed("agent_mailbox_failed", text(body, "error"));
+      default -> failed("agent_mailbox_failed", failureMessage(body, "Agent mailbox execution failed"));
     };
     state.set("executionDetails", object("agentMailboxItemId", itemId, "status", status));
     return state;

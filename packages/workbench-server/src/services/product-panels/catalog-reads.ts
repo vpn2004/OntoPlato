@@ -1,3 +1,5 @@
+import { unmappedInputRefusal } from "./operation-bindings";
+import { parseComponentReference } from "@ontomato/contracts/component-reference";
 import { panelReadParameterSchemas } from "@ontomato/contracts/panel-projection";
 import { productPanelCatalogQuerySchema } from "@ontomato/contracts/product-catalog-query";
 import { principalDirectoryResponseSchema, type PrincipalDirectoryRequest } from "@ontomato/contracts/principal-directory";
@@ -51,11 +53,11 @@ import {
   catalogueAuthorCandidates, cataloguePanel, currentProductUsedBy, listCurrentProductNames, listCurrentProductRecords, listCurrentPanelsInRanges, listCurrentProducts, listCurrentProjectionsInRanges, listPanelPickerInRange, listProjectionFilterFacets, listUnavailablePanels,
   readCataloguePanel, readProjectionFilterFacets, readScopedPanelNames, readScopedProjectionNames, readScopedProjectionSummaries, readUnavailablePanels, requireCataloguePanelInRanges,
 } from "./catalog";
-import { currentDefinition, currentProductVisibility, type DefinitionVisibilityRange, type ProductUseRanges } from "./access";
+import { definitionVisibleInRange, currentDefinition, currentProductVisibility, type DefinitionVisibilityRange, type ProductUseRanges } from "./access";
 import { panelDefinition, projectionDefinition } from "./render-definitions";
 import { readAuthorComponentCatalogue, readAuthorComponentCatalogueInRange } from "./component-catalogue";
 import { loadCurrentProduct, readCurrentContentInRange, readCurrentPanel, readCurrentProjection } from "./current";
-import { panelUsersInRange, panelsUsingPanelInRange, panelsUsingProjection, panelsUsingProjectionInRange } from "./used-by";
+import { panelsUsingPanel, panelsUsingProjection, panelUsers } from "./used-by";
 import type { JavaPanelRead, JavaPanelReadResult, PanelReadRanges, PanelReadVisibility, PreparedOwnerReadFacts } from "./java-panel-reads";
 import { localReadRegistration, ownerFactsRegistration, ownerReadRegistration, type RegisteredDataReadRegistration, type RegisteredLocalDataRead, type RegisteredOwnerReadPlan } from "./registered-data-read";
 import {
@@ -209,9 +211,6 @@ function domainWideSummaryField(summary: ObjectPermissionSummary): {
   label: string;
   tone: "success" | "info" | "default";
 } {
-  if (summary.domainWide.fixedDistribution) {
-    return { label: summary.domainWide.levelLabel ?? summary.domainWide.statusLabel, tone: "info" };
-  }
   return {
     label: summary.domainWide.statusLabel,
     tone: summary.domainWide.enabled ? "success" : "default",
@@ -238,7 +237,7 @@ function requirePermissionSummary(
 }
 
 async function readSingleObjectPermissionLevelLabel(
-  item: { kind: "PANEL" | "PROJECTION"; id: string; name: string; ownerId: string | null; fixedDistribution: boolean },
+  item: { kind: "PANEL" | "PROJECTION"; id: string; name: string; ownerId: string | null },
   viewer: AssistantCredentials,
 ): Promise<string> {
   const [summary] = await readObjectPermissionSummaries([{
@@ -246,7 +245,6 @@ async function readSingleObjectPermissionLevelLabel(
     id: item.id,
     name: item.name,
     ownerFacts: { ownerId: item.ownerId, state: "PUBLISHED" },
-    fixedDistribution: item.fixedDistribution,
   }], viewer);
   if (!summary) throw new Error(`Missing object permission summary for ${item.kind}:${item.id}`);
   return summary.myPermission.levelLabel;
@@ -274,7 +272,6 @@ type ListedPanelSummary = {
   revision: number;
   updatedAt: string;
   editable: boolean;
-  fixedDistribution?: boolean;
   template?: boolean;
   memberCount?: number;
 };
@@ -345,7 +342,7 @@ export function createScopedProductPanelReads(
   projectionUse?: DefinitionVisibilityRange, applicationEntries?: unknown,
 ) {
   const management = { VIEW: range.VIEW!, EDIT: range.EDIT! };
-  const graphUsage = (id: string) => panelUsersInRange(owner.domainId, id, range.USE, applicationEntries, viewer.locale);
+  const graphUsage = (id: string) => panelUsers(owner.domainId, id, viewer, undefined, id, applicationEntries);
   return createProductPanelReadAdapter(owner, viewer, {
     async record(id) {
       const { row, editable } = await readCurrentContentInRange(owner.domainId, "panel", id, range, viewer.locale);
@@ -570,8 +567,6 @@ export function createProductPanelReadAdapter(
             kind: "PANEL" as const,
             id: item.id,
             name: item.name || item.id,
-            ownerFacts: { ownerId: item.ownerId, state: "PUBLISHED" as const },
-            fixedDistribution: item.visibility === "platform",
           })),
           viewer,
         ),
@@ -607,7 +602,6 @@ export function createProductPanelReadAdapter(
           id: panel.id,
           name: panel.name || panel.id,
           ownerId: panel.ownerId,
-          fixedDistribution: panel.visibility === "platform",
         }, viewer),
       ]);
       return presentRecord(result, panel.ownerId === null ? undefined : ownerNames.get(panel.ownerId) ?? "", hiddenUsedByCount, panel.editable, levelLabel);
@@ -889,6 +883,8 @@ function formatPortType(port: DirectPanelPortType, locale: string): string {
   const word = (key: string, params?: Record<string, string | number>) =>
     tForLocale(locale, `panels.productCatalog.projection.${key}`, params);
   switch (port.kind) {
+    case "upload-receipts":
+      return "Staged file references";
     case "object":
       return word("portObject", { objectType: port.objectType });
     case "object-union":
@@ -1105,16 +1101,16 @@ function projectionCatalogueContent(owner: ProductOwner, viewer: AssistantCreden
 
 export function createScopedProductProjectionReads(
   owner: ProductOwner, viewer: AssistantCredentials, range: ProductUseRanges,
-  componentUse?: DefinitionVisibilityRange, panelUse?: DefinitionVisibilityRange,
+  componentUse?: DefinitionVisibilityRange,
 ) {
-  const graphUsage = (id: string) => panelsUsingProjectionInRange(owner.domainId, id, panelUse!);
+  const graphUsage = (id: string) => panelsUsingProjection(owner.domainId, id, viewer);
   return createProductProjectionReadAdapter(owner, viewer, {
     async record(id) {
       const { row, editable } = await readCurrentContentInRange(owner.domainId, "projection", id, range, viewer.locale);
       return projectionDefinition(row, editable);
     },
     facets: () => readProjectionFilterFacets(currentProductVisibility("projection", owner.domainId, range.USE)),
-    components: () => readAuthorComponentCatalogueInRange(owner.domainId, componentUse!),
+    components: () => readAuthorComponentCatalogueInRange(owner.domainId, componentUse!, viewer),
     async usage(id) {
       await readCurrentContentInRange(owner.domainId, "projection", id, range, viewer.locale);
       return graphUsage(id);
@@ -1191,8 +1187,6 @@ export function createProductProjectionReadAdapter(
             kind: "PROJECTION" as const,
             id: item.id,
             name: item.name || item.id,
-            ownerFacts: { ownerId: item.ownerId, state: "PUBLISHED" as const },
-            fixedDistribution: item.visibility === "platform",
           })),
           viewer,
         ),
@@ -1211,10 +1205,9 @@ export function createProductProjectionReadAdapter(
         .map((componentId): PanelRecord => {
           const entry = catalogue.get(componentId);
           const label = entry?.label || shortComponentName(componentId);
-          const packageLabel = entry?.packageName
-            ?? (componentId.includes(":") && !componentId.startsWith("domain-component:")
-              ? componentId.slice(0, componentId.lastIndexOf(":"))
-              : domainPackageLabel);
+          const ref = parseComponentReference(componentId);
+          const packageLabel = entry?.packageName ?? (ref.source === "sdk" ? "@ontomato/sdk"
+            : ref.source === "domain-component" ? domainPackageLabel : ref.packageRef);
           return {
             primaryKey: componentId,
             className: SDK_COMPONENT,
@@ -1266,7 +1259,6 @@ export function createProductProjectionReadAdapter(
           id: projection.id,
           name: projection.name || projection.id,
           ownerId: projection.ownerId,
-          fixedDistribution: projection.visibility === "platform",
         }, viewer),
       ]);
       return toProductProjectionPanelRecord(projection, viewer.locale, {
@@ -1378,10 +1370,12 @@ export function createProductProjectionReadAdapter(
     async operationRows(primaryKey: string): Promise<PanelRecord[]> {
       const projection = await rawRecord(primaryKey);
       return Object.entries(projection.operations ?? {}).map(([name, binding]): PanelRecord => {
-        const opLabel = `${binding.operation.kind} · ${binding.operation.id}`;
-        const operationField: PanelRecordFieldValue = binding.operation.kind === "Action"
-          ? { kind: "reference", className: ACTION, primaryKey: binding.operation.id, label: opLabel }
-          : opLabel;
+        const operationField: PanelRecordFieldValue = "unmappedInput" in binding
+          ? unmappedInputRefusal(projection, binding.unmappedInput, language).reason
+          : binding.operation.kind === "Action"
+            ? { kind: "reference", className: ACTION, primaryKey: binding.operation.id,
+              label: `${binding.operation.kind} · ${binding.operation.id}` }
+            : `${binding.operation.kind} · ${binding.operation.id}`;
         return {
           primaryKey: name,
           className: PRODUCT_PROJECTION,
@@ -1429,7 +1423,7 @@ async function prepareProductPanelRecord(
     call: fixed ? undefined : { type: PRODUCT_PANEL, name: "record", parameters: { target, ownerFacts, details } },
     visibility: details || fixed ? registeredPanelUse : undefined,
     async present(payload: unknown, ranges?: PanelReadRanges) {
-      if (fixed && !ranges!.PANEL.USE.fixed) {
+      if (fixed && !definitionVisibleInRange(row, ranges!.PANEL.USE, owner.domainId)) {
         throw new HttpError(403, "Product use Grant required", "PRODUCT_FORBIDDEN");
       }
       const facts: z.infer<typeof productRecordFactsSchema> = fixed
@@ -1440,12 +1434,11 @@ async function prepareProductPanelRecord(
               id: row.id,
               name: (typeof row.definition.name === "string" && row.definition.name) || row.id,
               ownerId: null,
-              fixedDistribution: true,
             }, viewer),
           }
         : productRecordFactsSchema.parse(payload);
       const result = cataloguePanel(row, facts.editable);
-      const hiddenCount = details ? (await panelsUsingPanelInRange(owner.domainId, row.id, ranges!.PANEL.USE)).hiddenCount : 0;
+      const hiddenCount = details ? (await panelsUsingPanel(owner.domainId, row.id, viewer)).hiddenCount : 0;
       return createProductPanelReadAdapter(owner, viewer).presentRecord(
         result,
         facts.ownerLabel,
@@ -1494,8 +1487,6 @@ async function prepareProductPanelQuery(
           kind: "PANEL" as const,
           id: item.id,
           name: item.name || item.id,
-          ownerFacts: { ownerId: item.ownerId, state: "PUBLISHED" as const },
-          fixedDistribution: item.visibility === "platform",
         })),
         viewer,
       );
@@ -1530,7 +1521,7 @@ async function prepareProductProjectionRecordRead(
       ...(fixed ? registeredProjectionUse : []),
     ],
     async present(payload: unknown, ranges?: PanelReadRanges) {
-      if (fixed && !ranges![target.kind].USE.fixed)
+      if (fixed && !definitionVisibleInRange(row, ranges![target.kind].USE, owner.domainId))
         throw new HttpError(403, "This platform definition cannot be used.", "OBJECT_FORBIDDEN");
       const facts: z.infer<typeof productRecordFactsSchema> = fixed
         ? {
@@ -1540,14 +1531,13 @@ async function prepareProductProjectionRecordRead(
               id: row.id,
               name: (typeof row.definition.name === "string" && row.definition.name) || row.id,
               ownerId: null,
-              fixedDistribution: true,
             }, viewer),
           }
         : productRecordFactsSchema.parse(payload);
       const projection = projectionDefinition(row, facts.editable);
       const [components, usage] = await Promise.all([
-        readAuthorComponentCatalogueInRange(owner.domainId, ranges!.COMPONENT.USE),
-        panelsUsingProjectionInRange(owner.domainId, row.id, ranges!.PANEL.USE),
+        readAuthorComponentCatalogueInRange(owner.domainId, ranges!.COMPONENT.USE, viewer),
+        panelsUsingProjection(owner.domainId, row.id, viewer),
       ]);
       return toProductProjectionPanelRecord(projection, viewer.locale, {
         ownerLabel: facts.ownerLabel ?? projection.ownerId ?? undefined,
@@ -1578,15 +1568,13 @@ async function prepareProductProjectionCatalogueQuery(
       const listed = await listCurrentProjectionsInRanges(subject, viewer, input, { USE, EDIT });
       const byId = new Map(names.map(({ id, name }) => [id, name]));
       const pageNames = new Map(listed.items.flatMap(({ ownerId }) => ownerId === null ? [] : [[ownerId, byId.get(ownerId) ?? ownerId] as const]));
-      const components = await readAuthorComponentCatalogueInRange(subject.domainId, directory.visibility!.COMPONENT.USE);
+      const components = await readAuthorComponentCatalogueInRange(subject.domainId, directory.visibility!.COMPONENT.USE, viewer);
       const componentLabels = new Map([...components].map(([id, entry]) => [id, entry.label]));
       const summaries = await readObjectPermissionSummaries(
         listed.items.map(item => ({
           kind: "PROJECTION" as const,
           id: item.id,
           name: item.name || item.id,
-          ownerFacts: { ownerId: item.ownerId, state: "PUBLISHED" as const },
-          fixedDistribution: item.visibility === "platform",
         })),
         viewer,
       );
@@ -1623,7 +1611,7 @@ function projectionCatalogueRegisteredRead(
     visibility,
     read(owner, ranges, _facts, credentials, primaryKey, params) {
       const { USE, EDIT } = ranges!.PROJECTION;
-      const reads = createScopedProductProjectionReads(owner, credentials, { USE, EDIT }, ranges!.COMPONENT?.USE, ranges!.PANEL?.USE);
+      const reads = createScopedProductProjectionReads(owner, credentials, { USE, EDIT }, ranges!.COMPONENT?.USE);
       return read(reads, primaryKey!, params);
     },
   };

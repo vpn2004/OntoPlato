@@ -8,12 +8,14 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import io.ontomato.dataengine.applications.ApplicationCatalog.PanelReadRegistration;
+import io.ontomato.dataengine.applications.ApplicationShareLinks;
 import io.ontomato.dataengine.core.bean.User;
 import io.ontomato.dataengine.logging.ServiceLogContext;
 import io.ontomato.dataengine.service.identity.SaTokenIdentityService;
 import io.ontomato.dataengine.service.QueryGrantService;
 import io.ontomato.dataengine.service.WorkbenchServiceAuthentication;
 import io.ontomato.dataengine.service.agent.AgentExecutionScope;
+import io.ontomato.dataengine.service.agent.OntologyAgentAccess;
 import io.ontomato.dataengine.service.authorization.AuthorizationService;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.CredentialLimit;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.ObjectVisibilityRange;
@@ -49,7 +51,7 @@ public final class WorkbenchPanelReadsController {
     public record Open(Entry entry, List<VisibleKind> visibleKinds) implements Request {}
     public record Locate(List<EntryKey> entries) implements Request {}
     public record Read(ViewerKey viewer, List<ReadItem> reads) implements Request {}
-    public record AdmitEntry(String applicationId, String useId) implements Request {}
+    public record AdmitEntry(String applicationId, String useId, String panelId) implements Request {}
     public record Entry(String path, String applicationId, String useId) {}
     public record EntryKey(String applicationId, String useId, SourceKind kind) {}
     public record VisibleKind(Kind kind, Set<Verb> verbs) {}
@@ -67,7 +69,11 @@ public final class WorkbenchPanelReadsController {
 
     /** Workbench-owned reads use this identity, not a transferable authorization decision. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Viewer(String userId, String domainId, String userName) {}
+    public record Viewer(String userId, String domainId, String userName, Boolean interactiveLogin) {
+        public Viewer(String userId, String domainId, String userName) {
+            this(userId, domainId, userName, null);
+        }
+    }
     public record ViewerKey(String userId, String domainId) {}
     public record OpenResult(JSONObject entry, Map<Kind, Map<Verb, ObjectVisibilityRange>> visibility, Viewer viewer) {}
     public record LocateResult(Viewer viewer, List<LocatedEntry> entries) {}
@@ -100,12 +106,14 @@ public final class WorkbenchPanelReadsController {
     private final SaTokenIdentityService identity;
     private final AuthorizationService authorization;
     private final WorkbenchPanelReads reads;
+    private final ApplicationShareLinks shares;
     WorkbenchPanelReadsController(WorkbenchServiceAuthentication workbench, SaTokenIdentityService identity,
-                                  AuthorizationService authorization, WorkbenchPanelReads reads) {
+                                  AuthorizationService authorization, WorkbenchPanelReads reads, ApplicationShareLinks shares) {
         this.workbench = workbench;
         this.identity = identity;
         this.authorization = authorization;
         this.reads = reads;
+        this.shares = shares;
     }
 
     @Owned
@@ -113,16 +121,29 @@ public final class WorkbenchPanelReadsController {
     public Object execute(HttpServletRequest servlet, @RequestBody Request request) {
         long start = System.nanoTime();
         workbench.authenticate(servlet);
-        var user = verifiedUser(servlet);
+        var share = servlet.getHeader(ApplicationShareLinks.HEADER) == null ? null : shares.resolve(servlet);
+        var user = share == null ? verifiedUser(servlet) : share.user();
         ServiceLogContext.user(user);
-        var viewer = new Viewer(identity.workbenchSubjectId(user), user.getDomainId(), user.getUserName());
+        boolean interactiveLogin = share == null && servlet.getHeader(OntologyAgentAccess.AGENT_EXECUTION_HEADER) == null
+                && identity.isInteractiveLogin();
+        var viewer = new Viewer(identity.workbenchSubjectId(user), user.getDomainId(), user.getUserName(), interactiveLogin);
         String caller = servlet.getHeader(AgentExecutionScope.CALLER_HEADER);
         if (caller != null && !(request instanceof Read))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Caller scope requires a panel read batch");
         return switch (request) {
-            case Locate locate -> reads.locate(locate, viewer);
-            case Open open -> reads.open(open, subject(viewer), viewer);
-            case AdmitEntry admit -> reads.admitEntry(admit, subject(viewer), viewer);
+            case Locate locate -> reads.locate(locate, viewer, share);
+            case Open open -> {
+                var result = reads.open(open, share == null ? subject(viewer) : share.subject(), viewer);
+                if (share != null) share.requireApplication(result.entry().getString("applicationId"));
+                yield result;
+            }
+            case AdmitEntry admit -> {
+                if (share != null) {
+                    share.requireApplication(admit.applicationId());
+                    if (admit.panelId() != null) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+                }
+                yield reads.admitEntry(admit, share == null ? subject(viewer) : share.subject(), viewer);
+            }
             case Read read -> {
                 if (read.viewer() == null || blank(read.viewer().userId()) || blank(read.viewer().domainId()))
                     throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected viewer identity and domain are required");
@@ -132,7 +153,8 @@ public final class WorkbenchPanelReadsController {
                     throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A reads array is required");
                 if (read.reads().isEmpty())
                     yield new ReadResult(viewer, List.of());
-                var result = reads.read(read, subject(viewer).withJavaUserId(user.getId()), viewer, user, start, LocaleContextHolder.getLocale(),
+                var subject = share == null ? subject(viewer).withJavaUserId(user.getId()) : share.subject();
+                var result = reads.read(read, subject, viewer, user, share, start, LocaleContextHolder.getLocale(),
                     Objects.requireNonNullElse(servlet.getHeader("Accept-Language"), "en"),
                     caller);
                 if (successfulPositionedAppends(read.reads(), result.results()))

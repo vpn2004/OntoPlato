@@ -105,13 +105,19 @@ const labels: AttachmentLabels = {
   },
 };
 
-function composer(support: { files: boolean; images: boolean }, attachmentLabels: AttachmentLabels = labels) {
+function composer(
+  support: { files: boolean; images: boolean },
+  options: { attachmentLabels?: AttachmentLabels; floating?: boolean } = {},
+) {
   const root = document.createElement("div");
   document.body.append(root);
   const tray = createAttachmentTray(() => support);
   const sent: string[] = [];
   const app = createApp({ render: () => h(ShellComposer, {
-    busy: false, labels: { placeholder: "Ask", send: "Send", stop: "Stop", attachments: attachmentLabels }, tray,
+    busy: false,
+    floating: options.floating,
+    labels: { placeholder: "Ask", send: "Send", stop: "Stop", attachments: options.attachmentLabels ?? labels },
+    tray,
     onSend: (text: string) => sent.push(text),
   }) });
   app.mount(root);
@@ -178,30 +184,100 @@ describe("the composer's attach button", () => {
   });
 });
 
-describe("pasted images", () => {
-  it("are named in the reader's words with a timestamp and the image type's extension", async () => {
+describe("pasted and picked images in the composer tray", () => {
+  it("names pasted images with a timestamp, keeps the name on the thumbnail alt, and hides filename and size", async () => {
     stubImageCanvas();
-    const { root } = composer({ files: true, images: false });
+    const { root, tray } = composer({ files: true, images: true });
     const event = new Event("paste", { bubbles: true, cancelable: true });
     const pastedFile = new File(["jpeg"], "image.png", { type: "image/jpeg" });
     Object.defineProperty(event, "clipboardData", { value: { files: [pastedFile] as unknown as FileList } });
     root.querySelector("textarea")!.dispatchEvent(event);
 
-    await vi.waitFor(() => expect(root.querySelector(".attachment-name")?.textContent)
-      .toMatch(/^Pasted image \d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.jpg$/));
+    await vi.waitFor(() => expect(tray.items).toHaveLength(1));
+    const expectedName = /^Pasted image \d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.jpg$/;
+    expect(tray.items[0]!.name).toMatch(expectedName);
+    await nextTick();
+
+    const thumb = root.querySelector<HTMLImageElement>(".attachment-card.image .attachment-thumbnail img");
+    expect(thumb).not.toBeNull();
+    expect(thumb!.alt).toBe(tray.items[0]!.name);
+    expect(root.querySelector(".attachment-card.image .attachment-name")).toBeNull();
+    expect(root.querySelector(".attachment-card.image .attachment-meta")).toBeNull();
+    expect(root.querySelector<HTMLButtonElement>(".attachment-card.image .attachment-remove")?.getAttribute("aria-label"))
+      .toBe(`Remove ${tray.items[0]!.name}`);
   });
 
-  it("draws the composer's thumbnail at the screen pixel ratio", async () => {
+  it("shows images as thumbnails with remove buttons and non-image files with name and size, in both standard and floating composers", async () => {
+    stubImageCanvas();
+    for (const floating of [false, true]) {
+      const { root, tray, app } = composer(both, { floating });
+      await tray.add([
+        new File(["png"], "chart.png", { type: "image/png" }),
+        new File(["a,b"], "rows.csv", { type: "text/csv" }),
+      ]);
+      await nextTick();
+
+      const cards = [...root.querySelectorAll(".attachment-card")];
+      expect(cards).toHaveLength(2);
+      expect(cards[0]!.classList.contains("image")).toBe(true);
+      expect(cards[0]!.querySelector<HTMLImageElement>(".attachment-thumbnail img")?.alt).toBe("chart.png");
+      expect(cards[0]!.querySelector(".attachment-name")).toBeNull();
+      expect(cards[0]!.querySelector(".attachment-meta")).toBeNull();
+
+      expect(cards[1]!.classList.contains("image")).toBe(false);
+      expect(cards[1]!.querySelector(".attachment-name")?.textContent).toBe("rows.csv");
+      expect(cards[1]!.querySelector(".attachment-meta")?.textContent).toBe("3 B");
+
+      // Removing the image leaves the non-image card intact.
+      cards[0]!.querySelector<HTMLButtonElement>(".attachment-remove")!.click();
+      await nextTick();
+      expect(root.querySelectorAll(".attachment-card")).toHaveLength(1);
+      expect(root.querySelector(".attachment-name")?.textContent).toBe("rows.csv");
+      app.unmount();
+    }
+  });
+
+  it("shows the non-vision image-as-file notice alongside thumbnail-only image cards and clears it once images are removed", async () => {
+    stubImageCanvas();
+    const { root, tray } = composer({ files: true, images: false });
+    await tray.add([new File(["png"], "diagram.png", { type: "image/png" })]);
+    await nextTick();
+
+    expect(root.querySelector<HTMLImageElement>(".attachment-card.image .attachment-thumbnail img")?.alt).toBe("diagram.png");
+    expect(root.querySelector(".attachment-card.image .attachment-name")).toBeNull();
+    expect(root.querySelector(".attachment-hint")?.textContent).toContain(labels.imageAsFile);
+
+    root.querySelector<HTMLButtonElement>(".attachment-card.image .attachment-remove")!.click();
+    await nextTick();
+    expect(root.querySelector(".attachment-hint")).toBeNull();
+  });
+
+  it("shows failed upload state on an image thumbnail while keeping the remove button usable", async () => {
+    stubImageCanvas();
+    const { root, tray } = composer(both);
+    await tray.add([new File(["png"], "broken.png", { type: "image/png" })]);
+    await expect(tray.upload(async () => { throw new Error("network"); })).rejects.toThrow("network");
+    await nextTick();
+
+    expect(root.querySelector(".attachment-card.image.failed .attachment-thumb-status.failed")?.textContent).toContain(labels.failed);
+    const remove = root.querySelector<HTMLButtonElement>(".attachment-card.image .attachment-remove")!;
+    expect(remove.disabled).toBe(false);
+    remove.click();
+    await nextTick();
+    expect(tray.items).toHaveLength(0);
+  });
+
+  it("draws the composer's thumbnail at the same 96px pixel-ratio size as sent messages", async () => {
     const { bitmap, canvases, contexts } = stubImageCanvas({ width: 400, height: 200 });
     const restorePixelRatio = useDevicePixelRatio(2);
     try {
       const tray = createAttachmentTray(() => ({ files: true, images: false }));
       await tray.add([new File(["png"], "shot.png", { type: "image/png" })]);
-      expect(canvases[0]?.width).toBe(72);
-      expect(canvases[0]?.height).toBe(72);
+      expect(canvases[0]?.width).toBe(192);
+      expect(canvases[0]?.height).toBe(192);
       expect(contexts[0]?.imageSmoothingEnabled).toBe(true);
       expect(contexts[0]?.imageSmoothingQuality).toBe("high");
-      expect(contexts[0]?.drawImage).toHaveBeenCalledWith(bitmap, -36, 0, 144, 72);
+      expect(contexts[0]?.drawImage).toHaveBeenCalledWith(bitmap, -96, 0, 384, 192);
     } finally {
       restorePixelRatio();
     }
@@ -223,6 +299,61 @@ describe("what goes up with the message", () => {
     fail = false;
     await expect(tray.upload(put)).resolves.toEqual([stored("one.txt"), stored("two.png")]);
     expect(put.mock.calls.map(([, name]) => name)).toEqual(["one.txt", "two.png", "two.png"]);
+  });
+
+  it("reuses uploaded references within the same session scope and uploads afresh for a new session scope", async () => {
+    const tray = createAttachmentTray(() => ({ files: true, images: false }));
+    await tray.add([new File(["1"], "one.txt", { type: "text/plain" })]);
+    let seq = 0;
+    const put = vi.fn(async (_file: Blob, name: string): Promise<UserAttachment> => ({
+      path: `inputs/${++seq}-${name}`, name, size: 1, mediaType: "text/plain",
+    }));
+
+    const first = await tray.upload(put, "session-1");
+    expect(first[0]?.path).toBe("inputs/1-one.txt");
+    // Retry within the same session reuses the uploaded reference without uploading twice.
+    await expect(tray.upload(put, "session-1")).resolves.toEqual(first);
+    expect(put).toHaveBeenCalledTimes(1);
+
+    // Switching to another session (e.g. page counter retry creating a fresh session) uploads into the new workspace.
+    const second = await tray.upload(put, "session-2");
+    expect(second[0]?.path).toBe("inputs/2-one.txt");
+    expect(put).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores a late upload settlement from a previous session so a retry never sends stale file references", async () => {
+    const tray = createAttachmentTray(() => ({ files: true, images: false }));
+    await tray.add([
+      new File(["1"], "first.txt", { type: "text/plain" }),
+      new File(["2"], "second.txt", { type: "text/plain" }),
+    ]);
+
+    let resolveLateSessionASecond!: (value: UserAttachment) => void;
+    let resolveSessionBFirst!: (value: UserAttachment) => void;
+    const refA2: UserAttachment = { path: "inputs/session-a-second.txt", name: "second.txt", size: 1, mediaType: "text/plain" };
+    const refB1: UserAttachment = { path: "inputs/session-b-first.txt", name: "first.txt", size: 1, mediaType: "text/plain" };
+    const refB2: UserAttachment = { path: "inputs/session-b-second.txt", name: "second.txt", size: 1, mediaType: "text/plain" };
+
+    // Session A: first file fails fast while second stays pending.
+    await expect(tray.upload(async (_file, name) => {
+      if (name === "first.txt") throw new Error("502 on session A");
+      return new Promise<UserAttachment>((resolve) => { resolveLateSessionASecond = resolve; });
+    }, "session-a")).rejects.toThrow("502 on session A");
+
+    // Session B retry: second finishes first, then session A's late second settles while B's first is still uploading.
+    const retryPromise = tray.upload(async (_file, name) => {
+      if (name === "second.txt") return refB2;
+      return new Promise<UserAttachment>((resolve) => { resolveSessionBFirst = resolve; });
+    }, "session-b");
+    await Promise.resolve();
+    resolveLateSessionASecond(refA2);
+    await Promise.resolve();
+    resolveSessionBFirst(refB1);
+
+    const uploaded = await retryPromise;
+    expect(uploaded).toEqual([refB1, refB2]);
+    expect(tray.items.map((item) => item.uploaded)).toEqual([refB1, refB2]);
+    expect(tray.items.map((item) => item.uploadedScope)).toEqual(["session-b", "session-b"]);
   });
 
   it("puts a file into the conversation's inputs as raw bytes, its name in a header", async () => {
@@ -274,7 +405,8 @@ describe("a sent message's attachments", () => {
       app = createApp({ render: () => h(MessageAttachments, { files }) });
       app.provide(shellContextKey, shell);
       app.mount(root);
-      await vi.waitFor(() => expect(root.querySelector("img")).not.toBeNull());
+      await vi.waitFor(() => expect(root.querySelector(".attachment-thumbnail img")).not.toBeNull());
+      expect(root.querySelector<HTMLImageElement>(".attachment-thumbnail img")?.alt).toBe("shot.png");
       expect(canvases[0]?.width).toBe(192);
       expect(canvases[0]?.height).toBe(192);
       expect(root.querySelector(".message-attachment-name")?.textContent).toBe("rows.csv");

@@ -87,6 +87,10 @@ class LegacyTriggerStagingTest {
                 CREATE TABLE sys_role_user_rlt (id text PRIMARY KEY, role_id text, user_id text);
                 CREATE TABLE sys_post (id text PRIMARY KEY, domain_id text, post_type int, post_name text);
                 CREATE TABLE sys_role_post_rlt (role_id text, post_id text, post_type int);
+                CREATE TABLE management_policy_operation (
+                    domain_id text NOT NULL, policy_id text NOT NULL, operation_id text NOT NULL,
+                    PRIMARY KEY(domain_id, policy_id, operation_id)
+                );
                 CREATE TABLE object_policy_grant (
                     domain_id text, policy_id text, target_kind text, target_key text, verb text, scope jsonb,
                     PRIMARY KEY (domain_id, policy_id, target_kind, target_key, verb, scope)
@@ -102,14 +106,17 @@ class LegacyTriggerStagingTest {
                     id varchar(64) PRIMARY KEY, write_task_id varchar(64), execute_timestamp bigint,
                     result text, error text, spend_time bigint
                 );
+                CREATE TABLE governed_product_object (
+                    domain_id text NOT NULL, kind text NOT NULL, id text NOT NULL, owner_id text,
+                    name text NOT NULL DEFAULT '', status text NOT NULL DEFAULT 'ACTIVE',
+                    revision int NOT NULL DEFAULT 1, definition text NOT NULL,
+                    PRIMARY KEY (domain_id, kind, id)
+                );
                 """);
     }
 
     private void installWorkbenchSchema() {
         workbenchDb.execute("""
-                CREATE TABLE assistant_agents (
-                    id text PRIMARY KEY, domain_id text NOT NULL, name text NOT NULL, enabled boolean NOT NULL
-                );
                 CREATE TABLE analysis_schedule_rules (
                     id text PRIMARY KEY, agent_id text NOT NULL, user_id text NOT NULL, domain_id text NOT NULL,
                     name text NOT NULL, description text DEFAULT '', question text, schedule_expression text,
@@ -131,12 +138,12 @@ class LegacyTriggerStagingTest {
         engineDb.update("INSERT INTO sys_role VALUES (?, ?, ?, ?)",
                 memberRole, domainId, DomainMemberPolicy.ROLE_NAME, DomainMemberPolicy.ROLE_TYPE);
         engineDb.update("INSERT INTO sys_post VALUES (?, ?, ?, ?)",
-                memberPost, domainId, PolicyTypes.OBJECT, "域成员默认对象策略");
+                memberPost, domainId, PolicyTypes.MANAGEMENT, "域成员默认接口策略");
         engineDb.update("INSERT INTO sys_role_post_rlt VALUES (?, ?, ?)",
-                memberRole, memberPost, PolicyTypes.OBJECT);
+                memberRole, memberPost, PolicyTypes.MANAGEMENT);
         if (grantTriggerCreate) {
-            authStore.grantObject(new ObjectGrant(
-                    memberPost, new ObjectTarget(domainId, Kind.TRIGGER, ""), Verb.CREATE, null));
+            engineDb.update("INSERT INTO management_policy_operation VALUES (?, ?, ?)",
+                    domainId, memberPost, io.ontomato.dataengine.service.authorization.ObjectSave.TRIGGER);
         }
     }
 
@@ -211,7 +218,8 @@ class LegacyTriggerStagingTest {
         assertTrue(result.blocked());
         assertTrue(result.blockers().stream().anyMatch(msg -> msg.contains("work_item-51829473") && msg.contains("d2")));
         // Must NOT perform any fallback grant write.
-        assertTrue(authStore.policyCreateGrants("d2", java.util.Set.of("member-post-d2"), java.util.Set.of(Kind.TRIGGER)).isEmpty());
+        assertTrue(!authStore.managementOperations("d2", java.util.Set.of("member-post-d2")).contains(
+                io.ontomato.dataengine.service.authorization.ObjectSave.TRIGGER));
         // Source tables must remain untouched when blocked.
         assertTrue(LegacyTriggerStaging.tableExists(engineDb, "write_task"));
         assertTrue(LegacyTriggerStaging.tableExists(workbenchDb, "analysis_schedule_rules"));
@@ -259,8 +267,12 @@ class LegacyTriggerStagingTest {
 
         String agentActive = UUID.randomUUID().toString();
         String agentDisabled = UUID.randomUUID().toString();
-        workbenchDb.update("INSERT INTO assistant_agents VALUES (?,'d1','营收分析师',true)", agentActive);
-        workbenchDb.update("INSERT INTO assistant_agents VALUES (?,'d1','停用助手',false)", agentDisabled);
+        engineDb.update(
+                "INSERT INTO governed_product_object VALUES ('d1','AGENT',?,NULL,'营收分析师','ACTIVE',1,'{\"enabled\":true}')",
+                agentActive);
+        engineDb.update(
+                "INSERT INTO governed_product_object VALUES ('d1','AGENT',?,NULL,'停用助手','DISABLED',1,'{\"enabled\":false}')",
+                agentDisabled);
 
         String rActive = UUID.randomUUID().toString();
         String rPausedCred = "legacy-non-uuid-rule-1";
@@ -567,7 +579,9 @@ class LegacyTriggerStagingTest {
         workbenchDb.update("INSERT INTO analysis_schedule_credentials VALUES ('d1','admin1',?,'valid',1000)",
                 sealLegacyCredential(key, LEGACY_SECRET));
         String agentUuid = UUID.randomUUID().toString();
-        workbenchDb.update("INSERT INTO assistant_agents VALUES (?,'d1','助手',true)", agentUuid);
+        engineDb.update(
+                "INSERT INTO governed_product_object VALUES ('d1','AGENT',?,NULL,'助手','ACTIVE',1,'{\"enabled\":true}')",
+                agentUuid);
         String longTitle = "标".repeat(240);
         String rId = UUID.randomUUID().toString();
         workbenchDb.update("""

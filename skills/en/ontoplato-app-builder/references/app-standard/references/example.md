@@ -65,13 +65,13 @@ Original page: term selector at top; course list on left filterable by departmen
 | Wiring | Department filter writes `department`; course list reads `term`/`department` and writes `selected`; right-side members read `selected` |
 | Events | None |
 
-### Moved to capability layer
+### Moved to capability and governance layers
 
-| Former UI logic | Target capability | Notes |
+| Former UI logic | Target | Notes |
 | --- | --- | --- |
-| Cancel course, void enrollments, notify | Action "Cancel Course" | Input: course; mutates course and enrollments; UI only triggers it |
-| Counting enrollments for the trend chart | MetricView "Enrollment Count" | Params: `course`, `term` |
-| Who may cancel a course | Permission rule on the Action | Never checked in button UI code |
+| Cancel course, void enrollments, notify | Capability: Action "Cancel Course" | Input: course; mutates course and enrollments; UI only triggers it |
+| Counting enrollments for the trend chart | Capability: MetricView "Enrollment Count" | Params: `course`, `term` |
+| Who may cancel a course | Governance: execute grant on "Cancel Course" for the "registrar" role | Neither checked on the button nor hardcoded in Action code |
 
 ### Application and entry
 

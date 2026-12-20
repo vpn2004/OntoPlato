@@ -65,7 +65,7 @@ public final class OntologyModelPanelDeclarations {
             String path = PATH + "/" + id;
             declaration = of("id", id, "kind", save ? "form.save" : "action", "effect", "write", "batch", false,
                     "objectType", type, "labelKey", LABEL + "operations." + label,
-                    "permission", OntologyModelController.Operations.CHANGE,
+                    "requiredManagement", OntologyModelController.Operations.CHANGE,
                     "target", save ? of("source", "draft") : of("source", "input", "input", target),
                     "inputSchema", save ? PanelOperationSchemas.formSaveInput() : EMPTY,
                     "resultSchema", schema,
@@ -80,8 +80,7 @@ public final class OntologyModelPanelDeclarations {
                 if (save) descriptor.put("nullable", true);
                 declaration.put("impact", descriptor);
             }
-            if (refusals) declaration.put("availability", of("kind", "refusals", "read", "operationRefusals",
-                    "parameters", "primaryKeys", "primaryKeyParts", 2));
+            if (refusals) declaration.put("availability", of("read", "operationRefusals"));
             declaration.put("result", result);
         }
     }

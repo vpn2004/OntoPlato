@@ -3,8 +3,9 @@ import { mountPanel, usePanelContext, usePanelOperation, usePanelOutput } from "
 
 /*
  * Built-in turn evidence panel: full-height frameless 280px list-detail workspace browser with
- * panel-owned Enter-to-select-or-collect search bar (`turns.build`), inline retention/delete row
- * actions, on-demand artifact file inspection, diagnosis entry, and adding the turn's question to a test case set.
+ * panel-owned Enter-to-select-or-collect search bar (`turns.build` or session ID turn picker),
+ * detail-header retention/delete actions, on-demand artifact file inspection, diagnosis entry,
+ * and adding the turn's question to a test case set.
  */
 
 await mountPanel({
@@ -17,6 +18,10 @@ await mountPanel({
     const searchText = computed(() => {
       const value = instance.state.values.value.search;
       return typeof value === "string" ? value : "";
+    });
+    const activeSessionId = computed(() => {
+      const value = instance.state.values.value.sessionId;
+      return typeof value === "string" && value.trim().length > 0 ? value.trim() : "";
     });
     const searchError = ref(null);
     const filePath = computed(() => {
@@ -65,10 +70,29 @@ await mountPanel({
       },
     });
 
-    function onSearchInput(event) {
+    function onSearchInput(value) {
       searchError.value = null;
-      const next = event?.target?.value ?? "";
-      instance.state.set("search", next === "" ? null : next);
+      const next = typeof value === "string" ? value : (value?.target?.value ?? "");
+      const patch = { search: next === "" ? null : next };
+      if (activeSessionId.value) {
+        patch.sessionId = null;
+      }
+      instance.state.setState(patch);
+    }
+
+    function clearSessionTurns() {
+      instance.state.setState({ sessionId: null });
+    }
+
+    async function selectOrCollectTurn(turnKey) {
+      const loaded = Array.isArray(listedTurns.value) ? listedTurns.value : [];
+      const loadedMatch = loaded.find((item) => item?.primaryKey === turnKey);
+      if (loadedMatch) {
+        instance.state.setState({ selected: loadedMatch, search: null, sessionId: null });
+        return;
+      }
+      instance.state.setState({ sessionId: null });
+      await buildOp.run({ turnKey });
     }
 
     async function submitSearch() {
@@ -78,10 +102,23 @@ await mountPanel({
       const loaded = Array.isArray(listedTurns.value) ? listedTurns.value : [];
       const loadedMatch = loaded.find((item) => item?.primaryKey === trimmed);
       if (loadedMatch) {
-        instance.state.setState({ selected: loadedMatch, search: null });
+        instance.state.setState({ selected: loadedMatch, search: null, sessionId: null });
         return;
       }
-      await buildOp.run({ turnKey: trimmed });
+      if (trimmed.startsWith("turn.")) {
+        if (activeSessionId.value) {
+          instance.state.setState({ sessionId: null });
+        }
+        await buildOp.run({ turnKey: trimmed });
+        return;
+      }
+      instance.state.setState({ sessionId: trimmed });
+    }
+
+    function onChooseSessionTurn(picked) {
+      const turnKey = picked?.primaryKey;
+      if (!turnKey || buildOp.running.value) return;
+      void selectOrCollectTurn(turnKey);
     }
 
     // Clear file selection when selection clears or switches to another turn unless patched together;
@@ -124,28 +161,23 @@ await mountPanel({
       instance.state.setState({ selected: null, filePath: null, fileSearch: null });
     }
 
-    function onTurnRowOperationDone(operationName, outcome, rowRef) {
-      if (outcome?.kind !== "success") return;
-      if (operationName === "delete" && rowRef?.primaryKey && rowRef.primaryKey === selectedKey.value) {
-        instance.state.setState({ selected: null, filePath: null, fileSearch: null });
-      }
-    }
-
     return {
       t,
       selectedKey,
       searchText,
+      activeSessionId,
       searchError,
       filePath,
       isCollecting,
       hasEvidence,
       showGaps,
       onSearchInput,
+      clearSessionTurns,
       submitSearch,
+      onChooseSessionTurn,
       refresh,
       clearSelection,
       onDeleteDone,
-      onTurnRowOperationDone,
       turnQuestion: usePanelOutput("detailHeader", "question"),
     };
   },

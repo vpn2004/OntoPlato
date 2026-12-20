@@ -16,7 +16,9 @@ import io.ontomato.dataengine.service.OwnerRefusal;
 import io.ontomato.dataengine.service.WorkflowService;
 import io.ontomato.dataengine.service.authorization.ActionAuthorization;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -120,36 +122,67 @@ class TriggerPanelReads {
 
   @Bean
   WorkbenchPanelRead triggerPanelList(MemberPrincipalDirectory directory) {
-    return new WorkbenchPanelRead(TYPE, "list", (subject, parameters) -> withExecutorNames(subject.identity().domainId(),
+    return new WorkbenchPanelRead(TYPE, "list", (subject, parameters) -> withPrincipalNames(subject.identity().domainId(),
         tasks.panelRows(subject.asJavaUser(), null, null, null, null, null), directory));
   }
 
   @Bean
   WorkbenchPanelRead triggerPanelCatalogue(MemberPrincipalDirectory directory) {
-    return new WorkbenchPanelRead(TYPE, "catalogue", (subject, parameters) -> withExecutorNames(subject.identity().domainId(),
+    return new WorkbenchPanelRead(TYPE, "catalogue", (subject, parameters) -> withPrincipalNames(subject.identity().domainId(),
         tasks.panelRows(subject.asJavaUser(), optional(parameters, "scope"), optional(parameters, "status"),
             optional(parameters, "workspace"), optional(parameters, "selectedTask"), optional(parameters, "workspaceAgent")), directory));
   }
 
-  private static List<PlatformTasks.PanelRow> withExecutorNames(String domain, List<PlatformTasks.PanelRow> rows,
+  private static List<PlatformTasks.PanelRow> withPrincipalNames(String domain, List<PlatformTasks.PanelRow> rows,
       MemberPrincipalDirectory directory) {
-    var ids = rows.stream().map(row -> row.task().path("executorId").asText()).collect(java.util.stream.Collectors.toSet());
+    var ids = new LinkedHashSet<String>();
+    for (var row : rows) collectPrincipalIds(row.task(), ids);
     var names = directory.principalNames(domain, ids);
-    for (var row : rows) executorName(row.task(), names);
+    for (var row : rows) applyPrincipalNames((ObjectNode) row.task(), names);
     return rows;
   }
 
-  private static ObjectNode withExecutorName(String domain, JsonNode task,
+  private static ObjectNode withPrincipalNames(String domain, JsonNode task,
       MemberPrincipalDirectory directory) {
-    var id = task.path("executorId").asText();
-    executorName(task, directory.principalNames(domain, Set.of(id)));
-    return (ObjectNode) task;
+    var ids = new LinkedHashSet<String>();
+    collectPrincipalIds(task, ids);
+    var object = (ObjectNode) task;
+    applyPrincipalNames(object, directory.principalNames(domain, ids));
+    return object;
   }
 
-  private static void executorName(JsonNode task, Map<String, String> names) {
-    var id = task.path("executorId").asText();
+  private static void collectPrincipalIds(JsonNode task, Collection<String> ids) {
+    addPrincipalId(task.path("creatorId"), ids);
+    addPrincipalId(task.path("executorId"), ids);
+    addPrincipalId(task.path("reviewedBy"), ids);
+    task.path("coauthorIds").forEach(item -> addPrincipalId(item, ids));
+  }
+
+  private static void addPrincipalId(JsonNode node, Collection<String> ids) {
+    if (node.isTextual() && !node.asText().isBlank()) ids.add(node.asText());
+  }
+
+  private static void applyPrincipalNames(ObjectNode task, Map<String, String> names) {
+    var creatorId = task.path("creatorId");
+    if (creatorId.isTextual() && !creatorId.asText().isBlank()) {
+      task.put("creatorName", resolvePrincipalName(creatorId.asText(), names));
+    }
+    var executorId = task.path("executorId").asText();
+    task.put("executorName", resolvePrincipalName(executorId, names));
+    var coauthorNames = array();
+    task.path("coauthorIds").forEach(item -> coauthorNames.add(resolvePrincipalName(item.asText(), names)));
+    task.set("coauthorNames", coauthorNames);
+    var reviewedBy = task.path("reviewedBy");
+    if (reviewedBy.isTextual() && !reviewedBy.asText().isBlank()) {
+      task.put("reviewedByName", resolvePrincipalName(reviewedBy.asText(), names));
+    } else {
+      task.putNull("reviewedByName");
+    }
+  }
+
+  static String resolvePrincipalName(String id, Map<String, String> names) {
     var name = names.get(id);
-    ((ObjectNode) task).put("executorName", name == null || name.isBlank() ? id : name);
+    return name == null || name.isBlank() ? id : name;
   }
 
   @Bean
@@ -165,7 +198,7 @@ class TriggerPanelReads {
 
   @Bean
   WorkbenchPanelRead triggerPanelRecord(MemberPrincipalDirectory directory) {
-    return new WorkbenchPanelRead(TYPE, "record", (subject, parameters) -> withExecutorName(subject.identity().domainId(),
+    return new WorkbenchPanelRead(TYPE, "record", (subject, parameters) -> withPrincipalNames(subject.identity().domainId(),
         tasks.detail(subject.asJavaUser(), required(parameters, "primaryKey")), directory));
   }
 
@@ -173,18 +206,18 @@ class TriggerPanelReads {
   WorkbenchPanelRead triggerPanelRecordFacts(MemberPrincipalDirectory directory) {
     return new WorkbenchPanelRead(TYPE, "panelRecord", (subject, parameters) -> {
       var row = tasks.panelRecord(subject.asJavaUser(), required(parameters, "primaryKey"));
-      executorName(row.task(),
-          directory.principalNames(subject.identity().domainId(), Set.of(row.task().path("executorId").asText())));
+      withPrincipalNames(subject.identity().domainId(), row.task(), directory);
       return row;
     });
   }
 
   private static ObjectNode withFormFacts(ObjectNode form, Map<String, Object> parameters, LangService lang) {
-    form.set("targetKindLabels", JSON.valueToTree(PlatformTasks.targetKindLabels(labels(lang))));
+    var text = labels(lang);
+    form.set("targetKindLabels", JSON.valueToTree(PlatformTasks.targetKindLabels(text)));
     form.set("frequencyValueSchema", TaskDefinition.frequencyValueSchema());
-    var frequency = parameters.containsKey("frequency") ? JSON.valueToTree(parameters.get("frequency"))
-        : form.path("task").path("frequency");
-    form.set("frequencyErrors", JSON.valueToTree(TaskDefinition.frequencyErrors(frequency)));
+    var rawValues = parameters.containsKey("values") ? JSON.valueToTree(parameters.get("values")) : null;
+    var changedField = optional(parameters, "changedField");
+    form.set("draftErrors", TriggerPanelSubmission.draftErrors(form.path("task"), rawValues, changedField, text));
     return form;
   }
 
@@ -220,18 +253,20 @@ class TriggerPanelReads {
   }
 
   @Bean
-  WorkbenchPanelRead triggerPanelRunRecords(LangService lang) {
+  WorkbenchPanelRead triggerPanelRunRecords(LangService lang, MemberPrincipalDirectory directory) {
     return new WorkbenchPanelRead(TYPE, "runRecords", (subject, parameters) ->
         tasks.panelRunRecords(subject.asJavaUser(), required(parameters, "primaryKey"),
-            optional(parameters, "cursor"), labels(lang)));
+            optional(parameters, "cursor"), labels(lang),
+            ids -> directory.principalNames(subject.identity().domainId(), ids)));
   }
 
   @Bean
-  WorkbenchPanelRead triggerPanelRunRecord(LangService lang) {
+  WorkbenchPanelRead triggerPanelRunRecord(LangService lang, MemberPrincipalDirectory directory) {
     return new WorkbenchPanelRead(TYPE, "runRecord", (subject, parameters) -> {
       var runId = optional(parameters, "runId");
       return tasks.panelRunRecord(subject.asJavaUser(), required(parameters, "primaryKey"),
-          runId == null ? null : UUID.fromString(runId), labels(lang));
+          runId == null ? null : UUID.fromString(runId), labels(lang),
+          ids -> directory.principalNames(subject.identity().domainId(), ids));
     });
   }
 

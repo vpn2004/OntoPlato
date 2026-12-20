@@ -13,16 +13,19 @@ import { ElTag } from "element-plus/es/components/tag/index";
 import { ElTooltip } from "element-plus/es/components/tooltip/index";
 import { DataState, type DataStateResult } from "@ontomato/foundation-ui/data-state";
 import { curatedIcon } from "@ontomato/foundation-ui/icons";
-import { useMember, useMemberData } from "@ontomato/panel-runtime/core/member";import type { PlatformObjectRecord } from "@ontomato/panel-runtime/core/platform-objects";
+import { useMember, useMemberData } from "@ontomato/panel-runtime/core/member";
+import type { PlatformObjectRecord } from "@ontomato/panel-runtime/core/platform-objects";
 import { useDataStateLabels } from "@ontomato/panel-runtime/core/data-state-labels";
 import { rawRecordField } from "./record-field";
 import type {
-  EffectiveManagementGroupItem,
+  EffectiveManagementOperationItem,
   EffectivePermissionDataRow,
   EffectivePermissionOrgRoleGrant,
   EffectivePermissionOrgShareItem,
   EffectivePermissionShareRole,
   EffectivePermissionShareRoleRule,
+  EffectivePermissionWildcardGrant,
+  EffectivePermissionWildcardSource,
 } from "./effective-permissions-types";
 
 /**
@@ -39,8 +42,8 @@ const props = withDefaults(
     record?: PlatformObjectRecord | Record<string, unknown> | null;
     /** Direct organization share source records (standalone usage outside `data.orgShares` binding). */
     orgShares?: readonly (PlatformObjectRecord | Record<string, unknown>)[] | null;
-    /** Direct management function group records (standalone usage outside `data.managementGroups` binding). */
-    managementGroups?: readonly (PlatformObjectRecord | Record<string, unknown>)[] | null;
+    /** Direct management operation records (standalone usage outside `data.managementOperations` binding). */
+    managementOperations?: readonly (PlatformObjectRecord | Record<string, unknown>)[] | null;
     /** Direct personal data permission records (standalone usage outside `data.subjectData` binding). */
     subjectData?: readonly (PlatformObjectRecord | Record<string, unknown>)[] | null;
     /** Direct managed-organization data permission records (standalone usage outside `data.managedData` binding). */
@@ -53,7 +56,7 @@ const props = withDefaults(
   {
     record: undefined,
     orgShares: undefined,
-    managementGroups: undefined,
+    managementOperations: undefined,
     subjectData: undefined,
     managedData: undefined,
     effectiveData: undefined,
@@ -81,7 +84,7 @@ function bindDatum(name: string) {
 // Each list a parent hands over is drawn alone; only the datums it leaves to this view are read, once each.
 const recordDatum = props.record === undefined ? bindDatum("record") : null;
 const orgSharesDatum = props.orgShares === undefined ? bindDatum("orgShares") : null;
-const managementGroupsDatum = props.managementGroups === undefined ? bindDatum("managementGroups") : null;
+const managementOperationsDatum = props.managementOperations === undefined ? bindDatum("managementOperations") : null;
 const subjectDataDatum = props.subjectData === undefined ? bindDatum("subjectData") : null;
 const managedDataDatum = props.managedData === undefined ? bindDatum("managedData") : null;
 const effectiveDataDatum = props.effectiveData === undefined ? bindDatum("effectiveData") : null;
@@ -112,6 +115,55 @@ function readField(record: Record<string, unknown>, key: string): unknown {
     return rawRecordField(record as unknown as PlatformObjectRecord, key);
   }
   return record[key];
+}
+
+function readFieldLabel(record: Record<string, unknown> | null, key: string): string | undefined {
+  if (!record) return undefined;
+  const labels = record.fieldLabels;
+  if (!labels || typeof labels !== "object") return undefined;
+  const label = (labels as Record<string, unknown>)[key];
+  return typeof label === "string" && label.trim() ? label.trim() : undefined;
+}
+
+function unwrapJsonValue(raw: unknown): unknown {
+  if (raw && typeof raw === "object" && !Array.isArray(raw) && (raw as Record<string, unknown>).kind === "json") {
+    return (raw as Record<string, unknown>).value;
+  }
+  return raw;
+}
+
+function readWildcardObjectGrants(record: Record<string, unknown> | null): EffectivePermissionWildcardGrant[] {
+  if (!record) return [];
+  const raw = unwrapJsonValue(readField(record, "wildcardObjectGrants"));
+  if (!Array.isArray(raw)) return [];
+  const out: EffectivePermissionWildcardGrant[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.kind === "string" && typeof obj.targetKey === "string" && typeof obj.verb === "string") {
+      out.push({ kind: obj.kind, targetKey: obj.targetKey, verb: obj.verb });
+    }
+  }
+  return out;
+}
+
+function readWildcardSources(record: Record<string, unknown>): EffectivePermissionWildcardSource[] {
+  const raw = unwrapJsonValue(readField(record, "wildcardSources"));
+  if (!Array.isArray(raw)) return [];
+  const out: EffectivePermissionWildcardSource[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.policyId === "string" && typeof obj.targetKey === "string" && typeof obj.label === "string") {
+      out.push({
+        policyId: obj.policyId,
+        roleId: typeof obj.roleId === "string" ? obj.roleId : null,
+        targetKey: obj.targetKey,
+        label: obj.label,
+      });
+    }
+  }
+  return out;
 }
 
 function readString(record: Record<string, unknown>, ...keys: string[]): string | undefined {
@@ -287,24 +339,55 @@ const orgShareItems = computed<EffectivePermissionOrgShareItem[]>(() => {
   });
 });
 
+const allManagementOperations = computed(() =>
+  Boolean(summaryRecord.value && readField(summaryRecord.value, "allManagementOperations") === true),
+);
+
+const allManagementOperationsLabel = computed(() =>
+  readFieldLabel(summaryRecord.value, "allManagementOperations")
+  ?? translate("platform.effectivePermissionsAllManagementOperations", "All management operations (including future operations)"),
+);
+
+const wildcardObjectGrants = computed<EffectivePermissionWildcardGrant[]>(() =>
+  readWildcardObjectGrants(summaryRecord.value),
+);
+
+const wildcardSourceLabel = computed(() =>
+  readFieldLabel(summaryRecord.value, "wildcardObjectGrants")
+  ?? translate("platform.effectivePermissionsWildcardSource", "Granted by a wildcard policy"),
+);
+
 const grantedTargets = computed(() => summaryRecord.value ? [
   ...readStringList(summaryRecord.value, "entryPermissions"),
   ...readStringList(summaryRecord.value, "objectPermissions"),
 ] : []);
 
-const apiItems = computed<EffectiveManagementGroupItem[]>(() => {
-  const rows = resolveList(props.managementGroups, managementGroupsDatum);
+const apiItems = computed<EffectiveManagementOperationItem[]>(() => {
+  const rows = resolveList(props.managementOperations, managementOperationsDatum);
   return rows.map((row, index) => {
-    const access = readString(row, "access");
-    const groupId = readString(row, "id");
-    const label = readString(row, "name") ?? groupId ?? String(index + 1);
-    return { key: groupId ?? label, access, groupId, label };
+    const operationId = readString(row, "id", "operationId");
+    const label = readString(row, "name", "label") ?? operationId ?? String(index + 1);
+    const groupLabel = readString(row, "groupLabel", "groupName", "group");
+    const access = readString(row, "accessLabel", "access");
+    const listSources = readStringList(row, "sources");
+    const singleSource = readString(row, "source");
+    const sources = listSources.length > 0 ? listSources : (singleSource ? [singleSource] : []);
+    const wildcardSources = readWildcardSources(row);
+    return {
+      key: operationId ?? `${groupLabel ?? ""}:${label}:${index}`,
+      operationId,
+      label,
+      groupLabel,
+      access,
+      sources,
+      wildcardSources,
+    };
   });
 });
 
 const apiTotalCount = computed<number>(() => {
   if (apiItems.value.length > 0) return apiItems.value.length;
-  const count = summaryRecord.value ? readField(summaryRecord.value, "managementGroupCount") : undefined;
+  const count = summaryRecord.value ? readField(summaryRecord.value, "managementOperationCount") : undefined;
   return typeof count === "number" ? count : 0;
 });
 
@@ -312,7 +395,7 @@ const filteredApiItems = computed(() => {
   const query = apiKeyword.value.trim().toLowerCase();
   if (!query) return apiItems.value;
   return apiItems.value.filter(item =>
-    [item.access, item.groupId, item.label]
+    [item.access, item.groupLabel, item.label, item.operationId, ...item.sources]
       .some(text => text?.toLowerCase().includes(query)),
   );
 });
@@ -523,15 +606,39 @@ const stateLabels = useDataStateLabels();
           </el-descriptions-item>
 
           <el-descriptions-item :label="translate('platform.effectivePermissionsEntryAndObject', 'Entry and object permissions')">
+            <div v-if="wildcardObjectGrants.length" class="sdk-epv-menu-group" data-wildcard-object-grants>
+              <el-tag
+                v-for="grant in wildcardObjectGrants"
+                :key="`${grant.kind}:${grant.targetKey}:${grant.verb}`"
+                type="warning"
+                effect="plain"
+                size="small"
+                :title="wildcardSourceLabel"
+                data-wildcard-object-grant
+              >
+                {{ grant.kind }} · {{ grant.targetKey }} · {{ grant.verb }}
+              </el-tag>
+            </div>
             <div v-if="grantedTargets.length" class="sdk-epv-menu-group">
               <el-tag v-for="target in grantedTargets" :key="target" size="small">{{ target }}</el-tag>
             </div>
-            <span v-else class="sdk-epv-muted">{{ translate("platform.effectivePermissionsNone", "None") }}</span>
+            <span v-else-if="!wildcardObjectGrants.length" class="sdk-epv-muted">
+              {{ translate("platform.effectivePermissionsNone", "None") }}
+            </span>
           </el-descriptions-item>
 
-          <el-descriptions-item :label="translate('platform.effectivePermissionsManagementGroups', 'Interface permissions')">
+          <el-descriptions-item :label="translate('platform.effectivePermissionsManagementOperations', 'Interface permissions')">
             <div class="sdk-epv-api-head">
-              <span>{{ translate("platform.effectivePermissionsGroupCount", `${apiTotalCount} function groups`, { count: apiTotalCount }) }}</span>
+              <el-tag
+                v-if="allManagementOperations"
+                type="warning"
+                effect="plain"
+                size="small"
+                data-wildcard-management
+              >
+                {{ allManagementOperationsLabel }}
+              </el-tag>
+              <span>{{ translate("platform.effectivePermissionsOperationCount", `${apiTotalCount} interface operations`, { count: apiTotalCount }) }}</span>
               <el-button
                 v-if="apiItems.length > 0"
                 link
@@ -549,14 +656,27 @@ const stateLabels = useDataStateLabels();
                 v-model="apiKeyword"
                 size="small"
                 clearable
-                :placeholder="translate('platform.effectivePermissionsSearchGroups', 'Search function groups')"
+                :placeholder="translate('platform.effectivePermissionsSearchOperations', 'Search interface operations')"
                 class="sdk-epv-api-search"
               />
               <ul class="sdk-epv-api-list">
                 <li v-for="api in filteredApiItems" :key="api.key" class="sdk-epv-api-row">
                   <span v-if="api.access" class="sdk-epv-api-method">{{ api.access }}</span>
+                  <span v-if="api.groupLabel" class="sdk-epv-api-group">{{ api.groupLabel }}</span>
                   <span class="sdk-epv-api-url">{{ api.label }}</span>
-                  <span v-if="api.groupId && api.groupId !== api.label" class="sdk-epv-api-code">{{ api.groupId }}</span>
+                  <span v-if="api.sources.length || api.wildcardSources.length" class="sdk-epv-api-sources">
+                    <el-tag v-for="src in api.sources" :key="src" size="small" type="info" effect="plain">{{ src }}</el-tag>
+                    <el-tag
+                      v-for="ws in api.wildcardSources"
+                      :key="`${ws.policyId}:${ws.targetKey}`"
+                      size="small"
+                      type="warning"
+                      effect="plain"
+                      data-api-wildcard-source
+                    >
+                      {{ ws.label }} ({{ ws.targetKey }})
+                    </el-tag>
+                  </span>
                 </li>
               </ul>
             </template>
@@ -772,13 +892,22 @@ const stateLabels = useDataStateLabels();
   color: var(--el-color-primary);
   font-weight: var(--font-medium);
 }
+.sdk-epv-api-group {
+  color: var(--el-text-color-secondary);
+  font-family: inherit;
+}
 .sdk-epv-api-url {
   color: var(--el-text-color-primary);
+  font-family: inherit;
   overflow-wrap: anywhere;
 }
-.sdk-epv-api-code {
+.sdk-epv-api-sources {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
   margin-inline-start: auto;
-  color: var(--el-text-color-secondary);
+  font-family: inherit;
 }
 .sdk-epv-data-tabs {
   margin-top: var(--spacing-xs);

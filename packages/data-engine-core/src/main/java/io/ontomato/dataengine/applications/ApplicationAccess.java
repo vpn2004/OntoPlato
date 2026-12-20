@@ -2,12 +2,14 @@ package io.ontomato.dataengine.applications;
 
 import com.alibaba.fastjson2.JSONObject;
 import io.ontomato.dataengine.core.bean.User;
+import io.ontomato.dataengine.productstorage.MarketInstallationStore;
 import io.ontomato.dataengine.service.sys.ApplicationRegistry;
 import io.ontomato.dataengine.service.sys.UserSvc;
 import io.ontomato.dataengine.service.sys.panel.GovernancePanelCopy;
-import io.ontomato.dataengine.service.authorization.ApplicationEntryPolicies;
 import io.ontomato.dataengine.service.authorization.JdbcAuthorizationStore;
 import io.ontomato.dataengine.service.authorization.AuthorizationPolicies;
+import io.ontomato.dataengine.service.authorization.AuthorizationWildcards;
+import io.ontomato.dataengine.service.authorization.AuthorizationTypes.ObjectTarget;
 import io.ontomato.dataengine.service.authorization.AuthorizationPolicies.EntryContentCandidates;
 import io.ontomato.dataengine.service.authorization.AuthorizationPolicies.EntryOpeningResult;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.SubjectContext;
@@ -19,8 +21,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.stereotype.Component;
 
@@ -31,17 +35,17 @@ public class ApplicationAccess {
 
     private final UserSvc users;
     private final ApplicationRegistry registry;
-    private final ApplicationEntryPolicies entryPolicies;
     private final JdbcAuthorizationStore authorizationStore;
     private final AuthorizationPolicies policies;
+    private final MarketInstallationStore marketInstallations;
 
     public ApplicationAccess(UserSvc users, ApplicationRegistry registry,
-            ApplicationEntryPolicies entryPolicies, JdbcAuthorizationStore authorizationStore, AuthorizationPolicies policies) {
+            JdbcAuthorizationStore authorizationStore, AuthorizationPolicies policies, MarketInstallationStore marketInstallations) {
         this.users = users;
         this.registry = registry;
-        this.entryPolicies = entryPolicies;
         this.authorizationStore = authorizationStore;
         this.policies = policies;
+        this.marketInstallations = marketInstallations;
     }
 
     public User entryUser(String credential) {
@@ -52,16 +56,28 @@ public class ApplicationAccess {
         return keyed != null && keyed.isEnable() ? keyed : null;
     }
 
-    public List<ApplicationPanelUse> builtinEntries(String applicationId) {
-        return registry.builtinEntries(applicationId);
+    public ApplicationCatalog.Declaration extendBuiltinDeclaration(String applicationId,
+            ApplicationCatalog.Declaration declaration) {
+        return registry.extendBuiltinDeclaration(applicationId, declaration);
     }
 
-    public void declare(JSONObject app, ApplicationCatalog.Declaration declaration, boolean created) {
-        var domainId = app.getString("domainId");
-        var applicationId = app.getString("id");
-        if (domainId == null) {
-            registry.applyBuiltinPresentation(applicationId);
-        }
+    Set<String> managedApplicationIds(String domainId) {
+        return marketInstallations.list(domainId).stream().flatMap(item -> item.facts().products().stream())
+                .filter(product -> Kind.APPLICATION.name().equals(product.kind()) && "installed".equals(product.ownership()))
+                .map(MarketInstallationStore.Product::id).collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+
+    boolean isManagedApplication(String domainId, String applicationId) {
+        return domainId != null && marketInstallations.isManagedProduct(domainId, Kind.APPLICATION.name(), applicationId);
+    }
+
+    String managedApplicationReason(Locale locale) {
+        return MarketInstallationStore.managedMessage(locale);
+    }
+
+    void requireProductWrite(JSONObject app, UUID installationId) {
+        var target = ApplicationCatalog.applicationTarget(app);
+        marketInstallations.requireProductWrite(target.domainId(), target.kind().name(), target.id(), installationId);
     }
 
     public void retire(JSONObject app) {
@@ -74,8 +90,17 @@ public class ApplicationAccess {
         return policies.grantInitialEntries(publisher, targetKeys, candidates);
     }
 
+    public void retireApplicationEntries(String domainId, String appId) {
+        authorizationStore.retireApplicationEntries(domainId, appId);
+    }
+
     public void retireEntries(String domainId, Set<String> targetKeys) {
-        entryPolicies.retireEntries(domainId, targetKeys);
+        authorizationStore.retireEntries(domainId, targetKeys);
+    }
+
+    public void retireBuiltin(String applicationId) {
+        authorizationStore.retireObjectAllDomains(Kind.APPLICATION, applicationId);
+        authorizationStore.retireApplicationEntriesAllDomains(applicationId);
     }
 
     public boolean canReadPolicies(SubjectContext subject) {
@@ -101,17 +126,15 @@ public class ApplicationAccess {
         if (domainId == null || domainId.isBlank() || uses.isEmpty()) return Map.of();
         var domainPolicy = authorizationStore.domainPolicy(domainId);
         String domainPolicyId = domainPolicy == null ? null : domainPolicy.policyId();
-        var grants = authorizationStore.applicationEntryGrants(domainId, applicationId);
+        var grants = authorizationStore.effectiveApplicationEntryGrants(domainId, applicationId);
         var policyNamesById = authorizationStore.domainObjectPolicyNames(domainId);
-        var policiesByEntry = new LinkedHashMap<String, Set<String>>();
-        for (var grant : grants) {
-            if (grant.verb() != Verb.ENTER) continue;
-            policiesByEntry.computeIfAbsent(grant.target().id(), ignored -> new LinkedHashSet<>()).add(grant.policyId());
-        }
         var result = new LinkedHashMap<String, EntryAdmission>();
         for (var use : uses) {
             String targetKey = ApplicationEntryEvents.entryId(applicationId, use.id());
-            var grantedPolicies = policiesByEntry.getOrDefault(targetKey, Set.of());
+            var target = new ObjectTarget(domainId, Kind.ENTRY, targetKey);
+            var grantedPolicies = grants.stream()
+                    .filter(grant -> grant.verb() == Verb.ENTER && AuthorizationWildcards.matches(target, grant))
+                    .map(grant -> grant.policyId()).collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
             boolean domainWide = domainPolicyId != null && grantedPolicies.contains(domainPolicyId);
             var namedPolicies = new ArrayList<String>();
             for (String policyId : grantedPolicies) {

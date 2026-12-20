@@ -1,8 +1,8 @@
+import type { PlatformErrorBody } from "./error-body";
+
 export interface HttpErrorResponse {
   success: false;
-  error: string;
-  code?: string;
-  details?: unknown;
+  error: PlatformErrorBody;
 }
 
 export interface HttpSuccessResponse<T> {

@@ -117,18 +117,19 @@ defineExpose({ refresh: load });
           <G6GraphCanvas v-if="documents.length" ref="graph" :label="text('文档关联网络', 'Document connection network')" :nodes="nodes" :edges="edges" :categories="types" :selected="selected ? [selected] : []" :selected-edges="selectedEdge ? [selectedEdge] : []" :layout="{ type: positions ? 'preset' : 'grid' }" :node-size="30" :label-size="12" :label-width="200" readable-labels :style-overrides="{ nodeLineWidth: 2, highlightedNodeLineWidth: 3, selectedNodeLineWidth: 3, edgeLineWidth: 1, edgeColor: 'secondary', edgeOpacity: 0.55, highlightedEdgeLineWidth: 1.2, highlightedEdgeOpacity: 0.65, selectedEdgeLineWidth: 1.6, mutedEdgeOpacity: 0.14 }" @update:selected="chooseDocument($event[0] ?? '')" @update:selected-edges="chooseEdge($event[0] ?? '')" @hover-node="hovered = $event" @blank="clearSelection" @resized="resized" @activate="$event.kind === 'node' && emit('open', $event.id)" />
           <KnowledgeEmptyState v-else :description="text('没有匹配的文档', 'No matching documents')" />
         </div>
-        <footer class="graph-legend"><span v-for="(item, index) in types" :key="item"><i :style="{ background: `var(--chart-${index % 8 + 1})` }" />{{ typeLabel(item) }}</span><span class="legend-explanation">{{ text('连线：共同提及已确认对象', 'Lines: shared confirmed objects') }}</span></footer>
+        <footer class="graph-legend"><span v-for="(item, index) in types" :key="item"><i :style="{ background: `var(--chart-${index % 8 + 1})` }" />{{ typeLabel(item) }}</span><span class="legend-explanation">{{ text('连线：手动关系或共同提及', 'Lines: manual relationships or shared objects') }}</span></footer>
         <p v-if="visibleEdges.length > 5000" class="graph-limit">{{ text('关联较多，画布展示最强的 5000 条；请筛选文档缩小范围。', 'Showing the strongest 5,000 connections. Filter documents to narrow the graph.') }}</p>
       </div>
       <aside class="graph-inspector">
         <template v-if="activeEdge">
           <header class="inspector-title"><strong>{{ text('关联依据', 'Connection evidence') }}</strong><el-button text :aria-label="text('关闭详情', 'Close details')" @click="selectedEdge = ''"><X :size="16" /></el-button></header>
           <div class="edge-documents"><button v-for="id in [activeEdge.source, activeEdge.target]" :key="id" @click="emit('open', id)"><FileText :size="16" /><span>{{ byId.get(id)?.title }}</span><ArrowUpRight :size="14" /></button></div>
-          <p class="quiet">{{ text('共同提及', 'Shared objects') }} · {{ activeEdge.objects.length }}</p>
+          <div v-if="activeEdge.relations?.length" class="manual-evidence"><p class="quiet">{{ text('手动文档关系', 'Manual relationships') }}</p><article v-for="relation in activeEdge.relations" :key="relation.id"><strong>{{ byId.get(relation.sourceId)?.title }} → {{ byId.get(relation.targetId)?.title }}</strong><p>{{ ({ related: text('相关', 'Related'), references: text('引用', 'References'), supplements: text('补充', 'Supplements'), supersedes: text('替代', 'Supersedes') })[relation.kind] }}</p><p v-if="relation.note">{{ relation.note }}</p></article></div>
+          <p v-if="activeEdge.objects.length" class="quiet">{{ text('共同提及', 'Shared objects') }} · {{ activeEdge.objects.length }}</p>
           <div class="object-choices"><button v-for="object in activeEdge.objects" :key="JSON.stringify([object.className, object.objectId])" :class="{ active: object === chosenObject }" @click="objectKey = JSON.stringify([object.className, object.objectId])">{{ object.label }}<small>{{ object.className }} · {{ object.objectId }}</small></button></div>
           <div v-loading="sourceLoading" class="source-evidence"><el-alert v-if="sourceError" :title="sourceError" type="error" :closable="false" />
             <article v-for="source in sources" :key="source.passageId"><strong>{{ byId.get(source.documentId)?.title }}</strong><MarkdownView v-if="source.markdown" :content="source.text" /><p v-else>{{ source.text }}</p><button class="source-link" @click="emit('open', source.documentId, source.passageId, source.versionId)">{{ locationLabel(source.location) }} · {{ text('查看原文', 'Open source') }}<ArrowUpRight :size="13" /></button></article>
-            <p v-if="!sourceLoading && !sourceError && !sources.length" class="quiet">{{ text('原文已变更，请刷新图谱后重试。', 'Source changed. Refresh the graph to try again.') }}</p>
+            <p v-if="activeEdge.objects.length && !sourceLoading && !sourceError && !sources.length" class="quiet">{{ text('原文已变更，请刷新图谱后重试。', 'Source changed. Refresh the graph to try again.') }}</p>
           </div>
         </template>
         <template v-else-if="activeDocument">
@@ -137,17 +138,17 @@ defineExpose({ refresh: load });
           <el-button @click="emit('open', activeDocument.id)">{{ text('打开文档', 'Open document') }}<ArrowUpRight :size="14" /></el-button>
           <div class="local-controls"><el-checkbox v-model="local">{{ text('只看邻近文档', 'Only nearby documents') }}</el-checkbox><el-select v-if="local" v-model="depth" :aria-label="text('关联层数', 'Connection depth')"><el-option :value="1" :label="text('一层关联', '1 hop')" /><el-option :value="2" :label="text('两层关联', '2 hops')" /></el-select></div>
           <h3>{{ text('关联文档', 'Connected documents') }} · {{ nearby.length }}</h3>
-          <button v-for="edge in nearby" :key="edge.id" class="neighbor-row" @click="chooseEdge(edge.id)"><span>{{ byId.get(edge.source === selected ? edge.target : edge.source)?.title }}</span><small>{{ edge.objects.length }} {{ text('个共同对象', 'shared objects') }}</small></button>
-          <p v-if="!nearby.length" class="quiet">{{ text('暂无基于当前生效原文的已确认关联。', 'No confirmed connections in current effective sources.') }}</p>
+          <button v-for="edge in nearby" :key="edge.id" class="neighbor-row" @click="chooseEdge(edge.id)"><span>{{ byId.get(edge.source === selected ? edge.target : edge.source)?.title }}</span><small>{{ (edge.objects.length + (edge.relations?.length ?? 0)) }} {{ text('项关联', 'connections') }}</small></button>
+          <p v-if="!nearby.length" class="quiet">{{ text('暂无手动关系或已确认的共同提及。', 'No manual relationships or confirmed shared mentions.') }}</p>
         </template>
         <div v-else class="inspector-empty">
           <div class="inspector-intro"><span class="inspector-symbol"><Network :size="24" /></span><h2>{{ text('探索文档之间的联系', 'Explore document connections') }}</h2><p>{{ text('从一个文档，或一条连线开始', 'Start with a document or a connection') }}</p></div>
           <div class="inspector-guide">
             <div><FileText :size="17" /><span><strong>{{ text('选择文档', 'Select a document') }}</strong><small>{{ text('查看关联文档与局部图谱', 'Explore its neighbors and local graph') }}</small></span></div>
-            <div><Share2 :size="17" /><span><strong>{{ text('选择连线', 'Select a connection') }}</strong><small>{{ text('核对共同对象和两侧原文', 'Inspect shared objects and both sources') }}</small></span></div>
+            <div><Share2 :size="17" /><span><strong>{{ text('选择连线', 'Select a connection') }}</strong><small>{{ text('查看文档关系与原文依据', 'Inspect document relationships and evidence') }}</small></span></div>
           </div>
           <p class="inspector-gesture">{{ text('拖动平移 · 滚轮缩放 · 双击打开文档', 'Drag to pan · Scroll to zoom · Double-click to open') }}</p>
-          <p class="inspector-note">{{ text('连线仅表示当前生效原文中的共同提及，不代表直接引用或业务事实。', 'Connections show shared mentions in current effective sources, not direct citations or business facts.') }}</p>
+          <p class="inspector-note">{{ text('手动关系与共同提及分别显示依据，均不直接改变业务事实或文档状态。', 'Manual relationships and shared mentions show separate evidence; neither changes business facts or document state.') }}</p>
         </div>
       </aside>
     </template>
@@ -155,6 +156,7 @@ defineExpose({ refresh: load });
 </template>
 
 <style scoped>
+.manual-evidence article { padding: 12px; margin-block: 8px; border: 1px solid var(--el-border-color-lighter); border-radius: var(--radius-md); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .document-graph { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; margin: var(--spacing-lg) var(--page-gutter) var(--page-content-gap); border: 1px solid var(--el-border-color); border-radius: var(--radius-md); overflow: hidden; container-type: inline-size; }
 .graph-explorer { width: 232px; flex: 0 0 232px; display: flex; flex-direction: column; min-height: 0; border-inline-end: 1px solid var(--el-border-color); }
 .explorer-filters { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--spacing-sm); padding: var(--spacing-md); }

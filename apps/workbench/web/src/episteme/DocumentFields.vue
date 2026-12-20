@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useEpistemeText } from "./text";
+import KnowledgeMemberPicker from "./KnowledgeMemberPicker.vue";
 export interface DocumentFieldsValue {
   title: string; document_type: string; owner_id: string; labels: string[];
   effective_from: string; effective_to: string; review_at: string;
@@ -20,7 +21,7 @@ const t = useEpistemeText();
       </el-select>
     </el-form-item>
     <el-form-item :label="t('owner')">
-      <el-input v-model="model.owner_id" :placeholder="t('me')" />
+      <KnowledgeMemberPicker v-model="model.owner_id" />
       <small>{{ t('ownerHint') }}</small>
     </el-form-item>
   </div>
@@ -35,8 +36,8 @@ const t = useEpistemeText();
 </template>
 
 <style scoped>
-.field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--manager-module-gap, var(--spacing-lg)); }
+.field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-lg) var(--manager-module-gap, var(--spacing-lg)); }
 .el-select, :deep(.el-date-editor.el-input) { width: 100%; }
-small { color: var(--el-text-color-secondary); line-height: 20px; margin-top: 4px; }
+small { width: 100%; color: var(--el-text-color-secondary); line-height: 20px; margin-top: var(--spacing-xs); }
 @media (max-width: 600px) { .field-grid { grid-template-columns: 1fr; } }
 </style>

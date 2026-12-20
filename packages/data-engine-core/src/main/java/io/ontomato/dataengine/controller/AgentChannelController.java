@@ -23,15 +23,22 @@ public class AgentChannelController {
   private final AgentDirectory directory;
   private final OntologyRetrievalService retrieval;
   private final RetrievalTasks retrievalTasks;
-  private final ActionCreationService actions;
   private final OntologyGenerationService generation;
   private final OntologyAgentStore store;
   private final AgentRuntimeClient runtime;
   private final WorkbenchServiceAuthentication services;
-  public AgentChannelController(AgentCaller callers,AgentDirectory directory,OntologyAgentStore store,AgentRuntimeClient runtime,WorkbenchServiceAuthentication services,OntologyRetrievalService retrieval,RetrievalTasks retrievalTasks,ActionCreationService actions,OntologyGenerationService generation,OntologyAgentAccess access) {
+  private final OntologyAgentDefinitions definitions;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public AgentChannelController(AgentCaller callers,AgentDirectory directory,OntologyAgentStore store,AgentRuntimeClient runtime,WorkbenchServiceAuthentication services,OntologyRetrievalService retrieval,RetrievalTasks retrievalTasks,OntologyGenerationService generation,OntologyAgentAccess access,OntologyAgentDefinitions definitions) {
     this.access=access;
-    this.retrieval=retrieval;this.retrievalTasks=retrievalTasks;this.actions=actions;this.generation=generation;
+    this.retrieval=retrieval;this.retrievalTasks=retrievalTasks;this.generation=generation;
     this.callers=callers; this.directory=directory; this.store=store; this.runtime=runtime; this.services=services;
+    this.definitions=definitions;
+  }
+
+  public AgentChannelController(AgentCaller callers,AgentDirectory directory,OntologyAgentStore store,AgentRuntimeClient runtime,WorkbenchServiceAuthentication services,OntologyRetrievalService retrieval,RetrievalTasks retrievalTasks,OntologyGenerationService generation,OntologyAgentAccess access) {
+    this(callers,directory,store,runtime,services,retrieval,retrievalTasks,generation,access,null);
   }
   private JSONObject body(Map<String,Object> body) { return JSONObject.from(body); }
   private String domain(HttpServletRequest request) {
@@ -163,25 +170,20 @@ public class AgentChannelController {
     boolean listedGrant=isTargetListGrant(body);
     var reader=visibilityReader(body,requestedBy,session);
     if(OntologyAgentStore.RETRIEVER.equals(agent)) {
+      var effectiveExecutionActor = resolveRetrieverExecutionActor(body, domain, authority, executionActor, steer);
       var context=listedGrant
-          ? callers.retrieval(actor,domain,language,authority,requestedBy,root,executionActor,true)
-          : callers.retrieval(actor,domain,language,authority,requestedBy,root,executionActor);
+          ? callers.retrieval(actor,domain,language,authority,requestedBy,root,effectiveExecutionActor,true)
+          : callers.retrieval(actor,domain,language,authority,requestedBy,root,effectiveExecutionActor);
       if(steer) return retrieval.prepareSteer(session,run,body.getJSONObject("input"),context);
       var prepared=retrieval.prepareRun(session,run,body.getJSONObject("input"),body.getString("inputId"),
           body.getJSONObject("context"),root.getString("runId"),context,authority.getString("executionKind"));
-      prepared.put("executionActor",executionActor);
+      prepared.put("executionActor",effectiveExecutionActor);
       return OntologyAgentDefinitions.withVisibility(prepared,reader);
     }
-    var context=kind!=null?callers.generation(actor,domain,language,authority,requestedBy,root,executionActor):
-      callers.query(actor,domain,language,authority,requestedBy,root,executionActor);
-    JSONObject prepared;
-    if(ActionCreationService.AGENT.equals(agent)) {
-      if(steer) {store.run(session,run,context.owner());return JSONObject.of("accepted",true);}
-      actions.authorize(new OntologyAgentStore.Owner(context.access().user().getId(),domain));actions.create(session,context.owner());prepared=actions.prepare(session,run,body.getJSONObject("input"),context);
-    } else if(kind!=null) {
-      if(steer) {store.run(session,run,context.owner());return JSONObject.of("accepted",true);}
-      prepared=generation.prepare(session,run,kind,body.getJSONObject("input"),body.getJSONObject("context"),context);
-    } else throw AgentHttpException.missing();
+    if (kind == null) throw AgentHttpException.missing();
+    var context=callers.generation(actor,domain,language,authority,requestedBy,root,executionActor);
+    if(steer) {store.run(session,run,context.owner());return JSONObject.of("accepted",true);}
+    var prepared=generation.prepare(session,run,kind,body.getJSONObject("input"),body.getJSONObject("context"),context);
     var narrowed=AgentJson.copy(authority);
     if(context.access()!=null) {
       narrowed.put("classNames",context.access().classNames());
@@ -189,6 +191,19 @@ public class AgentChannelController {
     prepared.put("authority",narrowed);prepared.put("executionActor",executionActor);
     return OntologyAgentDefinitions.withVisibility(prepared,reader);
   }
+  private JSONObject resolveRetrieverExecutionActor(JSONObject body, String domain, JSONObject authority,
+      JSONObject executionActor, boolean steer) {
+    if (steer || definitions == null) return executionActor;
+    boolean preview = "preview".equals(authority.getString("executionKind"));
+    if (preview && body.containsKey("executionActor")) return executionActor;
+    if (body.get("userRecipient") != null) return executionActor;
+    String configured = definitions.readRetrieverDefinition(domain).getString("executionUserId");
+    if (configured != null && !configured.isBlank()) {
+      return JSONObject.of("userId", configured, "domainId", domain);
+    }
+    return executionActor;
+  }
+
   private AgentVisibilityPrompt.Reader visibilityReader(JSONObject body, JSONObject requestedBy, String session) {
     if (requestedBy != null) return AgentVisibilityPrompt.Reader.DELEGATED;
     var recipient=body.get("userRecipient");
@@ -209,9 +224,7 @@ public class AgentChannelController {
     var input=body.getJSONObject("input");
     String role=AgentJson.text(input,"role");
     if (!List.of("user","notification").contains(role)) throw AgentHttpException.invalid("Unknown input role");
-    String content=AgentJson.text(input,"content");
-    String agent=body.getJSONObject("agent").getString("agentId");
-    if(ActionCreationService.AGENT.equals(agent)) AgentJson.message(content);
+    AgentJson.text(input,"content");
     if(input.containsKey("options")) validateOptions(input.get("options"));
     if (role.equals("notification")) {
       if (!List.of("agent-message","agent-result","agent-question","agent-answer").contains(input.getString("kind"))) throw AgentHttpException.invalid("Unknown notification kind");
@@ -249,15 +262,13 @@ public class AgentChannelController {
     if(OntologyAgentStore.RETRIEVER.equals(execution.agent())) {
       store.update("UPDATE ontology_agent_runs SET runtime_admitted=true WHERE id=?",UUID.fromString(execution.run()));
       retrieval.reconcile(execution.session(),execution.run(),execution.actor().owner(),runtime.run(execution.actor().owner().domainId(),execution.run()));
-    } else if(ActionCreationService.AGENT.equals(execution.agent())) actions.settle(execution.run());
-    else generation.settleProvider(execution.session(),execution.run(),execution.actor().owner());
+    } else generation.settleProvider(execution.session(),execution.run(),execution.actor().owner());
     return JSONObject.of("accepted",true);
   }
   @PostMapping("/cancel")
   public JSONObject cancel(@RequestBody Map<String,Object> input,HttpServletRequest request) {
     var execution=execution(body(input),request);
     if(OntologyAgentStore.RETRIEVER.equals(execution.agent())) retrieval.cancelProvider(execution.session(),execution.run(),execution.actor().owner());
-    else if(ActionCreationService.AGENT.equals(execution.agent())) actions.cancelProvider(execution.session(),execution.run(),execution.actor().owner());
     else generation.cancelProvider(execution.session(),execution.run(),execution.actor().owner());
     return JSONObject.of("accepted",true);
   }
@@ -274,7 +285,6 @@ public class AgentChannelController {
         retrieval.requireUse(owner);
       }
     }
-    else if(ActionCreationService.AGENT.equals(execution.agent())) callers.requireQuery(execution.actor());
     String fileId=payload.getString("fileId");
     if(fileId!=null) {
       AgentJson.id(fileId);

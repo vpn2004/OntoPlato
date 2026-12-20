@@ -11,7 +11,7 @@ import { createMemoryHistory, createRouter } from "vue-router";
 import { useConversationDisplay, type ShellFeedbackPort } from "@ontomato/agent-shell-ui";
 import { AGENT_DEFINITION, AGENT_SESSION, DIAGNOSE_AGENT_SESSION_TURN } from "@ontomato/contracts/platform-object-identifiers";
 import { applicationPanelUseSchema, productPanelResponseSchema, type ApplicationOpenResponse } from "@ontomato/contracts/product-panels";
-import { workbenchApplications } from "../../../workbench-server/src/services/applications/builtins";
+import { builtinApplications } from "./fixtures";
 import { workbenchI18n } from "@ontomato/platform-core/i18n";
 import { installPlatform, nothingAt } from "./panel-frame";
 import { resetApplicationCatalog } from "../catalog";
@@ -49,7 +49,7 @@ async function mountDiagnosis(mode: "success" | "unavailable" | "refusal", optio
   expect(chat.projection.operations?.diagnoseTurn).toEqual({
     operation: { kind: "PlatformOperation", id: DIAGNOSE_AGENT_SESSION_TURN }, target: { input: "sessionTarget" },
   });
-  const usesOf = (appId: string) => workbenchApplications.find(app => app.id === appId)!.declaration.panelUses!;
+  const usesOf = (appId: string) => builtinApplications().find(app => app.id === appId)!.declaration.panelUses!;
   const use = applicationPanelUseSchema.parse(usesOf("agents").find(entry => entry.id === "agents"));
   const path = use.path;
   const diagnosisPath = usesOf("operations").find(entry => entry.id === "ops-diagnosis")!.path;
@@ -185,7 +185,9 @@ it("shows the registered refusal and leaves the reader on the original reply", a
   await vi.waitFor(() => expect(chat.button().exists()).toBe(true));
   await chat.button().trigger("click");
   chat.finish();
-  await vi.waitFor(() => expect(chat.app.text()).toContain(refusal));
+  await vi.waitFor(() => expect(
+    [...document.querySelectorAll(".el-message")].map(entry => entry.textContent?.trim()),
+  ).toContain(refusal));
   expect(chat.router.currentRoute.value.path).toBe(chat.path);
   expect(chat.app.text()).toContain(responseText);
 });
@@ -211,10 +213,18 @@ it.each([
   const reason = match === "absent" ? "Run not found" : "Owner refused " + id;
   chat.finish();
   if (inline) {
+    let expectedCalls = 0;
     for (const [button, runId] of [[a!, chat.runId], [b!, chat.secondRun]] as const) {
+      expectedCalls += 1;
+      await vi.waitFor(() => expect(button.element.disabled).toBe(false));
       await button.trigger("click");
-      await vi.waitFor(() => expect(button.element.closest(".sdk-operation-button")?.textContent).toContain(refusal));
+      await vi.waitFor(() => expect(sentCalls()).toHaveLength(expectedCalls));
       expect(sentCalls().at(-1)).toEqual({ target, input: { runId } });
+      await vi.waitFor(() => expect(
+        [...document.querySelectorAll(".el-message")].map(entry => entry.textContent?.trim()),
+      ).toContain(refusal));
+      await vi.waitFor(() => expect(button.element.disabled).toBe(false));
+      expect(button.element.closest(".sdk-operation-button")?.querySelector('[role="alert"]')).toBeNull();
     }
     expect(await act({})).toMatchObject({ ok: false, reason: "input_required" });
     expect(await act({ runId: id }, observed(), { ...target, primaryKey: randomUUID() })).toMatchObject({ ok: false, reason: "stale" });
@@ -233,8 +243,11 @@ it.each([
     expect(alerts()).not.toContain(reason);
     return;
   }
-  expect(b!.element.closest(".sdk-operation-button")?.textContent).toContain(reason);
-  expect(a!.element.closest(".sdk-operation-button")?.textContent).not.toContain(reason);
+  await vi.waitFor(() => expect(
+    [...document.querySelectorAll(".el-message")].map(entry => entry.textContent?.trim()),
+  ).toContain(reason));
+  expect(b!.element.closest(".sdk-operation-button")?.querySelector('[role="alert"]')).toBeNull();
+  expect(a!.element.closest(".sdk-operation-button")?.querySelector('[role="alert"]')).toBeNull();
   chat.removeFirstAction();
   await vi.waitFor(() => expect(buttons()).toHaveLength(1));
   expect(buttons()[0]!.element).toBe(b!.element);

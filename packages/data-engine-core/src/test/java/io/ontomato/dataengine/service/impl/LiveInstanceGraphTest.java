@@ -30,21 +30,76 @@ import io.ontomato.dataengine.service.LangService;
 import io.ontomato.dataengine.service.sys.bean.permission.UserDataPermission;
 
 class LiveInstanceGraphTest {
+    private static DataAdapter mockAdapter() {
+        DataAdapter adapter = mock(DataAdapter.class);
+        try {
+            when(adapter.executeDsl(anyString(), any(), any(), any(), any())).thenCallRealMethod();
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+        return adapter;
+    }
+
     private static UserDataPermission fullPermission() {
         var permission = new UserDataPermission();
         permission.setFullData(true);
         return permission;
     }
 
+    @Test void separatesDiscoveryCachesAndSearchByModelLayerWithoutFilteringNeighborhoods() throws Exception {
+        var admin = mock(AdminService.class);
+        var configs = mock(BusinessConfigService.class);
+        var adapters = mock(DataAdapterRegistry.class);
+        var adapter = mockAdapter();
+        when(configs.get("test")).thenReturn(new BusinessConfig());
+        when(admin.getJSONRule("test")).thenReturn(JSONObject.parseObject("""
+            {"classDef":[
+              {"className":"Order","attrs":[{"name":"id","primaryKey":true}]},
+              {"className":"/episteme_document","attrs":[{"name":"id","primaryKey":true}]},
+              {"className":"episteme_customer","attrs":[{"name":"id","primaryKey":true}]}],
+             "relationship_rule":{"evidence":{"fromclass":"Order","toclass":"/episteme_document"}}}
+            """));
+        when(adapters.create(any(), any())).thenReturn(adapter);
+        when(adapter.executeDsl(anyString(), anyString(), any(), anyList())).thenAnswer(call -> {
+            var step = JSON.parseArray((String) call.getArgument(0)).getJSONObject(0)
+                    .getJSONObject("answer").getJSONArray("steps").getJSONObject(0);
+            var field = step.getJSONObject("output").getJSONArray("fields").getJSONObject(0);
+            var row = "count".equals(field.getString("function"))
+                    ? JSONObject.of("cnt", 1) : JSONObject.of("pk", "1", "name", "Fixture");
+            return JSONArray.of(JSONObject.of("answer", JSONArray.of(row))).toJSONString();
+        });
+        var graph = new LiveInstanceGraph(admin, configs, adapters);
+        var permission = fullPermission();
+        var business = graph.query("nodes", JSONObject.of("modelLayer", "business"), permission, "test", ExecutionTarget.LIVE).getJSONObject("data");
+        assertEquals(2, business.getLongValue("nodeCount"));
+        assertEquals(List.of("Order", "episteme_customer"), business.getJSONArray("classes").stream()
+                .map(row -> ((JSONObject) row).getString("class")).toList());
+        var knowledge = graph.query("nodes", JSONObject.of("modelLayer", "knowledge"), permission, "test", ExecutionTarget.LIVE).getJSONObject("data");
+        assertEquals(1, knowledge.getLongValue("nodeCount"));
+        assertEquals("/episteme_document", knowledge.getJSONArray("classes").getJSONObject(0).getString("class"));
+        assertEquals(3, graph.query("statistics", JSONObject.of("modelLayer", "all"), permission, "test", ExecutionTarget.LIVE)
+                .getJSONObject("data").getLongValue("nodeCount"));
+        assertEquals(2, graph.query("statistics", JSONObject.of("modelLayer", "business"), permission, "test", ExecutionTarget.LIVE)
+                .getJSONObject("data").getLongValue("nodeCount"));
+        var search = graph.query("search", JSONObject.of("modelLayer", "knowledge", "term", "Fixture"), permission, "test", ExecutionTarget.LIVE);
+        assertEquals("/episteme_document", search.getJSONObject("data").getJSONArray("nodes").getJSONObject(0).getString("class"));
+        assertEquals(1, search.getJSONObject("data").getJSONArray("nodes").size());
+        assertFalse(graph.query("connections", JSONObject.of("modelLayer", "knowledge", "sampleToken", business.getString("sampleToken")),
+                permission, "test", ExecutionTarget.LIVE).getBooleanValue("success"));
+        var neighbors = graph.query("neighborhood", JSONObject.of("modelLayer", "business", "node", JSONObject.of("className", "Order", "primaryKey", "1")),
+                permission, "test", ExecutionTarget.LIVE).getJSONObject("data");
+        assertTrue(neighbors.getJSONArray("nodes").stream().anyMatch(row -> "/episteme_document".equals(((JSONObject) row).getString("class"))));
+    }
+
     @Test void overviewCountsThenUsesBoundedDslAndSharesStatistics() throws Exception {
         var admin = mock(AdminService.class);
         var configs = mock(BusinessConfigService.class);
         var adapters = mock(DataAdapterRegistry.class);
-        var adapter = mock(DataAdapter.class);
+        var adapter = mockAdapter();
         var config = new BusinessConfig(); config.setDataAdapter("postgresql");
         when(configs.get("test")).thenReturn(config);
         when(admin.getJSONRule("test")).thenReturn(JSONObject.parseObject("""
-             {"classDef":[{"className":"/univ_demo/org","inStarChart":false,"attrs":[
+             {"classDef":[{"className":"/univ_demo/org","attrs":[
                {"name":"id","primaryKey":true},{"name":"name","bizzkey":true}]}],
               "relationship_rule":{"parent":{"fromclass":"/univ_demo/org","toclass":"/univ_demo/org","fromField":"parent_id","toField":"id"}}}
             """));
@@ -142,7 +197,7 @@ class LiveInstanceGraphTest {
         var admin = mock(AdminService.class);
         var configs = mock(BusinessConfigService.class);
         var adapters = mock(DataAdapterRegistry.class);
-        var adapter = mock(DataAdapter.class);
+        var adapter = mockAdapter();
         when(configs.get("test")).thenReturn(new BusinessConfig());
         when(admin.getJSONRule("test")).thenReturn(JSONObject.parseObject("""
             {"classDef":[
@@ -183,7 +238,7 @@ class LiveInstanceGraphTest {
         var admin = mock(AdminService.class);
         var configs = mock(BusinessConfigService.class);
         var adapters = mock(DataAdapterRegistry.class);
-        var adapter = mock(DataAdapter.class);
+        var adapter = mockAdapter();
         when(configs.get("test")).thenReturn(new BusinessConfig());
         var classDefs = new JSONArray();
         for (int i = 0; i < 8; i++) {
@@ -216,7 +271,7 @@ class LiveInstanceGraphTest {
         var admin = mock(AdminService.class);
         var configs = mock(BusinessConfigService.class);
         var adapters = mock(DataAdapterRegistry.class);
-        var adapter = mock(DataAdapter.class);
+        var adapter = mockAdapter();
         when(configs.get("test")).thenReturn(new BusinessConfig());
         var relations = new JSONObject();
         for (int i = 0; i < 7; i++) {
@@ -253,12 +308,12 @@ class LiveInstanceGraphTest {
         var admin = mock(AdminService.class);
         var configs = mock(BusinessConfigService.class);
         var adapters = mock(DataAdapterRegistry.class);
-        var adapter = mock(DataAdapter.class);
+        var adapter = mockAdapter();
         when(configs.get("test")).thenReturn(new BusinessConfig());
         when(admin.getJSONRule("test")).thenReturn(JSONObject.parseObject("""
             {"classDef":[
-              {"className":"A","inStarChart":true,"attrs":[{"name":"id","primaryKey":true}]},
-              {"className":"B","inStarChart":false,"attrs":[{"name":"id","primaryKey":true}]},
+              {"className":"A","attrs":[{"name":"id","primaryKey":true}]},
+              {"className":"B","attrs":[{"name":"id","primaryKey":true}]},
               {"className":"Empty","attrs":[{"name":"id","primaryKey":true}]}],
              "relationship_rule":{}}
             """));
@@ -292,7 +347,7 @@ class LiveInstanceGraphTest {
         var admin = mock(AdminService.class);
         var configs = mock(BusinessConfigService.class);
         var adapters = mock(DataAdapterRegistry.class);
-        var adapter = mock(DataAdapter.class);
+        var adapter = mockAdapter();
         when(configs.get("test")).thenReturn(new BusinessConfig());
         when(admin.getJSONRule("test")).thenReturn(JSONObject.parseObject("""
             {"classDef":[
@@ -377,7 +432,7 @@ class LiveInstanceGraphTest {
         var admin = mock(AdminService.class);
         var configs = mock(BusinessConfigService.class);
         var adapters = mock(DataAdapterRegistry.class);
-        var adapter = mock(DataAdapter.class);
+        var adapter = mockAdapter();
         when(configs.get("test")).thenReturn(new BusinessConfig());
         var rules = new JSONObject();
         for (int i = 0; i < 6; i++) {
@@ -436,7 +491,7 @@ class LiveInstanceGraphTest {
         var admin = mock(AdminService.class);
         var configs = mock(BusinessConfigService.class);
         var adapters = mock(DataAdapterRegistry.class);
-        var adapter = mock(DataAdapter.class);
+        var adapter = mockAdapter();
         when(configs.get("test-partial")).thenReturn(new BusinessConfig());
         when(admin.getJSONRule("test-partial")).thenReturn(JSONObject.parseObject("""
             {"classDef":[
@@ -493,8 +548,9 @@ class LiveInstanceGraphTest {
 
         // 2. getClassAndCount delegates to the same LiveInstanceGraph.statistics fault-isolation pipeline.
         var langService = mock(LangService.class);
+        String missingTableHint = "The physical table or view for this object type does not exist in the data source yet. Create the physical table in the data source, or bind this object type to an existing table or view.";
         when(langService.get("en", "panels.objectDetail.classTableNotFound"))
-                .thenReturn("The backing table or view for this object type does not exist in the data source.");
+                .thenReturn(missingTableHint);
         var dataService = new DataServiceImpl();
         ReflectionTestUtils.setField(dataService, "liveInstanceGraph", graph);
         ReflectionTestUtils.setField(dataService, "langService", langService);
@@ -518,7 +574,7 @@ class LiveInstanceGraphTest {
         assertNull(countByClass.get("workflow_run").get("count"));
         assertEquals("CLASS_TABLE_NOT_FOUND", countByClass.get("workflow_run").get("reasonCode"));
         assertEquals(
-                "The backing table or view for this object type does not exist in the data source.",
+                missingTableHint,
                 countByClass.get("workflow_run").get("reason"));
 
         // 3. Domain-wide search skips unreadable classes; explicit search on a broken class reports the failure code.

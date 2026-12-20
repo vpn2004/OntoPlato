@@ -181,7 +181,12 @@ public class OntologyRetrievalController {
       HttpServletRequest req) {
     access.service(req);
     var context = access.authenticated(req);
-    AgentJson.fields(body, "classNames", "continuationIds", "recentUserMessages", "executionUserId");
+    AgentJson.fields(body, "classNames", "continuationIds", "recentUserMessages", "executionUserId", "knowledgeSpaceIds");
+    if (body.containsKey("knowledgeSpaceIds")) {
+      if (!(body.get("knowledgeSpaceIds") instanceof java.util.List<?> scopes) || scopes.size() > 50
+          || scopes.stream().anyMatch(value -> !(value instanceof String text) || text.isBlank()))
+        throw AgentHttpException.invalid("knowledgeSpaceIds must be an array of scope identifiers");
+    }
     String executionUserId=body.getString("executionUserId");
     if(executionUserId!=null) executions.require(context.owner().domainId(),executionUserId);
     body.putIfAbsent("recentUserMessages", new JSONArray());
@@ -206,6 +211,14 @@ public class OntologyRetrievalController {
   @GetMapping("/ontology/retrieval-callers/{id}/quality")
   public Object replyQuality(@PathVariable String id, HttpServletRequest req) {
     return tasks.reply(AgentJson.id(id), access.callerOwner(req, AgentJson.id(id)));
+  }
+
+  @GetMapping("/ontology/retrieval-callers/{id}/knowledge-scope")
+  public Object callerKnowledgeScope(@PathVariable String id, HttpServletRequest req) {
+    var owner = access.callerOwner(req, AgentJson.id(id));
+    var caller = store.caller(id, owner, false);
+    var selected = caller.getJSONObject("input").getList("knowledgeSpaceIds", String.class);
+    return java.util.Map.of("spaceIds", selected == null ? java.util.List.of() : selected);
   }
 
   @GetMapping("/ontology/retrieval-callers/{id}")

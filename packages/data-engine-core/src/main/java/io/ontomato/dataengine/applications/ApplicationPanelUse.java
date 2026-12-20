@@ -129,20 +129,20 @@ public record ApplicationPanelUse(String id, String pageKey, String panelId, Str
 
     static String canonicalPath(String path) {
         if (path == null || !path.startsWith("/") || path.contains("//") || path.matches("(?is).*%(2f|5c).*"))
-            throw ApplicationCatalog.bad("Panel paths must be complete local paths: " + path);
+            throw ApplicationRefusals.entryPathInvalid(path);
         if (path.contains("%25"))
-            throw ApplicationCatalog.bad("Panel paths cannot contain an encoded percent sign (%25): " + path);
+            throw ApplicationRefusals.entryPathInvalid(path);
         try {
             var uri = new URI(path);
             var decoded = uri.getPath();
             if (uri.getRawQuery() != null || uri.getRawFragment() != null
                 || decoded.codePoints().anyMatch(c -> c == '\\' || Character.isISOControl(c))
                 || Arrays.stream(decoded.split("/")).anyMatch(segment -> segment.equals(".") || segment.equals("..")))
-                throw ApplicationCatalog.bad("Invalid panel path: " + path);
+                throw ApplicationRefusals.entryPathInvalid(path);
             if (decoded.length() > 1 && decoded.endsWith("/")) decoded = decoded.substring(0, decoded.length() - 1);
             return UriUtils.encodePath(decoded, StandardCharsets.UTF_8);
         } catch (URISyntaxException error) {
-            throw ApplicationCatalog.bad("Invalid panel path: " + path);
+            throw ApplicationRefusals.entryPathInvalid(path);
         }
     }
 
@@ -164,10 +164,11 @@ public record ApplicationPanelUse(String id, String pageKey, String panelId, Str
         var pages = new HashSet<String>();
         var paths = new HashSet<String>();
         for (var use : uses) {
-            if (!ApplicationCatalog.validEntryKey(use.id()) || !ids.add(use.id())
-                || use.pageKey() == null || use.pageKey().isBlank() || !pages.add(use.pageKey())
-                || !paths.add(use.path()))
-                throw ApplicationCatalog.bad("Invalid or duplicate panel use");
+            if (!ApplicationCatalog.validEntryKey(use.id())) throw ApplicationRefusals.entryInvalid();
+            if (!ids.add(use.id())) throw ApplicationRefusals.entryIdDuplicate(use.id());
+            if (use.pageKey() == null || use.pageKey().isBlank()) throw ApplicationRefusals.entryInvalid();
+            if (!pages.add(use.pageKey())) throw ApplicationRefusals.pageKeyDuplicate(use.pageKey());
+            if (!paths.add(use.path())) throw ApplicationRefusals.entryPathDuplicate(use.path());
             if (use.kind() != null) {
                 if (use.nativeEntry() && !allowNative)
                     throw ApplicationCatalog.bad("Native entries are allowed only on built-in applications: " + use.pageKey());
@@ -180,7 +181,7 @@ public record ApplicationPanelUse(String id, String pageKey, String panelId, Str
                 if (use.frameConversationEntry() && use.defaultAgent() == null)
                     throw ApplicationCatalog.bad(use.kind() + " entry " + use.pageKey() + " requires defaultAgent");
             } else if (use.panelId() == null || use.panelId().isBlank()) {
-                throw ApplicationCatalog.bad("Invalid or duplicate panel use");
+                throw ApplicationRefusals.entryInvalid();
             }
             if (use.pageComposer() != null
                 && !PAGE_COMPOSER_BOTTOM.equals(use.pageComposer())
@@ -188,7 +189,7 @@ public record ApplicationPanelUse(String id, String pageKey, String panelId, Str
                 throw ApplicationCatalog.bad("Panel entry " + use.pageKey() + " pageComposer must be bottom or none");
             }
             if (!ApplicationCatalog.validLocalizedNames(use.names()))
-                throw ApplicationCatalog.bad("Panel entry " + use.id() + " names require at least one nonblank localized name");
+                throw ApplicationRefusals.entryNamesRequired(use.id());
             if (use.descriptions() != null && (use.descriptions().isEmpty()
                 || use.descriptions().values().stream().anyMatch(text -> text == null || blankDescription(text))))
                 throw ApplicationCatalog.bad("Panel entry " + use.pageKey() + " descriptions require at least one nonblank localized description");

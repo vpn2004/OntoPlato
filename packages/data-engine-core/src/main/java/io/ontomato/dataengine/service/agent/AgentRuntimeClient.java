@@ -6,13 +6,22 @@ import org.apache.logging.log4j.ThreadContext;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.alibaba.fastjson2.JSONWriter;
+import io.ontomato.dataengine.service.ActionExecutionFiles;
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.io.SequenceInputStream;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -136,6 +145,90 @@ public class AgentRuntimeClient {
     return response.body();
   }
 
+  /**
+   * Streams a {@code multipart/form-data} code execution admission containing a JSON {@code metadata}
+   * part followed by raw binary {@code file} parts directly from their disk/stream sources.
+   */
+  public String postCodeExecutionMultipart(
+      String domain,
+      String correlation,
+      String key,
+      Object metadata,
+      List<ActionExecutionFiles.UploadedFile> uploadedFiles,
+      long timeoutMs) throws Exception {
+    if (token.isBlank())
+      throw new AgentHttpException(
+          503, "DEPENDENCY_UNAVAILABLE", "Runtime host credential is not configured");
+    String boundary = "----OntoPlatoCodeExec" + UUID.randomUUID().toString().replace("-", "");
+    byte[] metadataBytes = JSON.toJSONString(metadata, JSONWriter.Feature.WriteMapNullValue)
+        .getBytes(StandardCharsets.UTF_8);
+
+    Supplier<InputStream> bodySupplier = () -> buildMultipartStream(boundary, metadataBytes, uploadedFiles);
+    var builder = HttpRequest.newBuilder(URI.create(url + "/v1/code-executions"))
+        .header("Authorization", "Bearer " + token)
+        .header("X-Correlation-Id", ServiceLogContext.correlation(ThreadContext.get("correlationId")))
+        .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+        .timeout(Duration.ofMillis(Math.max(120_000L, timeoutMs)));
+    ServiceLogContext.outbound(builder);
+    String userId = ThreadContext.get("userId");
+    if (userId != null)
+      builder.setHeader(ServiceLogContext.header("hostVerifiedUserId"), userId);
+    if (domain != null) builder.header("X-Domain-Id", domain);
+    if (key != null) builder.header("Idempotency-Key", key);
+
+    var request = builder.POST(HttpRequest.BodyPublishers.ofInputStream(bodySupplier)).build();
+    HttpResponse<String> response;
+    try {
+      response = send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    } catch (java.io.IOException failure) {
+      if (key == null) throw failure;
+      response = send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+    if (response.statusCode() < 200 || response.statusCode() >= 300)
+      throw failure(response.statusCode(), response.body());
+    return response.body();
+  }
+
+  private static InputStream buildMultipartStream(
+      String boundary,
+      byte[] metadataBytes,
+      List<ActionExecutionFiles.UploadedFile> uploadedFiles) {
+    List<Supplier<InputStream>> segments = new java.util.ArrayList<>(uploadedFiles.size() * 3 + 3);
+    byte[] metaHeader = ("--" + boundary
+        + "\r\nContent-Disposition: form-data; name=\"metadata\""
+        + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n")
+        .getBytes(StandardCharsets.UTF_8);
+    segments.add(() -> new ByteArrayInputStream(metaHeader));
+    segments.add(() -> new ByteArrayInputStream(metadataBytes));
+    for (ActionExecutionFiles.UploadedFile file : uploadedFiles) {
+      String encodedPath = URLEncoder.encode(file.path(), StandardCharsets.UTF_8).replace("+", "%20");
+      byte[] partHeader = ("\r\n--" + boundary
+          + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\""
+          + file.path().replace("\\", "\\\\").replace("\"", "\\\"")
+          + "\"; filename*=UTF-8''" + encodedPath
+          + "\r\nContent-Type: application/octet-stream\r\n\r\n")
+          .getBytes(StandardCharsets.UTF_8);
+      segments.add(() -> new ByteArrayInputStream(partHeader));
+      segments.add(file::openStream);
+    }
+    byte[] closing = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8);
+    segments.add(() -> new ByteArrayInputStream(closing));
+
+    Iterator<Supplier<InputStream>> iterator = segments.iterator();
+    Enumeration<InputStream> enumeration = new Enumeration<>() {
+      @Override
+      public boolean hasMoreElements() {
+        return iterator.hasNext();
+      }
+
+      @Override
+      public InputStream nextElement() {
+        return iterator.next().get();
+      }
+    };
+    return new SequenceInputStream(enumeration);
+  }
+
   public JSONObject json(
       String domain, String correlation, String path, String method, Object body, String key)
       throws Exception {
@@ -179,7 +272,12 @@ public class AgentRuntimeClient {
 
   public SkillVersion publishSkill(String correlation, Map<String, Object> skill,
       List<Map<String, String>> files) throws Exception {
-    var registered = json(null, correlation, "/v1/skills", "POST", Map.of("skill", skill, "files", files), null);
+    return publishSkill(null, correlation, skill, files);
+  }
+
+  public SkillVersion publishSkill(String domain, String correlation, Map<String, Object> skill,
+      List<Map<String, String>> files) throws Exception {
+    var registered = json(domain, correlation, "/v1/skills", "POST", Map.of("skill", skill, "files", files), null);
     String digest = registered.getString("digest");
     if (!skill.equals(registered.getJSONObject("skill")) || digest == null || !digest.matches("[a-f0-9]{64}"))
       throw new AgentHttpException(502, "DEPENDENCY_UNAVAILABLE", "Runtime returned an invalid published skill version");
@@ -270,23 +368,6 @@ public class AgentRuntimeClient {
     if (reasoningLevel != null && !reasoningLevel.isBlank()) body.put("reasoningLevel", reasoningLevel);
     if (preferLowestReasoning) body.put("preferLowestReasoning", true);
     var result = json(domain, correlation, "/v1/models/chat", "POST", body, null);
-    return result.getString("content");
-  }
-
-  /**
-   * One short completion with the domain default model. Used for lightweight guidance text,
-   * never for action generation: the model settings carry masked keys that the runtime restores.
-   */
-  public String modelText(String domain, String correlation, String prompt)
-      throws Exception {
-    JSONObject settings = json(domain, correlation, "/v1/models/settings", "GET", null, null);
-    String name = settings.getString("defaultModel");
-    JSONObject model = name == null ? null : settings.getJSONObject("models").getJSONObject(name);
-    if (model == null || !"chat".equals(model.getString("type")))
-      throw new AgentHttpException(422, "MODEL_NOT_CONFIGURED", "No domain default model is configured");
-    String connection = model.getString("connection");
-    var result = json(domain, correlation, "/v1/models/test", "POST", JSONObject.of("connectionName", connection,
-        "connection", settings.getJSONObject("connections").getJSONObject(connection), "model", model, "prompt", prompt), null);
     return result.getString("content");
   }
 

@@ -23,7 +23,6 @@ import io.ontomato.dataengine.service.sys.bean.UserDetail;
 import io.ontomato.dataengine.util.ApiKeyRequest;
 import io.ontomato.dataengine.util.ApiKeyUtil;
 import io.ontomato.dataengine.dao.sys.SysSaTokenKVDao;
-import io.ontomato.dataengine.controller.OntologyQueryController;
 import io.ontomato.dataengine.controller.sys.SiteAppearanceController;
 import io.ontomato.dataengine.openapi.OntologyQueryOpenApi;
 import io.ontomato.dataengine.service.authorization.ManagementEndpoint;
@@ -32,6 +31,7 @@ import io.ontomato.dataengine.service.PraxisServiceAuthentication;
 import io.ontomato.dataengine.service.WorkbenchServiceAuthentication;
 import io.ontomato.dataengine.service.sys.UserSvc;
 import io.ontomato.dataengine.service.sys.impl.SaTokenDaoImpl;
+import io.ontomato.dataengine.service.sys.panel.GovernancePanelCopy;
 
 import cn.dev33.satoken.context.SaHolder;
 import cn.dev33.satoken.filter.SaServletFilter;
@@ -56,16 +56,12 @@ import jakarta.servlet.http.HttpSession;
 @Configuration
 // @EnableAsync
 @PropertySource({"classpath:datarag-enterprise.properties"})
-@EnableConfigurationProperties({SSOProps.class, DataGovernanceProps.class})
+@EnableConfigurationProperties(SSOProps.class)
 public class BaseConfiguration implements WebMvcConfigurer {
 
-    Set<String> permitAll = new HashSet<>(Arrays.asList("/rsm/**", "/favicon.*", "/**/*.js", "/**/*.css", "/**/*.jpg", "/**/*.jpeg", "/**/*.bmp", //
-            "/**/*.gif", "/**/*.png", "/**/*.ico", "/**/*.swf", "/**/*.eot", //
-            "/**/*.svg", "/**/*.ttf", "/**/*.woff", "/**/*.woff2", "/**/*.htm", //
-            "/**/*.html", "/**/*.txt", //
-            "/**/*.xml",
-            // spring default error address
-            "/error"));
+    // The data engine serves no static files: an address skips the sign-in check only when it is listed here by name,
+    // never by its suffix. Spring's error address is the only fixed one.
+    Set<String> permitAll = new HashSet<>(Arrays.asList("/error"));
 
     SSOProps ssoProps;
 
@@ -147,8 +143,6 @@ public class BaseConfiguration implements WebMvcConfigurer {
                     }
                 }).setAuth(obj -> {
                     String requestPath = SaHolder.getRequest().getRequestPath();
-                    if (!OntologyQueryController.OPENAPI_PATH.equals(requestPath)
-                            && SaRouter.isMatch("/**/*.json", requestPath)) return;
 
                     // Platform service calls are authenticated by the platform; each endpoint decides what the service may do.
                     HttpServletRequest servletRequest = SpringMVCUtil.getRequest();
@@ -156,11 +150,15 @@ public class BaseConfiguration implements WebMvcConfigurer {
                     if (PraxisServiceAuthentication.allowsPath(requestPath)
                             && praxisAuth.authenticated(servletRequest)) return;
                     if (servletRequest.getAttribute(io.ontomato.dataengine.service.QueryGrantService.ATTRIBUTE) != null) return;
+                    // A trigger decides itself whether its HTTP ingress admits events without sign-in.
+                    if (SaRouter.isMatch(io.ontomato.dataengine.schedules.PlatformTaskController.EVENTS_PATH, requestPath)) return;
                     if (io.ontomato.dataengine.util.SystemUtils.getCurUser() == null) {
                         // Return 401
                         if (publicQueryPaths.contains(requestPath) || SaHolder.getRequest().isAjax()) {
                             SpringMVCUtil.getResponse().setStatus(401);
-                            SaRouter.back(SaResult.error("Not logged in").setCode(401).set("data", ssoProps.getAuthUrl()));
+                            String notLoggedIn = GovernancePanelCopy.of(servletRequest.getHeader(ControllerConst.LANG_HEADER_KEY))
+                                    .get("auth.error.notLoggedIn");
+                            SaRouter.back(SaResult.error(notLoggedIn).setCode(401).set("data", ssoProps.getAuthUrl()));
                         } else {
                             // Non-Ajax request, perform a redirect
                             String back = SaFoxUtil.joinParam(SaHolder.getRequest().getUrl(), SpringMVCUtil.getRequest().getQueryString());
@@ -176,7 +174,8 @@ public class BaseConfiguration implements WebMvcConfigurer {
         registry.addInterceptor(new SaInterceptor(handler -> {
             if (!(handler instanceof HandlerMethod method)
                     || !method.getBeanType().getName().startsWith("io.ontomato.dataengine.")) return;
-            if (!method.hasMethodAnnotation(ManagementEndpoint.class)
+            var operation = method.getMethodAnnotation(ManagementEndpoint.class);
+            if ((operation == null || !operation.enforced())
                     && !method.hasMethodAnnotation(Owned.class)
                     && !method.getBeanType().isAnnotationPresent(Owned.class)) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "The handler has no registered access rule");

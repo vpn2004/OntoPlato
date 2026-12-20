@@ -1,4 +1,4 @@
-import { computed, inject, onBeforeUnmount, type ComputedRef, type InjectionKey, type Ref } from "vue";
+import { computed, inject, onBeforeUnmount, provide, toValue, type ComputedRef, type InjectionKey, type MaybeRefOrGetter, type Ref } from "vue";
 import type { PageComposerRequest } from "@ontomato/agent-shell-ui";
 import type { PanelCurrentUser } from "@ontomato/contracts/panel-host";
 import { panelChildCollectionQuerySchema, type PanelManifest, type PanelOperationCall } from "@ontomato/contracts/panel-manifest";
@@ -25,7 +25,11 @@ import type { PanelObservePort, PanelReadPort } from "./direct";
 import type { PanelText } from "./text";
 import type { AppMenuGroup } from "@ontomato/foundation-ui/navigation";
 import type { PanelBackHandlerRegistration } from "./direct-host";
+import { canOpenEntryAddress } from "../host-ports";
+import type { ApplicationFilesClient } from "@ontomato/contracts/application-files";
+import type { AgentSessionStateClient } from "@ontomato/contracts/agent-session-state";
 
+export { canOpenEntryAddress };
 export type { PanelBackHandlerRegistration, PanelCurrentUser };
 
 /*
@@ -64,6 +68,8 @@ export interface ProjectionSlot {
  * states and two sets of registered projections.
  */
 export interface PanelContext {
+  readonly applicationFiles?: ApplicationFilesClient;
+  readonly agentSessionState?: AgentSessionStateClient;
   readonly overlayRoot?: HTMLElement | null;
   readonly windowOverlayRoot?: HTMLElement | null;
   readonly overlayShown?: ComputedRef<boolean>;
@@ -126,6 +132,11 @@ export interface PanelContext {
    * address, a page the reader may not open — the platform says why on the page, and this rejects with that reason.
    */
   navigate(address: string): Promise<void>;
+  /**
+   * Synchronous, reactive check of whether the current reader can open a platform entry address (e.g.
+   * `/ontology/metric-views/detail?selected=...`), backed by the loaded navigation catalogue (`entryPaths`).
+   */
+  canOpenEntry?(address: string): boolean;
   /**
    * Leaves the current detail panel by stepping back one entry in browser history when an in-platform previous page
    * exists, otherwise navigating to `fallback` (typically the owning catalog path). Unsaved edits pass through the
@@ -193,6 +204,38 @@ export type ResolvedPanelContext = PanelContext & {
   readonly refreshing: ComputedRef<boolean>;
   refreshObjects(): Promise<void>;
 };
+
+/** Mapping from object `className` to its target platform entry path (null/empty disables mapping). */
+export type EntryTargetMap = Readonly<Record<string, string | null | undefined>>;
+
+/** Panel-scoped entry target path overrides for cross-entry reference links. */
+export const entryTargetsKey: InjectionKey<MaybeRefOrGetter<EntryTargetMap>> = Symbol("ontomato.entryTargets");
+
+/**
+ * Provides panel-scoped target entry path overrides (e.g. wired `detailPath`, `roleDetailPath`, `policyDetailPath`)
+ * to all nested SDK components (`EntryLink`, `ObjectSummary`, `ObjectRefCard`, `TypedValue`, `RecordTemplate`,
+ * and list/graph components) without duplicating per-panel openability checks.
+ */
+export function provideEntryTargets(targets: MaybeRefOrGetter<EntryTargetMap>): void {
+  const parent = inject(entryTargetsKey, null);
+  provide(entryTargetsKey, () => ({
+    ...(parent ? toValue(parent) : {}),
+    ...toValue(targets),
+  }));
+}
+
+/**
+ * Returns a reactive checker for whether a platform entry address can be opened by the current reader.
+ * Prefers the enclosing `PanelContext.canOpenEntry` when mounted inside a panel, falling back to the host port.
+ */
+export function useCanOpenEntry(): (address: string | null | undefined) => boolean {
+  const panel = inject(panelContextKey, null);
+  return (address) => {
+    const trimmed = typeof address === "string" ? address.trim() : "";
+    if (!trimmed) return false;
+    return panel?.canOpenEntry ? panel.canOpenEntry(trimmed) : canOpenEntryAddress(trimmed);
+  };
+}
 
 /** The panel context a panel module runs under. */
 export function usePanelContext(): ResolvedPanelContext {

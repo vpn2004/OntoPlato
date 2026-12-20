@@ -1,3 +1,4 @@
+export { default as PagePane } from "./components/PagePane.vue";
 export { default as AgentShell } from "./components/AgentShell.vue";
 export { default as AgentChat } from "./components/AgentChat.vue";
 export { default as AgentArtifactPreview } from "./components/AgentArtifactPreview.vue";
@@ -8,6 +9,7 @@ export { default as AgentAvatar } from "./components/AgentAvatar.vue";
 export { default as AgentPicker } from "./components/AgentPicker.vue";
 export {
   agentAvatar,
+  avatarIcon,
   avatarIconOptions,
   avatarSwatch,
   darkAvatarColorOptions,
@@ -21,8 +23,22 @@ export { pagePaneElementKey, useConversationContinuation } from "./context";
 export { pageContextLine, pageLineAddress, pageMoved, samePageAddress, writtenText, type PageContext, type PageFormSnapshot, type PageHighlight, type PageLinePrompts, type PageSelection } from "./page-context";
 export { pageCounterKey, usePageCounter, type PageCounter } from "./page-counter";
 export { createAttachmentTray, type AttachmentRefusalReason, type AttachmentTray, type PendingAttachment } from "./composer-attachments";
-export { panelChatHostKey, usePanelChatHost, type PanelChatHost } from "./panel-chat";
+export {
+  conversationSendErrorDisplayLabels,
+  conversationSendErrorHeadline,
+} from "./conversation-send-error";
+export {
+  bindEntryParams,
+  mergeUnsentDraft,
+  resolveEntryAskOptions,
+  usePageEntrySender,
+  type BoundEntryParams,
+  type PageCounterEntryOptions,
+  type UsePageEntrySenderOptions,
+} from "./page-entry-sender";
+export { panelChatHostKey, usePanelChatHost, type PanelChatHost, type PanelChatSendErrorOwner } from "./panel-chat";
 export { entryAgent, servePageComposerKey, type ComposerEntry, type EntryAgentResolution, type PageComposerExpand, type PageComposerRequest, type ServePageComposer } from "./page-composer-entry";
+export { composerCandidatesForbidden, composerInitialAgent, readPageComposerCandidates, type PageComposerCandidates } from "./page-composer-candidates";
 export {
   displayLink,
   useConversationDisplay,
@@ -39,7 +55,6 @@ export {
   type DisplayView,
 } from "./conversation-display";
 export { artifactReferenceKey, openArtifactForReference } from "./artifact-trail";
-export { latestReportPathInConversation, resolveShortcutPrompt } from "./shortcuts";
 export { useAgentNav, type AgentNav, type AgentNavOptions } from "./useAgentNav";
 export { useSessionRunFeed, type SessionRunFeedOptions } from "./useSessionRunFeed";
 export {
@@ -51,7 +66,7 @@ export {
   type SessionRunPort,
 } from "./host";
 export type { PageSkillContext } from "@ontomato/contracts/page-context";
-export type { AgentArtifactTarget, AgentHostAgent, AgentRunComplete, AgentSkillShortcut } from "@ontomato/contracts/agent-host";
+export type { AgentArtifactTarget, AgentHostAgent, AgentRunComplete } from "@ontomato/contracts/agent-host";
 export type {
   ArtifactActionsSlotScope,
   ArtifactLinkSlotScope,

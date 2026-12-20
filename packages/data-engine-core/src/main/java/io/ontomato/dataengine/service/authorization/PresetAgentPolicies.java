@@ -25,4 +25,16 @@ public class PresetAgentPolicies {
         }
         roles.initialize(domainId, ids);
     }
+
+    @Transactional
+    public void initializeIfAbsent(String domainId, List<String> ids) {
+        String policy = store.domainPolicy(domainId).policyId();
+        for (String id : ids) {
+            var target = new ObjectTarget(domainId, Kind.AGENT, id);
+            if (store.objectGrants(target, Verb.USE, java.util.Set.of(policy)).isEmpty()) {
+                store.grantObject(new ObjectGrant(policy, target, Verb.USE, null));
+            }
+        }
+        if (!ids.isEmpty()) roles.initialize(domainId, ids);
+    }
 }

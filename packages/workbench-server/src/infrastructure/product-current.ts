@@ -1,5 +1,4 @@
 import type {
-  ProductStorageListSort,
   ProductStorageTargetFilter,
   StoredProductRecord,
 } from "@ontomato/contracts/java-product-storage";
@@ -22,6 +21,10 @@ export interface CurrentProductRow {
   id: string;
   domainId: string | null;
   ownerId: string | null;
+  coauthorIds?: string[];
+  effectiveCoauthorIds?: string[];
+  ownerAppId?: string | null;
+  status?: string;
   definition: Record<string, unknown>;
   revision: number;
   createdAt: Date;
@@ -38,6 +41,10 @@ export function storedRecordToCurrentProductRow(record: StoredProductRecord): Cu
     id: record.id,
     domainId: record.domainId,
     ownerId: record.ownerId || null,
+    ...(record.coauthorIds !== undefined && { coauthorIds: record.coauthorIds }),
+    ...(record.effectiveCoauthorIds !== undefined && { effectiveCoauthorIds: record.effectiveCoauthorIds }),
+    ...(record.ownerAppId !== undefined && { ownerAppId: record.ownerAppId }),
+    ...(record.status !== undefined && { status: record.status }),
     definition: (record.definition ?? {}) as Record<string, unknown>,
     revision: record.revision,
     createdAt: new Date(record.createdAt),
@@ -50,7 +57,6 @@ export async function findCurrentProduct(
   domain: string | null,
   kind: CurrentProductKind,
   id: string,
-  _client?: unknown,
 ): Promise<CurrentProductRow | undefined> {
   if (isBuiltinProductId(id)) {
     return getBuiltinProduct(kind, id);
@@ -64,7 +70,6 @@ export async function findCurrentProducts(
   domain: string | null,
   kind: CurrentProductKind,
   ids: readonly string[],
-  _client?: unknown,
 ): Promise<Map<string, CurrentProductRow>> {
   const builtinIds: string[] = [];
   const domainIds: string[] = [];
@@ -93,7 +98,6 @@ export interface ListCurrentProductRowsOptions {
   targetFilter?: ProductStorageTargetFilter;
   includeDefinition?: boolean;
   includeReferences?: boolean;
-  sort?: ProductStorageListSort;
 }
 
 export async function listCurrentProductRows(
@@ -108,7 +112,6 @@ export async function listCurrentProductRows(
     targetFilter,
     includeDefinition = true,
     includeReferences = false,
-    sort = "name",
   } = options;
 
   const idSet = ids ? new Set(ids) : null;
@@ -124,7 +127,6 @@ export async function listCurrentProductRows(
         ...(targetFilter !== undefined && { targetFilter }),
         includeDefinition,
         includeReferences,
-        sort,
       })).items.map(storedRecordToCurrentProductRow)
     : [];
 

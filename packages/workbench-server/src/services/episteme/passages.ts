@@ -15,6 +15,7 @@ export interface TextParseInput {
   format: "markdown" | "text";
   parseRevision: number;
   maxPassageLength?: number;
+  preserveBlocks?: boolean;
 }
 
 /** Parse without normalizing source text, so every stored location opens the exact source slice. */
@@ -50,7 +51,7 @@ export function parseKnowledgeText(input: TextParseInput): KnowledgePassage[] {
     while (start < end && /\s/.test(text[start])) start++;
     while (end > start && /\s/.test(text[end - 1])) end--;
     while (start < end) {
-      let next = Math.min(start + maxLength, end);
+      let next = input.preserveBlocks ? end : Math.min(start + maxLength, end);
       // Do not split a surrogate pair (for example an emoji) across two passages.
       if (next < end && /[\uD800-\uDBFF]/.test(text[next - 1]) && /[\uDC00-\uDFFF]/.test(text[next])) next--;
       const content = text.slice(start, next);

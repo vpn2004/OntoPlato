@@ -190,7 +190,6 @@ public class OntologyModelServiceImpl implements OntologyModelService {
 		classDef.put("classDesc", body.classDesc());
 		classDef.put("classToCard", false);
 		classDef.put("instanceToCard", false);
-		classDef.put("inStarChart", false);
 		classDef.put("attrs", attrs);
 		classDefs(rule).add(classDef);
 		classList(rule).add(body.className());
@@ -1466,7 +1465,7 @@ public class OntologyModelServiceImpl implements OntologyModelService {
 	private List<ObjectNode> relationshipFields(Map<String, Object> rule, boolean edit, Map<String, Object> values,
 			String domainId, String lang) {
 		Map<String, String> label = labels(RELATIONSHIP_LABEL_KEYS, lang);
-		String nameLabel = edit ? langService.get(lang, "Admin.form.apiName") : label.get("relationship");
+		String nameLabel = label.get("relationship");
 		String fromClassLabel = label.get("fromclass");
 		String fromFieldLabel = label.get("fromField");
 		String toClassLabel = label.get("toclass");

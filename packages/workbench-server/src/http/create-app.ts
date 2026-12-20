@@ -1,6 +1,13 @@
+import { APPLICATION_SHARE_API } from "@ontomato/contracts/application-share-links";
+import { createApplicationShareRouter } from "../api/routes/application-share-links";
+import { shareResponseHeaders } from "../utils/share-response-headers";
 import { epistemeParserRouter } from "../api/routes/episteme-parser";
 import { APPLICATION_ASSETS_API_PATH } from "@ontomato/contracts/application-assets";
 import { applicationAssetsRouter } from "../api/routes/application-assets";
+import { applicationFilesRouter, applicationFileResourcesRouter } from "../api/routes/application-files";
+import { APPLICATION_FILES_PATH, APPLICATION_FILE_RESOURCES_PATH } from "@ontomato/contracts/application-files";
+import { AGENT_SESSION_STATE_PATH } from "@ontomato/contracts/agent-session-state";
+import { agentSessionStateRouter } from "../api/routes/agent-session-state";
 import { DOMAIN_COMPONENTS_PATH } from "@ontomato/contracts/domain-components";
 import { domainComponentsRouter } from "../api/routes/domain-components";
 import { governanceStatusRouter, governanceWindowsRouter } from "../api/routes/governance";
@@ -12,16 +19,24 @@ import { epistemeMcpRouter } from "../api/routes/episteme-mcp";
 import { systemConfigRouter } from "../api/routes/system-config";
 import { appBuilderRouter } from "../api/routes/app-builder";
 import { COMPONENT_PACKAGES_PATH } from "@ontomato/contracts/component-packages";
-import { createComponentPackagesRouter, mountComponentPackageAssets, requireDeploymentMaintenance } from "../api/routes/component-packages";
+import { COMPONENT_CATALOGUE_PATH } from "@ontomato/contracts/component-catalogue";
+import { DOMAIN_COMPONENT_PACKAGES_PATH } from "@ontomato/contracts/domain-component-packages";
+import { componentCatalogue, createComponentPackagesRouter, createDomainComponentPackagesRouter, mountComponentPackageAssets, requireDeploymentMaintenance } from "../api/routes/component-packages";
 import { checkComponentPackageUpgrade } from "../services/component-packages/upgrade";
+import { MARKET_PATH } from "@ontomato/contracts/market";
+import { createMarketRouter } from "../api/routes/market";
+import { marketApplicationsRouter } from "../api/routes/market-applications";
 import { workspaceRouter } from "../api/routes/workspaces";
 import { mountAppsSdkStatic } from "../api/routes/apps-sdk";
-import { startModelMigration, stopModelMigration } from "../platform/agent-runtime/model-migration";
 import { browserEventsPath } from "@ontomato/contracts/browser-events";
 import { browserEventsRouter } from "../api/routes/browser-events";
-import assistantRouter, { assistantQualityRouter } from "../api/routes/assistant";
+import assistantRouter, { assistantInternalRouter, assistantQualityRouter } from "../api/routes/assistant";
+import { createDatagovSourcesRouter } from "../api/routes/datagov-sources";
+import { createDatagovSessionRouter } from "../api/routes/datagov-session";
+import { createDomainMembersRouter } from "../api/routes/domain-members";
 import { scheduleApplicationsRouter, scheduleExecutionStatus } from "../api/routes/schedule-applications";
 import { startAssistantReconciliation } from "../services/assistant/service";
+import { startOwnerAppMigration } from "../services/app-builder/owner-app-migration";
 import { registerAssistantSkills } from "../services/assistant/skills";
 import {
   readAssistantTurnEvidence,
@@ -44,6 +59,8 @@ import path from "path";
 import { normalizeSkillPackagePath } from "../core/skills/manifest";
 import { skillManager } from "../services/skills/skill-manager";
 import { asyncHandler } from "../api/utils/http";
+import { getRequestId } from "../logging/log-context";
+import { sendProblem } from "../utils/http-error-response";
 import { config } from "../config/application";
 import analysisTasksRouter from "../api/routes/analysis-tasks";
 import dashboardsRouter from "../api/routes/dashboards";
@@ -67,6 +84,7 @@ import {installPlatformObjectProviders} from '../services/product-assets/platfor
 import platformHomeRouter from "../api/routes/platform-home";
 import queryHistoryRouter from "../api/routes/query-history";
 import skillsRouter from "../api/routes/skills";
+import platformSkillsRouter from "../api/routes/platform-skills";
 import autotestRouter from "../platform/diagnosis/autotest/routes";
 import observeRouter from "../platform/diagnosis/observe/routes";
 import artifactRetentionRouter from "../platform/diagnosis/artifact-retention-routes";
@@ -119,6 +137,10 @@ export function createWorkbenchApp(): Express {
     withServiceLogContext({ correlationId: correlation, runId: req.header("X-Ontomato-Run-Id"), sessionId: req.header("X-Ontomato-Session-Id") }, () =>
       runWithLogContext({ requestId: generateRequestId(), correlationId: correlation }, next));
   });
+  app.use(APPLICATION_SHARE_API, (_req, res, next) => {
+    res.set(shareResponseHeaders);
+    next();
+  });
   app.use(accessLogger);
   app.use(cors((req, callback) => callback(null, {
     exposedHeaders: [SERVER_NOW_HEADER, "X-Correlation-Id"],
@@ -126,7 +148,9 @@ export function createWorkbenchApp(): Express {
   })));
   app.all(assistantExecutionMountPath + assistantOwnerCallbackPath, express.raw({ type: () => true, limit: "50mb" }));
   app.use("/internal/episteme/parse", epistemeParserRouter);
-  app.use(express.json({ limit: "50mb" }));
+  const parseJsonBody = express.json({ limit: "50mb" });
+  app.use(APPLICATION_SHARE_API, createApplicationShareRouter(parseJsonBody));
+  app.use(parseJsonBody);
   app.use((_req: Request, res: Response, next: NextFunction) => {
     const originalJson = res.json.bind(res);
     res.json = ((body?: any) => {
@@ -155,10 +179,11 @@ export function createWorkbenchApp(): Express {
     asyncHandler(async (req: Request, res: Response) => {
       const verification = await resolveSkillResourceDomain(req);
       if (!verification.ok) {
-        res.status(verification.status).json({
-          success: false,
+        const correlationId = getRequestId()?.trim() || undefined;
+        sendProblem(res, verification.status, {
           code: verification.code,
-          error: verification.error,
+          message: verification.error,
+          ...(correlationId ? { correlationId } : {}),
         });
         return;
       }
@@ -184,12 +209,14 @@ export function createWorkbenchApp(): Express {
           return;
         }
         res.type(path.extname(relative) || "application/octet-stream");
-        res.send(Buffer.from(file.content, "utf8"));
+        res.send(Buffer.from(file.content, "base64"));
       });
     }),
   );
 
   app.use("/api/health", createHealthRouter());
+  // Machine-to-machine: the governance backend signs the domain, the platform never sees a browser session here.
+  app.use("/api/domain-members", createDomainMembersRouter());
 
   app.get("/config.js", (_req: Request, res: Response) => {
     res.type("application/javascript");
@@ -211,6 +238,7 @@ export function createWorkbenchApp(): Express {
   app.post("/internal/schedule-applications/:appId/runs/status", scheduleExecutionStatus);
   app.use("/api/product-panels", productPanelOpeningRouter);
   app.use("/api", createProductPanelReadRouter(authenticate));
+  app.use(APPLICATION_FILE_RESOURCES_PATH, applicationFileResourcesRouter);
   app.use("/api", authenticate);
   app.use("/api", (req, _res, next) => {
     const r = req as AuthenticatedRequest;
@@ -232,10 +260,15 @@ export function createWorkbenchApp(): Express {
   app.use("/api/assistant/sessions", governanceWindowsRouter);
   app.use("/api", appBuilderRouter);
   app.use("/api", systemConfigRouter);
+  app.get(COMPONENT_CATALOGUE_PATH, componentCatalogue);
+  app.use(DOMAIN_COMPONENT_PACKAGES_PATH, createDomainComponentPackagesRouter());
   app.use(COMPONENT_PACKAGES_PATH, createComponentPackagesRouter(requireDeploymentMaintenance, checkComponentPackageUpgrade));
+  app.use(MARKET_PATH, marketApplicationsRouter, createMarketRouter());
   app.use("/api/workspaces", workspaceRouter);
   app.use("/api/analysis-tasks", analysisTasksRouter);
   app.use(assistantExecutionMountPath, assistantExecutionRouter);
+  app.use("/api/datagov-sources", createDatagovSourcesRouter());
+  app.use("/api/datagov-session", createDatagovSessionRouter());
   app.use("/api/assistant", assistantRouter);
   app.use("/api/platform/applications", applicationsRouter);
   app.use("/api/platform/schedule-applications", scheduleApplicationsRouter);
@@ -250,6 +283,8 @@ export function createWorkbenchApp(): Express {
   app.use("/api", panelOperationsRouter);
   app.use(DOMAIN_COMPONENTS_PATH, domainComponentsRouter);
   app.use(APPLICATION_ASSETS_API_PATH, applicationAssetsRouter);
+  app.use(APPLICATION_FILES_PATH, applicationFilesRouter);
+  app.use(AGENT_SESSION_STATE_PATH, agentSessionStateRouter);
   app.use("/api/product-panels", productPanelsRouter);
   app.use("/api/product-projections", createChartProjectionsRouter(createChartProjectionService(dashboardChartSources)));
   app.use("/api/product-projections", productProjectionsRouter);
@@ -257,6 +292,7 @@ export function createWorkbenchApp(): Express {
   app.use("/api/memories", memoriesRouter);
 
   app.use("/api/skills", skillsRouter);
+  app.use("/api/platform-skills", platformSkillsRouter);
   app.use("/api/mcp", mcpRouter);
   app.use("/api/query-history", queryHistoryRouter);
   app.use("/api/observe/retention", artifactRetentionRouter);
@@ -283,25 +319,17 @@ export async function startWorkbench(
   await syncRuntimeDefaultResources();
   syncDefaultPrompts();
   await initializeConnection();
-  const { migrateProductObjectsToJavaStorage } = await import("../services/product-panels/migrate-to-java-storage");
-  await migrateProductObjectsToJavaStorage();
-  const { migrateAgentsAndSkillsToJavaStorage } = await import("../services/assistant/migrate-agents-and-skills-to-java");
-  await migrateAgentsAndSkillsToJavaStorage();
-  const { registerBuiltinProducts, installRegisteredPanelDependencies } = await import("../services/product-panels/builtin-products");
+  const { registerBuiltinProducts } = await import("../services/product-panels/builtin-products");
   await registerBuiltinProducts();
   // Production images carry the apps SDK next to the web pages; development serves neither from a build.
-  startModelMigration();
   getWorkbenchLogStore();
-  const { registerApplications } = await import("../services/applications/register");
-  await registerApplications();
-  await installRegisteredPanelDependencies();
-  const { initializeExistingDomainPresetAgents } = await import("../services/assistant/preset-initialization");
-  await initializeExistingDomainPresetAgents();
   const { startWorkbenchPlatformEvents } = await import("../services/admin/platform-event-consumer");
   const stopPlatformEvents = startWorkbenchPlatformEvents();
+  const { startPanelUploadCleanup } = await import("../services/product-panels/upload-store");
+  const stopPanelUploadCleanup = startPanelUploadCleanup();
   const shutdown = async () => {
-    stopModelMigration();
     try {
+      stopPanelUploadCleanup();
       await stopPlatformEvents();
     } finally { await closeWorkbenchLogging(); }
   };
@@ -311,15 +339,13 @@ export async function startWorkbench(
 
   startArtifactCleanupScheduler();
   startAssistantReconciliation();
+  startOwnerAppMigration();
   logger.info(tApp("foundation.log.boot.cleanupStarted"));
   const server = app.listen(port, () => {
     logger.info(`Server running on http://localhost:${port}`);
     try {
       const pgUrl = new URL(config.postgres.connectionString);
-      logger.info(tApp("foundation.log.boot.dbConnected"), {
-        host: pgUrl.hostname,
-        port: pgUrl.port || 5432,
-      });
+      logger.info(`${tApp("foundation.log.boot.dbConnected")} host=${pgUrl.hostname} port=${pgUrl.port || 5432}`);
     } catch {
       logger.info(tApp("foundation.log.boot.dbConfigured"));
     }

@@ -16,6 +16,7 @@ import io.ontomato.dataengine.service.BusinessConfigService;
 import io.ontomato.dataengine.service.ExecutionTarget;
 import io.ontomato.dataengine.service.QueryAccessService;
 import io.ontomato.dataengine.service.authorization.ActionAuthorization;
+import io.ontomato.dataengine.service.authorization.ApplicationEntryPolicies;
 import io.ontomato.dataengine.service.authorization.JdbcAuthorizationStore;
 import io.ontomato.dataengine.service.authorization.PolicyTypes;
 import io.ontomato.dataengine.service.sys.PostPermissionSvc;
@@ -33,6 +34,77 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 class EpistemeStorePostgresTest extends PostgresTestDatabase {
+    @Test void migratesAttributeDocumentBindingsFromClassScopeToPerInstanceKeys() {
+        String domain = "episteme-binding-instance-" + UUID.randomUUID();
+        var ontology = mock(AdminService.class);
+        var configs = mock(BusinessConfigService.class);
+        var configuration = new BusinessConfig();
+        when(configs.get(domain)).thenReturn(configuration);
+        var rule = JSONObject.of("classDefs", new JSONArray(), "classList", new JSONArray(), "relationshipDefs", new JSONObject());
+        when(ontology.getPrettyJSONRule(domain)).thenReturn(rule);
+        doAnswer(call -> { configuration.setEpisteme(call.getArgument(0)); return null; })
+            .when(configs).setEpisteme(any(), eq(domain));
+        var schema = new EpistemeSchema(jdbc, ontology, configs);
+        String binding = EpistemeSchema.table(domain, "episteme_attribute_document_binding");
+        try {
+            schema.install(domain);
+            jdbc.execute("ALTER TABLE " + binding + " DROP CONSTRAINT episteme_attribute_document_binding_pkey, DROP COLUMN object_id");
+            jdbc.execute("ALTER TABLE " + binding + " ADD PRIMARY KEY (class_name,attribute_name)");
+            jdbc.update("INSERT INTO " + binding + " (class_name,attribute_name,document_id,space_id,created_by) VALUES (?,?,?,?,?)",
+                "Customer", "profile", "legacy-doc", "space", "user");
+
+            assertTrue(schema.inspectDrift(domain).needsInstall());
+            assertTrue(schema.inspectDrift(domain).newlyAddedColumnsByTable().containsKey("episteme_attribute_document_binding"));
+            schema.install(domain);
+            assertFalse(schema.inspectDrift(domain).needsInstall());
+            assertEquals("", jdbc.queryForObject("SELECT object_id FROM " + binding + " WHERE class_name='Customer'", String.class));
+
+            jdbc.update("INSERT INTO " + binding + " (class_name,object_id,attribute_name,document_id,space_id,created_by) VALUES (?,?,?,?,?,?)",
+                "Customer", "customer-a", "profile", "customer-a-doc", "space", "user");
+            jdbc.update("INSERT INTO " + binding + " (class_name,object_id,attribute_name,document_id,space_id,created_by) VALUES (?,?,?,?,?,?)",
+                "Customer", "customer-b", "profile", "customer-b-doc", "space", "user");
+            assertEquals("customer-a-doc", jdbc.queryForObject("SELECT document_id FROM " + binding
+                + " WHERE class_name='Customer' AND object_id='customer-a' AND attribute_name='profile'", String.class));
+            assertEquals("customer-b-doc", jdbc.queryForObject("SELECT document_id FROM " + binding
+                + " WHERE class_name='Customer' AND object_id='customer-b' AND attribute_name='profile'", String.class));
+        } finally {
+            jdbc.execute("DROP SCHEMA IF EXISTS \"" + EpistemeSchema.schema(domain) + "\" CASCADE");
+        }
+    }
+
+    @Test void replacesLegacyFileHashUniquenessWithoutDiscardingExistingVersions() {
+        String domain = "episteme-chunking-" + UUID.randomUUID();
+        var ontology = mock(AdminService.class);
+        var configs = mock(BusinessConfigService.class);
+        var configuration = new BusinessConfig();
+        when(configs.get(domain)).thenReturn(configuration);
+        var rule = new JSONObject();
+        when(ontology.getPrettyJSONRule(domain)).thenReturn(rule);
+        doAnswer(call -> { configuration.setEpisteme(call.getArgument(0)); return null; })
+            .when(configs).setEpisteme(any(), eq(domain));
+        var schema = new EpistemeSchema(jdbc, ontology, configs);
+        String version = EpistemeSchema.table(domain, "episteme_version");
+        String schemaName = EpistemeSchema.schema(domain);
+        try {
+            schema.install(domain);
+            jdbc.execute("DROP INDEX " + schemaName + ".episteme_version_chunking_hash");
+            jdbc.execute("CREATE UNIQUE INDEX episteme_version_hash ON " + version + " (document_id,file_hash)");
+            jdbc.update("INSERT INTO " + version + " (id,document_id,file_hash) VALUES (?,?,?)", "v1", "doc", "same-source");
+
+            assertTrue(schema.inspectDrift(domain).needsInstall());
+            schema.install(domain);
+            String settings = JSONObject.of("maxLength", 500, "overlap", 50, "strategy", "parent-child").toJSONString();
+            jdbc.update("INSERT INTO " + version + " (id,document_id,file_hash,chunking_json) VALUES (?,?,?,?)",
+                "v2", "doc", "same-source", settings);
+            assertThrows(org.springframework.dao.DuplicateKeyException.class,
+                () -> jdbc.update("INSERT INTO " + version + " (id,document_id,file_hash,chunking_json) VALUES (?,?,?,?)",
+                    "duplicate", "doc", "same-source", settings));
+            assertEquals(List.of("v1", "v2"), jdbc.queryForList("SELECT id FROM " + version + " ORDER BY id", String.class));
+        } finally {
+            jdbc.execute("DROP SCHEMA IF EXISTS " + schemaName + " CASCADE");
+        }
+    }
+
     @Test void defaultSpaceIsIdempotentAndPreservesExistingContentAndOwnership() {
         String domain = "episteme-bootstrap-" + UUID.randomUUID();
         var ontology = mock(AdminService.class);
@@ -112,7 +184,7 @@ class EpistemeStorePostgresTest extends PostgresTestDatabase {
             assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM " + EpistemeSchema.table(domain, "episteme_passage"), Integer.class));
             assertEquals(version, jdbc.queryForObject("SELECT current_version_id FROM " + EpistemeSchema.table(domain, "episteme_document") + " WHERE id=?", String.class, document));
             jdbc.update("INSERT INTO " + EpistemeSchema.table(domain, "episteme_extraction") + " (id,document_id,labels) VALUES (?,?,?)", "trace", document, "[]");
-            write(actions, definitions, user, "save-space", JSONObject.of("id", space.get("id"), "title", "Protected space", "labels", List.of("restricted")), "protect-space");
+            write(actions, definitions, user, "save-space", JSONObject.of("id", space.get("id"), "title", "Protected space", "labels", List.of("restricted"), "revision", space.getIntValue("revision")), "protect-space");
             assertEquals("[\"restricted\"]", jdbc.queryForObject("SELECT labels FROM " + EpistemeSchema.table(domain, "episteme_passage") + " WHERE id='p1'", String.class));
             assertEquals("[\"restricted\"]", jdbc.queryForObject("SELECT labels FROM " + EpistemeSchema.table(domain, "episteme_extraction") + " WHERE id='trace'", String.class));
             assertThrows(IllegalArgumentException.class, () -> write(actions, definitions, user, "update-document",
@@ -125,6 +197,10 @@ class EpistemeStorePostgresTest extends PostgresTestDatabase {
                 "claim", document, "p1", "Pump", "A", "description", "\"Pump A\"", "confirmed", "[\"restricted\"]");
             var secondUpload = new JSONObject(upload); secondUpload.put("document_id", document);
             secondUpload.put("bytes", Base64.getEncoder().encodeToString("Pump A\nAdded".getBytes()));
+            assertThrows(io.ontomato.dataengine.service.OwnerRefusal.class,
+                () -> write(actions, definitions, user, "register", secondUpload, "upload-while-offline"));
+            write(actions, definitions, user, "publish", JSONObject.of("document_id", document, "version_id", version,
+                "revision", 3, "reactivate", true), "reactivate");
             var second = write(actions, definitions, user, "register", secondUpload, "upload-two").getString("version_id");
             write(actions, definitions, user, "submit-parsed", JSONObject.of("document_id", document, "version_id", second,
                 "parse_revision", 1, "parser_version", "test", "run_ref", "run-two", "passages", JSONArray.of(
@@ -132,10 +208,10 @@ class EpistemeStorePostgresTest extends PostgresTestDatabase {
                     JSONObject.of("id", "p3", "text", "Added", "lineage_id", "lineage-3", "location", new JSONObject()))), "parse-two");
             assertEquals("lineage-1", jdbc.queryForObject("SELECT lineage_id FROM " + EpistemeSchema.table(domain, "episteme_passage") + " WHERE id='p2'", String.class));
             write(actions, definitions, user, "index", JSONObject.of("document_id", document, "version_id", second), "index-two");
-            write(actions, definitions, user, "publish", JSONObject.of("document_id", document, "version_id", second, "revision", 3), "publish-two");
+            write(actions, definitions, user, "publish", JSONObject.of("document_id", document, "version_id", second, "revision", 4), "publish-two");
             assertEquals("confirmed", jdbc.queryForObject("SELECT state FROM " + EpistemeSchema.table(domain, "episteme_assertion") + " WHERE passage_id='p2'", String.class));
             assertEquals("claim", jdbc.queryForObject("SELECT origin_assertion_id FROM " + EpistemeSchema.table(domain, "episteme_assertion") + " WHERE passage_id='p2'", String.class));
-            write(actions, definitions, user, "offline", JSONObject.of("document_id", document, "revision", 4), "offline-two");
+            write(actions, definitions, user, "offline", JSONObject.of("document_id", document, "revision", 5), "offline-two");
             assertEquals("evidence_lost", jdbc.queryForObject("SELECT state FROM " + EpistemeSchema.table(domain, "episteme_assertion") + " WHERE passage_id='p2'", String.class));
         } finally {
             jdbc.execute("DROP SCHEMA IF EXISTS \"" + EpistemeSchema.schema(domain) + "\" CASCADE");
@@ -236,16 +312,19 @@ class EpistemeStorePostgresTest extends PostgresTestDatabase {
                 return saved.getId() == null ? "generated-" + saved.getClassName() : saved.getId();
             });
 
+            var actions = mock(EpistemeActions.class);
+            when(actions.enabledOperations()).thenReturn(EpistemeActions.OPERATIONS);
+            when(actions.reconcile(eq(installedDomain), anyString()))
+                    .thenReturn(new EpistemeActions.ReconcileResult(Map.of(), List.of(), List.of()));
+
             var governance = new EpistemeGovernance(mock(PostSvc.class), posts, mock(SysRolePostRltDao.class),
-                    mock(ActionAuthorization.class), mock(JdbcAuthorizationStore.class), mock(SysRoleDao.class), dataPermissions);
+                    mock(ActionAuthorization.class), mock(JdbcAuthorizationStore.class), mock(SysRoleDao.class),
+                    dataPermissions, actions, mock(ApplicationEntryPolicies.class));
 
             var domains = mock(SysDomainDao.class);
             var d1 = new SysDomain(); d1.setId(installedDomain);
             when(domains.queryList(any())).thenReturn(List.of(d1));
 
-            var actions = mock(EpistemeActions.class);
-            when(actions.reconcile(eq(installedDomain), anyString()))
-                    .thenReturn(new EpistemeActions.ReconcileResult(Map.of(), List.of(), List.of()));
             var workflow = mock(EpistemeWorkflow.class);
             when(workflow.reconcile(eq(installedDomain), anyString(), any()))
                     .thenReturn(new EpistemeWorkflow.ReconcileResult("wf", false, List.of()));

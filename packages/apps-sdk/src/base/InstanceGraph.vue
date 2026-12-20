@@ -364,12 +364,13 @@ function nameNodes(nodes: readonly PlatformGraphNode[]) {
 function createMemberGraphSource(ctx: PanelMemberContext): PlatformObjectGraph {
   const unwrap = <T>(state: MemberDataState): T => {
     if (state.status === "ready") return state.value as unknown as T;
-    if (state.status === "forbidden") throw new MemberReadForbiddenError(t("platform.dataForbidden"));
+    if (state.status === "forbidden") throw new MemberReadForbiddenError(state.reason?.trim() || "");
     if (state.status === "error") {
-      if (state.code === "GRAPH_VERSION_CHANGED" || state.message.includes("GRAPH_VERSION_CHANGED")) {
-        throw new MemberVersionChangedError(state.message);
+      const msg = state.error.message ?? state.error.code;
+      if (state.error.code === "GRAPH_VERSION_CHANGED" || msg.includes("GRAPH_VERSION_CHANGED")) {
+        throw new MemberVersionChangedError(msg);
       }
-      throw new Error(state.message);
+      throw new Error(msg);
     }
     throw new Error(t("platform.dataAwaiting"));
   };
@@ -441,6 +442,7 @@ const loading = ref(false);
 const loadingConnections = ref(false);
 const expanding = ref(false);
 const forbidden = ref(false);
+const forbiddenReason = ref<string | null>(null);
 const errorMessage = ref<string | null>(null);
 const versionChanged = ref(false);
 const drawing = ref({ drawn: 0, total: 0 });
@@ -647,15 +649,18 @@ function recordFailure(reason: unknown) {
   if (isVersionChangedError(reason)) {
     versionChanged.value = true;
     forbidden.value = false;
+    forbiddenReason.value = null;
     errorMessage.value = null;
     return;
   }
   if (reason instanceof MemberReadForbiddenError) {
     forbidden.value = true;
+    forbiddenReason.value = reason.message.trim() || null;
     errorMessage.value = null;
     return;
   }
   forbidden.value = false;
+  forbiddenReason.value = null;
   errorMessage.value = reason instanceof Error ? reason.message : String(reason);
 }
 
@@ -1469,6 +1474,7 @@ async function loadOverviewMode(generation: number) {
   loading.value = true;
   loadingConnections.value = false;
   forbidden.value = false;
+  forbiddenReason.value = null;
   errorMessage.value = null;
   versionChanged.value = false;
   overviewEdgesTruncated.value = false;
@@ -1565,6 +1571,7 @@ async function expandInstanceNode(refValue: PanelObjectValue, generation: number
   if (isRoot) loading.value = true;
   else expanding.value = true;
   forbidden.value = false;
+  forbiddenReason.value = null;
   errorMessage.value = null;
 
   const allLayersActive = availableLayers.value.length > 0
@@ -1713,6 +1720,7 @@ async function loadInstanceMode(generation: number) {
   clearGenerationTimer();
   loading.value = true;
   forbidden.value = false;
+  forbiddenReason.value = null;
   errorMessage.value = null;
   versionChanged.value = false;
   instanceNodes.value = new Map();
@@ -2175,7 +2183,7 @@ onMounted(() => {
       </button>
     </div>
     <div v-if="forbidden && drawnNodeCount > 0" class="sdk-ontology-graph-notice is-warning" role="status" data-graph-state="forbidden">
-      {{ t("platform.dataForbidden") }}
+      {{ forbiddenReason || t("platform.dataForbidden") }}
     </div>
     <div v-else-if="errorMessage && drawnNodeCount > 0" class="sdk-ontology-graph-notice is-error" role="alert" data-graph-state="error">
       {{ errorMessage }}
@@ -2247,7 +2255,7 @@ onMounted(() => {
 
     <DataState
       v-if="drawnNodeCount === 0 && (forbidden || errorMessage)"
-      :result="forbidden ? { status: 'forbidden' } : { status: 'error', message: errorMessage ?? '', retry: reload }"
+      :result="forbidden ? (forbiddenReason ? { status: 'forbidden', reason: forbiddenReason } : { status: 'forbidden' }) : { status: 'error', error: { code: 'GRAPH_LOAD_FAILED', ...(errorMessage ? { message: errorMessage } : {}) }, retry: reload }"
       :labels="dataStateLabels"
       :data-graph-state="forbidden ? 'forbidden' : 'error'"
       fill

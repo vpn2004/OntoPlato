@@ -75,16 +75,22 @@ function jsonReply(res, status, value) {
   res.end(typeof value === "string" ? value : JSON.stringify(value));
 }
 
-test("parseApplicationYml and loadApplicationYml prefer cwd over skillDir and strip quotes", async () => {
+test("parseApplicationYml and loadApplicationYml prefer cwd > skillDir > skillsRoot and strip quotes", async () => {
   const parsed = parseApplicationYml("# comment\nenvUrl: \"http://example.com\"\nuser: 'alice'\n");
   assert.deepEqual(parsed, { envUrl: "http://example.com", user: "alice" });
   assert.throws(() => parseApplicationYml("invalid-line"), /key: value/);
 
   await withTempDir("skill-conn-yml-", async (dir) => {
     const cwdDir = path.join(dir, "cwd");
-    const skillDir = path.join(dir, "skill");
+    const skillsRoot = path.join(dir, "skills");
+    const skillDir = path.join(skillsRoot, "ontoplato-query");
     await mkdir(cwdDir, { recursive: true });
     await mkdir(skillDir, { recursive: true });
+    await writeFile(path.join(skillsRoot, "application.yml"), "envUrl: http://root.invalid\napiKey: root-key\n");
+    assert.deepEqual(loadApplicationYml({ cwd: cwdDir, skillDir }), {
+      envUrl: "http://root.invalid",
+      apiKey: "root-key",
+    });
     await writeFile(path.join(skillDir, "application.yml"), "envUrl: http://skill.invalid\ntk: skill-tk\n");
     assert.deepEqual(loadApplicationYml({ cwd: cwdDir, skillDir }), {
       envUrl: "http://skill.invalid",
@@ -676,6 +682,9 @@ test("all modified skill-scripts source files pass node --check syntax validatio
     "dashboard/cli.mjs",
     "entries/agent-builder.mjs",
     "entries/analyst.mjs",
+    "entries/app-builder-cli.mjs",
+    "entries/capability-builder.mjs",
+    "entries/capability-cli.mjs",
     "entries/data-retrieval-dataset.mjs",
     "entries/domain-config.mjs",
     "entries/knowledge-governance.mjs",
@@ -720,31 +729,21 @@ test("resolveExternalUrls derives ontologyUrl and praxisUrl consistently", () =>
   assert.equal(fromYmlWorkbench.ontologyUrl, "http://front.example.com/api/data-query");
 });
 
-test("workflow-admin and workflow-operator read @file.json payloads and normalize WORKBENCH /api base", async () => {
+test("workflow-admin and workflow-operator read @file.json payloads in dry-run", async () => {
   await withTempDir("skill-conn-wf-", async (tmp) => {
     const payloadFile = path.join(tmp, "payload.json");
-    await writeFile(payloadFile, JSON.stringify({ sample: { objDatas: [] }, parameters: { id: "t-1" } }), "utf8");
+    await writeFile(payloadFile, JSON.stringify({ name: "Leave", runClassName: "leave_request", steps: [] }), "utf8");
     const dslFile = path.join(tmp, "dsl.json");
     await writeFile(dslFile, JSON.stringify({ answer: { steps: [] } }), "utf8");
 
-    const trialDry = await exec(
+    const wfDry = await exec(
       process.execPath,
-      [path.join(SRC_ROOT, "entries/workflow-admin.mjs"), "action-trial", "act-1", `@${payloadFile}`, "--dry-run"],
+      [path.join(SRC_ROOT, "entries/workflow-admin.mjs"), "wf-save", `@${payloadFile}`, "--dry-run"],
       { cwd: tmp, env: { ...process.env, ONTOMATO_URL: "http://host.example.com" } },
     );
-    const parsedTrial = JSON.parse(trialDry.stdout);
-    assert.equal(parsedTrial.dryRun, true);
-    assert.equal(parsedTrial.body.parameters.id, "t-1");
-
-    const skillImportDry = await exec(
-      process.execPath,
-      [path.join(SRC_ROOT, "entries/workflow-admin.mjs"), "skill-import", payloadFile, "--dry-run"],
-      {
-        cwd: tmp,
-        env: { ...process.env, ONTOMATO_WORKBENCH_URL: "http://host.example.com" },
-      },
-    );
-    assert.match(skillImportDry.stdout, /"workbench":\s*"http:\/\/host\.example\.com\/api\/skills\/import"/);
+    assert.match(wfDry.stdout, /"dryRun":\s*true/);
+    assert.match(wfDry.stdout, /"path":\s*"\/workflow\/save"/);
+    assert.match(wfDry.stdout, /"runClassName":\s*"leave_request"/);
 
     const opDry = await exec(
       process.execPath,

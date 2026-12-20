@@ -1,29 +1,22 @@
 #!/usr/bin/env node
+// CLI for ontoplato-panel-builder: SDK inspection, custom domain components, projections, panels, scaffold, and check.
 import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
-  agentChannelCommand,
   inferDefaultLanguage,
-  isPlatformCallbackMode,
-  ontologyQueryCommand,
   resolveConnection,
 } from "./client.mjs";
 import { domainApplicationIconChoices, panelRegistrationClient } from "./panel-registration.mjs";
 import { currentSdkClient, installedPanelSdk, readLocalComponentPackages } from "./current-sdk.mjs";
-import { checkBuiltinPanelSource, checkPanelWorkspace, describePanelType, registerPanelWorkspace } from "./panel-check.mjs";
+import { checkBuiltinPanelSource, checkPanelWorkspace, describePanelType } from "./panel-check.mjs";
 import { managementPanel, writeManagementPanel } from "./panel-scaffold.mjs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function die(message) {
   console.error(message);
   process.exit(1);
-}
-
-function readInput(arg) {
-  if (arg.startsWith("@")) return fs.readFileSync(arg.slice(1), "utf8");
-  return arg;
 }
 
 function takeOption(argv, name) {
@@ -46,25 +39,6 @@ function headers(api) {
   return { ...(api.workbenchHeaders ?? api.ontologyHeaders ?? {}) };
 }
 
-function ontologyHeaders(api) {
-  return { ...(api.ontologyHeaders ?? api.workbenchHeaders ?? {}) };
-}
-
-function send(api, method, backendPath, body) {
-  const h = ontologyHeaders(api);
-  let payload;
-  if (body !== undefined) {
-    h["Content-Type"] = "application/json";
-    payload = JSON.stringify(body);
-  }
-  return fetch(`${api.ontologyUrl}${backendPath}`, {
-    method,
-    headers: h,
-    body: payload,
-    redirect: "error",
-  });
-}
-
 async function readJson(res) {
   const text = await res.text();
   if (!res.ok) throw new Error(`${res.status}\n${text}`);
@@ -76,192 +50,17 @@ async function readJson(res) {
   return json;
 }
 
-async function requestJson(api, method, backendPath, body) {
-  return readJson(await send(api, method, backendPath, body));
-}
-
-function printData(json) {
-  if (typeof json.data === "string") console.log(json.data);
-  else console.log(JSON.stringify(json.data, null, 2));
-}
-
-function isPlatformAuthoring() {
-  return isPlatformCallbackMode("authoring") || Boolean(process.env.ONTOMATO_EXECUTION_CALLBACK);
-}
-
-async function withAuthoring(api, kind, work) {
-  if (isPlatformAuthoring()) {
-    const authoring = await resolveConnection("authoring", { defaultLanguage: api.lang });
-    return work(async (operation, input) => readJson(await fetch(`${authoring.baseUrl}/${kind}/${operation}`, {
-      method: input === undefined ? "GET" : "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...authoring.headers,
-      },
-      body: input === undefined ? undefined : JSON.stringify(input),
-      redirect: "error",
-    })));
-  }
-
-  const root = "/ontology/ai/generation";
-  const { runId } = await requestJson(api, "POST", `${root}/gates`, { kind: kind === "action" ? "action" : "metric" });
-  try {
-    return await work((operation, input = {}) =>
-      requestJson(api, "POST", `${root}/${runId}/authoring/${kind}/${operation}`, input));
-  } finally {
-    await requestJson(api, "POST", `${root}/${runId}/close`, {});
-  }
-}
-
-// Who may use a definition after its first publication: only me (self), all domain members, or one object policy.
-function publicationAccess(value) {
-  if (value === "self") return { kind: "self" };
-  if (value === "domain") return { kind: "domain" };
-  const policyId = value.startsWith("policy:") ? value.slice("policy:".length) : "";
-  if (!policyId) die("--access requires self, domain, or policy:<policyId>");
-  return { kind: "policy", policyId };
-}
-
-async function runAuthorTest(author, input) {
-  const { result } = await author("test", input);
-  if (result.error) throw new Error(result.error);
-}
-
-async function generateMetricView(api, args) {
-  const save = takeFlag(args, "--save");
-  if (args.length !== 1) die("Usage: metric-view generate [--save] <definition JSON or @file>");
-  const definition = JSON.parse(readInput(args[0]));
-  const accepted = await withAuthoring(api, "metric-view", async author => {
-    const { files, parameters = [], returnDef } = definition.function;
-    const columnLabels = returnDef?.columnLabels;
-    await runAuthorTest(author, { files, parameters, columnLabels });
-    for (const binding of definition.bindings ?? []) {
-      await runAuthorTest(author, {
-        files,
-        parameters: parameters.map(parameter => ({ ...parameter, value: binding.parameters[parameter.name] })),
-        columnLabels,
-      });
-    }
-    return (await author("adopt", { definition })).definition;
-  });
-  if (save) {
-    printData(await requestJson(api, "POST", "/metricView/save", accepted));
-  } else {
-    print(accepted);
-  }
-}
-
-async function trialAction(api, args) {
-  const sample = takeOption(args, "--sample");
-  const parameters = takeOption(args, "--parameters");
-  if (args.length !== 1) {
-    die("Usage: action trial <id> [--sample <JSON or @file>] [--parameters <JSON or @file>]");
-  }
-  const body = { id: args[0] };
-  if (sample !== null) body.sample = JSON.parse(readInput(sample));
-  if (parameters !== null) body.parameters = JSON.parse(readInput(parameters));
-  const response = await requestJson(api, "POST", "/action/trial", body);
-  printData(response);
-  if (response.data?.passed === false) process.exitCode = 1;
-}
-
-async function assetCommand(api, prefix, argv) {
-  const sub = argv[0];
-  const rest = argv.slice(1);
-  if (sub === "context") {
-    if (rest.length) die(`Usage: ${prefix === "action" ? "action" : "metric-view"} context`);
-    const kind = prefix === "action" ? "action" : "metric-view";
-    return print(await withAuthoring(api, kind, author => author("context")));
-  }
-  if (sub === "generate" && prefix === "metricView") return generateMetricView(api, rest);
-  if (sub === "trial" && prefix === "action") return trialAction(api, rest);
-  if (sub === "execute") {
-    const bindingId = prefix === "metricView" ? takeOption(rest, "--binding") : null;
-    const files = [];
-    if (prefix === "action") {
-      for (
-        let f = takeOption(rest, "--file");
-        f != null;
-        f = takeOption(rest, "--file")
-      )
-        files.push(f);
-    }
-    if (rest[0] == null) die(`${prefix} execute requires an id`);
-    // A MetricView or Action without parameters is called with an empty parameter object.
-    const param = rest[1] == null ? {} : JSON.parse(readInput(rest[1]));
-    if (prefix === "action") {
-      // Action execution is a form: `param` travels as a JSON string and each --file is one `file` part,
-      // which a vector parameter refers to by its position ("uploadFile": "0").
-      const form = new FormData();
-      form.append("id", rest[0]);
-      form.append("param", JSON.stringify(param));
-      for (const f of files)
-        form.append("file", new Blob([fs.readFileSync(f)]), path.basename(f));
-      const res = await fetch(`${api.ontologyUrl}/action/execute`, {
-        method: "POST",
-        headers: ontologyHeaders(api),
-        body: form,
-      });
-      printData(await readJson(res));
-      return;
-    }
-    printData(
-      await requestJson(api, "POST", `/${prefix}/execute`, {
-        id: rest[0],
-        param,
-        ...(bindingId ? { bindingId } : {}),
-      }),
-    );
-    return;
-  }
-  if (sub === "find") {
-    if (rest[0] == null) die(`${prefix} find requires a class name`);
-    const body = { className: rest[0] };
-    if (rest.length > 1) body.question = rest.slice(1).join(" ");
-    printData(await requestJson(api, "POST", `/${prefix}/find`, body));
-    return;
-  }
-  if (sub === "get") {
-    if (rest[0] == null) die(`${prefix} get requires an id`);
-    printData(
-      await requestJson(api, "POST", `/${prefix}/queryById`, { id: rest[0] }),
-    );
-    return;
-  }
-  if (sub === "save") {
-    if (rest[0] == null) die(`${prefix} save requires a JSON definition`);
-    printData(await requestJson(api, "POST", `/${prefix}/save`, JSON.parse(readInput(rest[0]))));
-    return;
-  }
-  if (sub === "publish") {
-    const access = prefix === "metricView" ? takeOption(rest, "--access") : null;
-    if (rest.length !== 1) {
-      die(prefix === "action" ? "Usage: action publish <id>" : "Usage: metric-view publish <id> [--access self|domain|policy:<policyId>]");
-    }
-    const body = { ids: rest, status: "PUBLISHED" };
-    if (access !== null) body.publicationAccess = publicationAccess(access);
-    const response = await requestJson(api, "POST", `/${prefix}/setStatus`, body);
-    const [item] = response.data.items;
-    if (item.outcome !== "success") throw new Error(`${item.code ?? item.outcome}: ${item.error.message}`);
-    print(item.data);
-    return;
-  }
-  if (sub === "delete") {
-    if (rest[0] == null) die(`${prefix} delete requires an id`);
-    await requestJson(api, "POST", `/${prefix}/delete`, { id: rest[0] });
-    console.log("ok");
-    return;
-  }
-  usage();
-}
-
 async function workbench(api, method, endpoint, body, decode = readJson) {
   return decode(await fetch(`${api.envUrl}/api${endpoint}`, {
-    method, headers: { ...headers(api), "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body), redirect: "error",
+    method,
+    headers: { ...headers(api), "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: "error",
   }));
 }
+
 const print = value => console.log(JSON.stringify(value, null, 2));
+
 async function sdkCommand(api, args) {
   const sdk = currentSdkClient({ workbenchUrl: api.envUrl, headers: headers(api) });
   if (args[0] === "current" && args.length === 1) return print(await sdk.current());
@@ -291,16 +90,32 @@ async function readPlatformTypeTable(api, checks) {
 const domainComponentPath = id => `/domain-components${id === undefined ? "" : "/" + encodeURIComponent(id)}`;
 
 async function loadDomainComponentDeclaration(api, id) {
-  const result = await workbench(api, "GET", domainComponentPath(id), undefined,
-    response => response.status === 404 ? null : readJson(response));
+  const result = await workbench(
+    api,
+    "GET",
+    domainComponentPath(id),
+    undefined,
+    response => (response.status === 404 ? null : readJson(response)),
+  );
   return result?.component.declaration;
 }
 
 async function componentCommand(api, [command, ...args]) {
+  if (command === "list") {
+    const search = takeOption(args, "--search") ?? takeOption(args, "--q");
+    const offset = takeOption(args, "--offset");
+    const limit = takeOption(args, "--limit");
+    if (args.length !== 0) die("component list [--search <text>] [--offset <n>] [--limit <n>]");
+    const query = new URLSearchParams();
+    if (search !== null) query.set("search", search);
+    if (offset !== null) query.set("offset", offset);
+    if (limit !== null) query.set("limit", limit);
+    const suffix = query.size ? `?${query}` : "";
+    return print(await workbench(api, "GET", `/component-catalogue${suffix}`));
+  }
   const revision = takeOption(args, "--revision");
-  if (command === "list" && args.length === 0) return print(await workbench(api, "GET", domainComponentPath()));
   if (command === "read" && args.length === 1) return print(await workbench(api, "GET", domainComponentPath(args[0])));
-  if (command !== "register" || args.length !== 1) die("component list | read <id> | register <directory> [--revision <number>]");
+  if (command !== "register" || args.length !== 1) die("component list [--search <text>] [--offset <n>] [--limit <n>] | read <id> | register <directory> [--revision <number>]");
   const directory = args[0];
   const file = path.join(directory, "component.json");
   const { publicationAccess, ...definition } = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -329,7 +144,11 @@ async function checkCurrentPanel(api, directory, materialPath) {
   const release = await sdk.current();
   const [checks, catalogue] = await Promise.all([sdk.check(release), sdk.components(release)]);
   const typeTable = await readPlatformTypeTable(api, checks);
-  const lookup = (kind, id) => workbench(api, "GET", `/product-${kind}s/${encodeURIComponent(id)}`, undefined,
+  const lookup = (kind, id) => workbench(
+    api,
+    "GET",
+    `/product-${kind}s/${encodeURIComponent(id)}`,
+    undefined,
     async response => {
       if (response.status === 404) return null;
       try {
@@ -337,17 +156,37 @@ async function checkCurrentPanel(api, directory, materialPath) {
       } catch (error) {
         throw new Error(`${kind} ${id}: ${error.message}`, { cause: error });
       }
-    });
+    },
+  );
   const registration = panelRegistrationClient({ workbenchUrl: api.envUrl, headers: headers(api) });
   const findChartSource = source => registration.findChartSource(source, checks);
   return print(await checkPanelWorkspace(directory, {
-    checks, catalogue, version: release.version, digest: release.digest, typeTable, lookup, findChartSource, materialPath,
-    loadPackage: name => sdk.componentPackage(name, checks),
+    checks,
+    catalogue,
+    version: release.version,
+    digest: release.digest,
+    typeTable,
+    lookup,
+    findChartSource,
+    materialPath,
+    loadPackage: async name => {
+      try {
+        return await sdk.componentPackage(name, checks);
+      } catch (error) {
+        if (/\b404\b/.test(error.message)) return null;
+        throw error;
+      }
+    },
+    loadDomainPackageComponents: ids => sdk.domainComponentPackages(ids, checks),
+    checkDomainPackage: async pkgRef => {
+      const result = await sdk.componentCatalogue({ search: pkgRef, limit: 200 }, checks);
+      return (result.items ?? []).some(item => item.source === "domain-package" && item.packageRef === pkgRef);
+    },
     loadDomainComponent: id => loadDomainComponentDeclaration(api, id),
   }));
 }
 
-async function panelCommand(api, workspaceId, [command, ...args]) {
+async function panelCommand(api, [command, ...args]) {
   if (command === "type") {
     const readName = takeOption(args, "--read");
     const all = takeFlag(args, "--all");
@@ -386,47 +225,14 @@ async function panelCommand(api, workspaceId, [command, ...args]) {
     await writeManagementPanel(directory, panel, checks, { catalogue, typeTable });
     return print({ directory, entry: panel.entry });
   }
-  if (command === "applications" && args.length === 0) {
-    return printData(await requestJson(api, "GET", "/platform/applications?purpose=navigation"));
-  }
-  if (command === "preview" && args.length === 1) {
-    if (!workspaceId) die("Panel preview requires --workspace <id>");
-    const query = new URLSearchParams({ ref: args[0] });
-    return print(await workbench(api, "GET", `/workspaces/${encodeURIComponent(workspaceId)}/panel-candidate?${query}`));
-  }
-  if (command === "register") {
-    const materialPath = takeOption(args, "--material") ?? undefined;
-    if (args.length !== 1) die("panel register requires one workspace directory or registration object");
-    const connection = { workbenchUrl: api.envUrl, ontologyUrl: api.ontologyUrl, headers: headers(api) };
-    const client = panelRegistrationClient(connection);
-    const report = (kind, id, details) => {
-      console.log(`${kind} ${id}`);
-      if (details?.recoveredUpdate) console.log(`Updated projection ${id}`);
-    };
-    const [source] = args;
-    if (source.startsWith("@") || source.trimStart().startsWith("{")) {
-      if (materialPath !== undefined) die("--material applies to workspace registration");
-      return client.register(JSON.parse(readInput(source)), report);
-    }
-    const sdk = currentSdkClient(connection);
-    const release = await sdk.current();
-    const checks = await sdk.check(release);
-    return registerPanelWorkspace(source, materialPath, checks, client, report, async () => {
-      const [catalogue, typeTable] = await Promise.all([sdk.components(release), readPlatformTypeTable(api, checks)]);
-      return { catalogue, typeTable };
-    }, name => sdk.componentPackage(name, checks), id => loadDomainComponentDeclaration(api, id));
-  }
   if (command === "delete") {
     const [kind, id] = args;
-    if (args.length !== 2 || !["application", "panel"].includes(kind)) {
-      die("panel delete application|panel <id>");
+    if (args.length !== 2 || kind !== "panel") {
+      die("panel delete panel <id> (to delete an application use ontoplato-app-builder)");
     }
     const client = panelRegistrationClient({ workbenchUrl: api.envUrl, ontologyUrl: api.ontologyUrl, headers: headers(api) });
-    const result = kind === "application" ? await client.deleteApplication(id) : await client.deletePanel(id);
+    const result = await client.deletePanel(id);
     return print({ kind, id, ...result });
-  }
-  if (command === "uses" && args.length === 1) {
-    return printData(await requestJson(api, "GET", `/platform/applications/${encodeURIComponent(args[0])}/panel-uses`));
   }
   if (command === "projections") {
     const query = new URLSearchParams();
@@ -454,70 +260,7 @@ async function panelCommand(api, workspaceId, [command, ...args]) {
     const collection = command === "projection" ? "projections" : "panels";
     return print(await workbench(api, "GET", `/product-${collection}/${encodeURIComponent(args[0])}`));
   }
-  die("panel requires applications, type <id> [--read <name>], delete application|panel <id>, projections [--q <text>] [--component <id>] [--object-type <typeId>], projection <id>, get <id>, uses <applicationId>, preview <working|commit> [--workspace <id>], scaffold <type> <directory>, check <directory>, or register <directory|json|@file>");
-}
-
-async function functionCommand(api, [command, ...args]) {
-  if (command === "list") return printData(await requestJson(api, "POST", "/function/queryList", args[0] ? JSON.parse(readInput(args[0])) : {}));
-  if (args.length !== 1) die("function get/save/delete requires one id or definition");
-  if (command === "get") return printData(await requestJson(api, "POST", "/function/queryById", { id: args[0] }));
-  if (command === "save") return printData(await requestJson(api, "POST", "/function/save", JSON.parse(readInput(args[0]))));
-  if (command === "delete") return print(await requestJson(api, "POST", "/function/delete", { id: args[0] }));
-  usage();
-}
-function sourceFiles(directory) {
-  const files = [];
-  function visit(relative) {
-    for (const entry of fs.readdirSync(path.join(directory, relative), { withFileTypes: true })) {
-      if (entry.name === ".git") continue;
-      const name = path.posix.join(relative, entry.name);
-      if (entry.isDirectory()) visit(name);
-      else if (entry.isFile()) files.push({ path: name, encoding: "base64", content: fs.readFileSync(path.join(directory, name)).toString("base64") });
-      else throw new Error(`Source must contain regular files: ${name}`);
-    }
-  }
-  visit("");
-  return files;
-}
-async function workspaceCommand(api, [command, ...args]) {
-  const query = value => new URLSearchParams(value ? JSON.parse(readInput(value)) : {}).toString();
-  if (command === "list") return print(await workbench(api, "GET", `/workspaces?${query(args[0])}`));
-  if (command === "create") {
-    if (args.length !== 1) die("workspace create requires a name");
-    return print(await workbench(api, "POST", "/workspaces", { name: args[0] }));
-  }
-  if (!args[0]) die("workspace requires an id");
-  const base = `/workspaces/${encodeURIComponent(args[0])}`;
-  if (["get", "tree", "commits", "sessions"].includes(command))
-    return print(await workbench(api, "GET", `${base}${command === "get" ? "" : `/${command}`}?${query(args[1])}`));
-  if (command === "content") {
-    if (!args[1]) die("workspace content requires a path");
-    const params = new URLSearchParams({ path: args[1], ...(args[2] ? { commit: args[2] } : {}) });
-    const response = await fetch(`${api.envUrl}/api${base}/files/content?${params}`, { headers: headers(api), redirect: "error" });
-    if (!response.ok) die(`${response.status}\n${await response.text()}`);
-    process.stdout.write(Buffer.from(await response.arrayBuffer()));
-    return;
-  }
-  if (command === "diff") {
-    if (args.length !== 3) die("workspace diff requires id, from and to");
-    return print(await workbench(api, "GET", `${base}/diff?${new URLSearchParams({ from: args[1], to: args[2] })}`));
-  }
-  if (command === "delete") {
-    const response = await fetch(`${api.envUrl}/api${base}`, { method: "DELETE", headers: headers(api), redirect: "error" });
-    if (!response.ok) die(`${response.status}\n${await response.text()}`);
-    return;
-  }
-  if (command === "import") {
-    const message = takeOption(args, "--message");
-    if (args.length !== 2 || !message) die("workspace import requires id, directory and --message");
-    return print(await workbench(api, "POST", `${base}/import`, { files: sourceFiles(path.resolve(args[1])), message }));
-  }
-  if (command === "restore" || command === "rename") {
-    if (args.length !== 2) die(`workspace ${command} requires id and ${command === "restore" ? "commit" : "name"}`);
-    return print(await workbench(api, command === "restore" ? "POST" : "PATCH", `${base}${command === "restore" ? "/restore" : ""}`,
-      command === "restore" ? { commit: args[1] } : { name: args[1] }));
-  }
-  usage();
+  die("panel requires type <id> [--read <name>], type --all, delete panel <id>, projections [--q <text>] [--component <id>] [--object-type <typeId>], projection <id>, get <id>, scaffold <type> <directory>, or check <directory>");
 }
 
 function usage() {
@@ -526,66 +269,23 @@ function usage() {
   sdk icons
   sdk read <relative path, e.g. docs/components.md or docs/components/ObjectList.md>
   sdk package <name>
-  component list
+  component list [--search <text>] [--offset <n>] [--limit <n>]
   component read <id>
   component register <directory> [--revision <number>]
-  panel applications
   panel type <id> [--read <name>]
   panel type --all
-  panel delete application|panel <id>
+  panel delete panel <id>
   panel projections [--q <text>] [--component <componentId>] [--object-type <typeId>] [--scope all|mine|shared] [--sort updated|name] [--limit <n>] [--cursor <token>]
   panel projection <id>
   panel get <id>
-  panel uses <applicationId>
-  panel preview <working|commit> [--workspace <id>]
   panel scaffold <type> <new directory> [--id <application id>] [--operation <id>] [--batch <id>]
-  panel check <directory> [--material <registration file>] [--sdk-dir <installed SDK release directory> [--component-package <release directory>]... [--type-table <file>]]
-  panel check <platform panel directory> --builtin --sdk-dir <installed SDK release directory>
-  panel register <directory> [--material <registration file>]  # legacy single-panel material only; full apps publish via Application Builder UI
-  panel register <json|@file>                                  # legacy single-panel material only
-  function list [<filter json|@file>]
-  function get <id>
-  function save <definition json|@file>
-  function delete <id>
-  workspace list [<page json|@file>]
-  workspace create <name>
-  workspace get|tree|commits|sessions <id> [<query json|@file>]
-  workspace content <id> <path> [<commit>]
-  workspace diff <id> <from> <to|working>
-  workspace rename <id> <name>
-  workspace delete <id>
-  workspace import <id> <directory> --message <text>
-  workspace restore <id> <commit>
-  dataset-desc
-  classes
-  schema <class> [<class> ...]
-  relationships <class> [<class> ...]
-  distinct-values <class> <attribute> [--like <pattern>] [--limit <n>]
-  execute-dsl <json|@file>
-  metric-view context
-  metric-view generate [--save] <definition JSON or @file>
-  metric-view execute <id> [<param json|@file>]
-  metric-view find <class> [<question>]
-  metric-view get <id>
-  metric-view save <json|@file>
-  metric-view publish <id> [--access self|domain|policy:<policyId>]   # optional; defaults to self on first publication
-  metric-view delete <id>
-  action context
-  action trial <id> [--sample <json|@file>] [--parameters <json|@file>]
-  action find|get|save|publish|delete ...   (same arguments as metric-view, without --access)
-  action re-explain [--missing] [--id <id> ...]
-  action execute <id> [<param json|@file>] [--file <path> ...]`);
-}
-
-async function resolveWorkspace(api, workspaceId) {
-  if (workspaceId || !isPlatformAuthoring()) return workspaceId;
-  return (await workbench(api, "GET", "/app-builder/workspace")).workspaceId;
+  panel check <directory> [--material <registration file>] [--sdk-dir <installed SDK release directory> [--component-package <release directory>]... [--domain-component-package <release directory>]... [--type-table <file>]]
+  panel check <platform panel directory> --builtin --sdk-dir <installed SDK release directory>`);
 }
 
 async function main() {
   const argv = process.argv.slice(2);
   const lang = takeOption(argv, "--lang") ?? inferDefaultLanguage({ skillDir: SKILL_DIR });
-  const explicitWorkspaceId = takeOption(argv, "--workspace");
   const cmd = argv[0];
   if (!cmd || cmd === "--help") return usage();
   const checkingPanel = cmd === "panel" && argv[1] === "check";
@@ -594,47 +294,47 @@ async function main() {
   const materialPath = checkingPanel ? takeOption(argv, "--material") ?? undefined : undefined;
   const typeTablePath = checkingPanel ? takeOption(argv, "--type-table") : null;
   const packageDirectories = [];
+  const domainPackageDirectories = [];
   if (checkingPanel) {
     let directory = takeOption(argv, "--component-package");
     while (directory !== null) {
       packageDirectories.push(directory);
       directory = takeOption(argv, "--component-package");
     }
+    directory = takeOption(argv, "--domain-component-package");
+    while (directory !== null) {
+      domainPackageDirectories.push(directory);
+      directory = takeOption(argv, "--domain-component-package");
+    }
     if (argv.length !== 3) die("panel check requires one workspace directory");
   }
-  const offlineMaterial = typeTablePath !== null || packageDirectories.length > 0;
+  const offlineMaterial = typeTablePath !== null || packageDirectories.length > 0 || domainPackageDirectories.length > 0;
   if (builtin && (sdkDirectory === null || materialPath !== undefined || offlineMaterial)) {
     die("panel check <platform panel directory> --builtin --sdk-dir <installed SDK release directory>");
   }
-  if (offlineMaterial && sdkDirectory === null) die("--component-package and --type-table require --sdk-dir");
+  if (offlineMaterial && sdkDirectory === null) die("--component-package, --domain-component-package, and --type-table require --sdk-dir");
   if (sdkDirectory !== null) {
     const sdk = await installedPanelSdk(sdkDirectory);
     if (builtin) return print(await checkBuiltinPanelSource(argv[2], sdk.checks, { assignIds: true }));
-    const packages = await readLocalComponentPackages(packageDirectories, sdk.checks);
-    const typeTable = typeTablePath === null ? undefined
+    const [packages, domainPackages] = await Promise.all([
+      readLocalComponentPackages(packageDirectories, sdk.checks),
+      readLocalComponentPackages(domainPackageDirectories, sdk.checks),
+    ]);
+    const typeTable = typeTablePath === null
+      ? undefined
       : sdk.checks.platformTypeTableResponseSchema.parse(JSON.parse(fs.readFileSync(typeTablePath, "utf8")));
     return print(await checkPanelWorkspace(argv[2], {
-      ...sdk, materialPath, typeTable, loadPackage: name => packages.get(name),
+      ...sdk,
+      materialPath,
+      typeTable,
+      loadPackage: name => packages.get(name),
+      loadDomainPackage: name => domainPackages.get(name),
     }));
   }
-  if (cmd === "agent" && (isPlatformCallbackMode("agent") || process.env.ONTOMATO_SKILL_SCENARIO === "platform")) {
-    return agentChannelCommand({}, argv.slice(1));
-  }
-  const knownCommands = new Set([
-    "sdk", "component", "panel", "workspace", "function",
-    "dataset-desc", "classes", "schema", "relationships",
-    "distinct-values", "execute-dsl", "agent", "metric-view", "action",
-  ]);
-  if (!knownCommands.has(cmd)) die(`Unknown command: ${cmd}`);
-  const platformAuthoringOnly = (
-    (cmd === "metric-view" && (argv[1] === "context" || (argv[1] === "generate" && !argv.includes("--save"))))
-    || (cmd === "action" && argv[1] === "context")
-  ) && isPlatformCallbackMode("authoring");
+  if (!["sdk", "component", "panel"].includes(cmd)) die(`Unknown command: ${cmd}`);
   function requiredChannels() {
-    if (platformAuthoringOnly) return [];
-    if (["sdk", "component", "workspace"].includes(cmd)) return ["workbench"];
-    if (cmd === "panel") return ["workbench", "ontology"];
-    return ["ontology"];
+    if (cmd === "panel" && argv[1] === "delete") return ["workbench", "ontology"];
+    return ["workbench"];
   }
   async function commandApi(channels = requiredChannels()) {
     let sharedEnv = process.env;
@@ -650,7 +350,6 @@ async function main() {
       });
       if (channel === "workbench") workbenchConn = conn;
       else if (channel === "ontology") ontologyConn = conn;
-      // Reuse an SSO-issued token across sibling channels within one command.
       if (conn.mode === "external" && conn.headers.tk && !sharedEnv.ONTOMATO_TK && !sharedEnv.ONTOMATO_API_KEY) {
         sharedEnv = { ...sharedEnv, ONTOMATO_TK: conn.headers.tk };
       }
@@ -665,69 +364,19 @@ async function main() {
   }
   if (checkingPanel) {
     try {
-      return await checkCurrentPanel(await commandApi(["workbench", "ontology"]), argv[2], materialPath);
+      return await checkCurrentPanel(await commandApi(["workbench"]), argv[2], materialPath);
     } catch (error) {
       if (error.message !== "fetch failed") throw error;
       throw new Error(`${error.message}. To check a built-in panel offline, pass --builtin --sdk-dir <built-sdk-dir>.`, { cause: error });
     }
   }
   const api = await commandApi();
-  const needsWorkspace = cmd === "panel" && argv[1] === "preview";
-  const workspaceId = needsWorkspace ? await resolveWorkspace(api, explicitWorkspaceId) : explicitWorkspaceId;
   if (cmd === "sdk") return sdkCommand(api, argv.slice(1));
   if (cmd === "component") return componentCommand(api, argv.slice(1));
-  if (cmd === "panel") return panelCommand(api, workspaceId, argv.slice(1));
-  if (cmd === "workspace") return workspaceCommand(api, argv.slice(1));
-  if (cmd === "function") return functionCommand(api, argv.slice(1));
-  if (cmd === "dataset-desc") {
-    printData(await requestJson(api, "GET", "/admin/getDatasetDesc"));
-    return;
-  }
-  if (cmd === "classes") {
-    printData(await requestJson(api, "GET", "/admin/getAllClassNames"));
-    return;
-  }
-  if (cmd === "schema" || cmd === "relationships") {
-    const classNames = argv.slice(1);
-    if (classNames.length === 0) die(`${cmd} requires at least one class name`);
-    const backendPath =
-      cmd === "schema"
-        ? "/admin/getSchemaByClassName"
-        : "/admin/getRelationshipByClassNames";
-    printData(await requestJson(api, "POST", backendPath, { classNames }));
-    return;
-  }
-  if (cmd === "distinct-values" || cmd === "execute-dsl")
-    return ontologyQueryCommand(api,argv,()=>ontologyHeaders(api));
-  if (cmd === "agent")
-    return agentChannelCommand(api,argv.slice(1),()=>ontologyHeaders(api));
-  if (cmd === "action" && argv[1] === "re-explain") {
-    const rest = argv.slice(2);
-    const missing = takeFlag(rest, "--missing");
-    const ids = [];
-    for (
-      let v = takeOption(rest, "--id");
-      v != null;
-      v = takeOption(rest, "--id")
-    )
-      ids.push(v);
-    printData(
-      await requestJson(api, "POST", "/action/re-explain", {
-        ids,
-        missingOnly: missing,
-      }),
-    );
-    return;
-  }
-  if (cmd === "metric-view") {
-    await assetCommand(api, "metricView", argv.slice(1));
-    return;
-  }
-  if (cmd === "action") {
-    await assetCommand(api, "action", argv.slice(1));
-    return;
-  }
-  die(`Unknown command: ${cmd}`);
+  if (cmd === "panel") return panelCommand(api, argv.slice(1));
 }
 
-main().catch(error => { console.error(error.message);process.exitCode=1; });
+main().catch(error => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

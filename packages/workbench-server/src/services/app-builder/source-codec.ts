@@ -1,16 +1,16 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { applicationSourceManifestSchema, type ApplicationSourceManifest } from "@ontomato/contracts/application-catalogue";
-import { applicationMetadataSchema } from "@ontomato/contracts/application-metadata";
 import { panelManifestSchema, panelThemeOverridesSchema } from "@ontomato/contracts/panel-manifest";
 import {
-  applicationPanelUseSchema, isApplicationPanelUse, panelDefinitionContentSchema,
+  applicationPanelUseSchema, isApplicationPanelUse,
   productPanelContentSchema, productPanelInputSchema, productProjectionInputSchema,
-  type ApplicationDelivery, type ApplicationPanelUse, type PanelDefinitionContent,
+  type ApplicationPanelUse,
   type ProductPanelInput, type ProductProjectionInput,
 } from "@ontomato/contracts/product-panels";
 import { domainProductIdSchema } from "@ontomato/contracts/product-record-id";
 import type { WorkspaceFile } from "@ontomato/contracts/workspaces";
+import { tForLocale } from "../../i18n";
 import { HttpError } from "../../utils/errors";
 import type { ApplicationAssetRecord } from "../application-assets/store";
 import { decodeWorkspaceFileBytes, extractApplicationAssets } from "../application-assets/validate";
@@ -35,7 +35,7 @@ const legacyApplicationSourceSchema = z.object({
   }).passthrough()),
 }).passthrough();
 
-function readStoredApplicationSource(source: unknown): ApplicationSourceManifest {
+export function readStoredApplicationSource(source: unknown): ApplicationSourceManifest {
   if (source && typeof source === "object" && ("entryAccess" in source ||
       ("panelUses" in source && Array.isArray(source.panelUses) &&
         source.panelUses.some(use => use && typeof use === "object" && "access" in use)))) {
@@ -58,11 +58,6 @@ const panelSourceDescriptorSchema = z.object({
   visibility: productPanelInputSchema.shape.visibility,
   template: z.boolean().optional(),
   theme: panelThemeOverridesSchema.optional(),
-  manifest: panelManifestSchema,
-  content: productPanelContentSchema.pick({ messages: true }).optional(),
-}).strict();
-
-const legacyPanelDescriptorSchema = z.object({
   manifest: panelManifestSchema,
   content: productPanelContentSchema.pick({ messages: true }).optional(),
 }).strict();
@@ -123,11 +118,6 @@ export type ParsedApplicationSource =
       application: ApplicationSourceManifest;
       panels: Array<{ id: string; input: ProductPanelInput }>;
       projections: Array<{ id: string; input: ProductProjectionInput }>;
-      assets: ApplicationAssetRecord[];
-    }
-  | {
-      kind: "legacy-single-panel";
-      panel: PanelDefinitionContent;
       assets: ApplicationAssetRecord[];
     }
   | {
@@ -210,31 +200,33 @@ export function decodeFileText(file: WorkspaceFile): string {
   return decodeWorkspaceFileBytes(file).toString("utf8");
 }
 
-function parseJsonSource(filePath: string, text: string): unknown {
+function parseJsonSource(filePath: string, text: string, locale?: string): unknown {
   try {
     return JSON.parse(text);
   } catch (error) {
+    const rawDetail = `Invalid JSON in '${filePath}': ${error instanceof Error ? error.message : String(error)}`;
     throw new HttpError(
       400,
-      `Invalid JSON in '${filePath}': ${error instanceof Error ? error.message : String(error)}`,
+      tForLocale(locale, "panels.appBuilder.sourceInvalidJson", { path: filePath }),
       "APPLICATION_SOURCE_INVALID",
+      { path: filePath },
+      { localized: true, params: { path: filePath }, technicalDetail: rawDetail },
     );
   }
 }
 
 /**
- * Parses a workspace file set into the canonical panel-app bundle, with read-only fallback
- * for legacy single-panel roots (`panel.json` + `panel.html`).
+ * Parses a workspace file set into the canonical panel-app bundle.
  */
-export function parseApplicationSource(files: readonly WorkspaceFile[]): ParsedApplicationSource {
+export function parseApplicationSource(files: readonly WorkspaceFile[], locale?: string): ParsedApplicationSource {
   const byPath = new Map<string, WorkspaceFile>();
   for (const file of files) byPath.set(file.path, file);
 
   const appFile = byPath.get(APPLICATION_SOURCE_FILE);
   if (appFile) {
-    const assets = extractApplicationAssets(files);
+    const assets = extractApplicationAssets(files, locale);
     const application = readStoredApplicationSource(
-      parseJsonSource(APPLICATION_SOURCE_FILE, decodeFileText(appFile)),
+      parseJsonSource(APPLICATION_SOURCE_FILE, decodeFileText(appFile), locale),
     );
 
     const panelIds = new Set<string>();
@@ -253,10 +245,17 @@ export function parseApplicationSource(files: readonly WorkspaceFile[]): ParsedA
       const descriptorFile = byPath.get(`${dir}/panel.json`)!;
       const htmlFile = byPath.get(`${dir}/panel.html`);
       if (!htmlFile) {
-        throw new HttpError(400, `Missing '${dir}/panel.html' for panel '${panelId}'`, "APPLICATION_SOURCE_INVALID");
+        const missingPath = `${dir}/panel.html`;
+        throw new HttpError(
+          400,
+          tForLocale(locale, "panels.appBuilder.sourceMissingPanelHtml", { path: missingPath, panelId }),
+          "APPLICATION_SOURCE_INVALID",
+          { path: missingPath, panelId },
+          { localized: true, params: { path: missingPath, panelId } },
+        );
       }
       const descriptor = panelSourceDescriptorSchema.parse(
-        parseJsonSource(`${dir}/panel.json`, decodeFileText(descriptorFile)),
+        parseJsonSource(`${dir}/panel.json`, decodeFileText(descriptorFile), locale),
       );
       const moduleFile = byPath.get(`${dir}/panel.mjs`);
       const styleFile = byPath.get(`${dir}/panel.css`);
@@ -284,36 +283,12 @@ export function parseApplicationSource(files: readonly WorkspaceFile[]): ParsedA
       domainProductIdSchema.parse(projectionId);
       const filePath = `${PROJECTIONS_SOURCE_DIR}/${projectionId}.json`;
       const input = productProjectionInputSchema.parse(
-        parseJsonSource(filePath, decodeFileText(byPath.get(filePath)!)),
+        parseJsonSource(filePath, decodeFileText(byPath.get(filePath)!), locale),
       );
       projections.push({ id: projectionId, input });
     }
 
     return { kind: "panel-app", application, panels, projections, assets };
-  }
-
-  // Read-only compatibility for legacy single-panel workspace roots.
-  const rootPanelJson = byPath.get("panel.json");
-  const rootPanelHtml = byPath.get("panel.html");
-  if (rootPanelJson && rootPanelHtml) {
-    const assets = extractApplicationAssets(files);
-    const descriptor = legacyPanelDescriptorSchema.parse(
-      parseJsonSource("panel.json", decodeFileText(rootPanelJson)),
-    );
-    const moduleFile = byPath.get("panel.mjs");
-    const styleFile = byPath.get("panel.css");
-    const recipesFile = byPath.get("recipes.md");
-    const panel = panelDefinitionContentSchema.parse({
-      manifest: descriptor.manifest,
-      content: {
-        html: decodeFileText(rootPanelHtml),
-        ...(moduleFile && { module: decodeFileText(moduleFile) }),
-        ...(styleFile && { style: decodeFileText(styleFile) }),
-        ...(recipesFile && { recipes: decodeFileText(recipesFile) }),
-        ...(descriptor.content?.messages !== undefined && { messages: descriptor.content.messages }),
-      },
-    });
-    return { kind: "legacy-single-panel", panel, assets };
   }
 
   return { kind: "empty" };

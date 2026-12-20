@@ -82,8 +82,8 @@ class AuthorizationPolicyGovernanceControllerTest {
         var operations = new ManagementOperations(List.of(new AuthorizationPolicies.Operations()));
         var grants = mock(MemberCapabilityGrantLookup.class);
         authorization = new AuthorizationService(subjects, store, operations, grants, mock(UserPermissionSvc.class));
-        policies = new AuthorizationPolicies(store, operations, authorization, actions, admin, null, null, null);
-        var inspector = new AuthorizationAccessInspector(authorization, store, policies, workflows, grants, actions);
+        policies = new AuthorizationPolicies(store, operations, authorization, actions, admin);
+        var inspector = new AuthorizationAccessInspector(authorization, store, policies, workflows, grants, actions, catalog);
         entryRoots = new PolicyEntryRoots(authorization, policies, inspector, catalog, store, actions, metrics, functions);
         controller = new AuthorizationPolicyGovernanceController(new WorkbenchServiceAuthentication("workbench"),
                 identity, authorization, policies, inspector, catalog, store, entryRoots, workflows, triggers);
@@ -115,28 +115,6 @@ class AuthorizationPolicyGovernanceControllerTest {
         when(user.getDomainId()).thenReturn("");
         http.perform(rpc("graph-facts", "{}")).andExpect(status().isUnauthorized());
         verifyNoInteractions(store, subjects, catalog, actions, workflows, triggers);
-    }
-
-    @Test
-    void policyInstanceCreateKindsReadsOnlySelectedKindsOfCreateGrant() {
-        var subject = new AuthorizationService.SubjectContext(
-                new AuthorizationService.VerifiedIdentity("domain", "reader", AuthorizationService.CredentialLimit.UNRESTRICTED),
-                null, Map.of(), Set.of(), Set.of());
-        var panelCreate = new ObjectGrant("panel-policy", new ObjectTarget("domain", Kind.PANEL, ""), Verb.CREATE, null);
-        when(store.domainObjectGrants("domain")).thenReturn(List.of(panelCreate, panelCreate,
-                new ObjectGrant("function-policy", new ObjectTarget("domain", Kind.READ_FUNCTION, ""), Verb.CREATE, null),
-                new ObjectGrant("not-selected", new ObjectTarget("domain", Kind.WORKFLOW, ""), Verb.CREATE, null),
-                new ObjectGrant("not-create", new ObjectTarget("domain", Kind.PANEL, "p"), Verb.USE, null)));
-        WorkbenchPanelRead read = ReflectionTestUtils.invokeMethod(controller, "policyInstanceCreateKinds");
-
-        assertEquals(List.of(new AuthorizationPolicyGovernanceController.PolicyCreateKind("panel-policy", Kind.PANEL),
-                new AuthorizationPolicyGovernanceController.PolicyCreateKind("function-policy", Kind.READ_FUNCTION)),
-                read.handler().read(subject, Map.of("targetKinds", List.of("PANEL", "READ_FUNCTION"), "domainId", "outside")));
-        assertThrows(ResponseStatusException.class,
-                () -> read.handler().read(subject, Map.of("targetKinds", List.of("PANEL", "ENTRY"))));
-        verify(store).domainObjectGrants("domain");
-        verifyNoMoreInteractions(store);
-        verifyNoInteractions(identity, subjects, catalog, actions, workflows, triggers);
     }
 
     @Test
@@ -246,8 +224,8 @@ class AuthorizationPolicyGovernanceControllerTest {
                 .andExpect(jsonPath("$.entries[*].entryId", containsInAnyOrder("app/main")))
                 .andExpect(jsonPath("$.entries[0].appId").value("app"))
                 .andExpect(jsonPath("$.entries[0].useId").value("main"))
-                .andExpect(jsonPath("$.entries[0].panelIds[0]").value("root"))
-                .andExpect(jsonPath("$.entries[0].panelIds[1]").value("frame"))
+                .andExpect(jsonPath("$.entries[0].panelIds[0]").value("frame"))
+                .andExpect(jsonPath("$.entries[0].panelIds[1]").value("root"))
                 .andExpect(jsonPath("$.entries[0].agentIds[0]").value("agent"))
                 .andExpect(jsonPath("$.existingGrants[0].policyId").value("selected"))
                 .andExpect(jsonPath("$.existingGrants[0].verb").value("ENTER"))
@@ -332,8 +310,8 @@ class AuthorizationPolicyGovernanceControllerTest {
         var grant = new ObjectGrant("selected", target, Verb.EXECUTE, scope);
         policies.validateRestoredObjectGrant(grant, PolicyTypes.OBJECT);
         assertThrows(ResponseStatusException.class, () -> policies.validateRestoredObjectGrant(grant, PolicyTypes.BUSINESS_DATA));
-        assertThrows(ResponseStatusException.class, () -> policies.validateRestoredManagementGroup("authorization", "READ", PolicyTypes.BUSINESS_DATA));
-        assertThrows(IllegalArgumentException.class, () -> policies.validateRestoredManagementGroup("unregistered", "READ", PolicyTypes.MANAGEMENT));
+        assertThrows(ResponseStatusException.class, () -> policies.validateRestoredManagementOperation(AuthorizationPolicies.READ, PolicyTypes.BUSINESS_DATA));
+        assertThrows(ResponseStatusException.class, () -> policies.validateRestoredManagementOperation("unregistered", PolicyTypes.MANAGEMENT));
         for (Kind kind : List.of(Kind.PANEL, Kind.SKILL)) {
             var invalid = new ObjectGrant("selected", new ObjectTarget(domain, kind, "unapproved"), Verb.VIEW, null);
             assertThrows(ResponseStatusException.class, () -> policies.validateRestoredObjectGrant(invalid, PolicyTypes.OBJECT));
@@ -355,6 +333,7 @@ class AuthorizationPolicyGovernanceControllerTest {
         when(actions.queryById("approve-all")).thenReturn(new Object[]{action("approve-all", Action.STATUS_PUBLISHED), null});
         when(admin.getJSONRule("domain")).thenReturn(Map.of("classDef",
                 List.of(Map.of("className", "Order", "attrs", List.of(Map.of("name", "assignee"))))));
+        when(store.registeredTarget(new ObjectTarget("domain", Kind.ENTRY, "app/main"))).thenReturn(true);
         var body = """
                 {"policyId":"selected","entryIds":["app/main","app/main"],"acceptedObjects":[
                   {"kind":"ACTION","id":"approve","verb":"EXECUTE",
@@ -377,6 +356,8 @@ class AuthorizationPolicyGovernanceControllerTest {
 
     @Test
     void accessInspectionUsesAuthenticatedDomainAndBindsActionTargets() throws Exception {
+        when(store.registeredTarget(ACTION)).thenReturn(true);
+        when(store.isPublishedAction(ACTION)).thenReturn(true);
         permissions(true, false);
         when(subjects.resolveRoles("domain", "inspected")).thenReturn(roles(Set.of("reviewer")));
         when(store.policies("domain", Set.of("reviewer"))).thenReturn(List.of(new PolicyRef("reviewer", "selected", PolicyKind.OBJECT)));
@@ -407,7 +388,10 @@ class AuthorizationPolicyGovernanceControllerTest {
         ReflectionTestUtils.setField(catalog, "authorization", entryAuthorization);
         when(entryAuthorization.resolveSubject(any())).thenReturn(mock(AuthorizationService.SubjectContext.class));
         when(entryAuthorization.decide(any(), any())).thenReturn(Decision.denied("FORBIDDEN", "Access denied"));
-        when(entryAuthorization.decide(any(), eq(new AuthorizationService.Entry(ENTRY)))).thenReturn(Decision.ALLOWED);
+        when(entryAuthorization.decideRegisteredApplicationEntry(any(), any())).thenAnswer(call -> {
+            AuthorizationService.Entry entry = call.getArgument(1);
+            return ENTRY.equals(entry.target()) ? Decision.ALLOWED : Decision.denied("FORBIDDEN", "Access denied");
+        });
         var app = application("app", "domain", "panel", "frame", null);
         app.put("panelUses", List.of(
                 new ApplicationPanelUse("main", "landing", "panel", "/applications/app", null, Map.of("en", "Landing")),
@@ -419,7 +403,6 @@ class AuthorizationPolicyGovernanceControllerTest {
         when(store.domainObjectGrants("domain")).thenReturn(List.of(
                 grant(ACTION, Verb.EXECUTE, SELF),
                 grant(new ObjectTarget("domain", Kind.WORKFLOW, "one"), Verb.EDIT, null),
-                grant(new ObjectTarget("domain", Kind.WORKFLOW, ""), Verb.CREATE, null),
                 grant(ENTRY, Verb.ENTER, null)));
         when(store.domainRolePolicies("domain")).thenReturn(List.of(new PolicyRef("reviewer", "selected", PolicyKind.OBJECT)));
         when(store.domainPolicy("domain")).thenReturn(new PolicyRef("member", "default", PolicyKind.OBJECT));
@@ -430,10 +413,8 @@ class AuthorizationPolicyGovernanceControllerTest {
                 .andExpect(jsonPath("$.policyGrants[0].scope.field").value("assignee"))
                 .andExpect(jsonPath("$.policyGrants[1].targetKey").value("one"))
                 .andExpect(jsonPath("$.policyGrants[1].verb").value("EDIT"))
-                .andExpect(jsonPath("$.policyGrants[2].targetKey").value(""))
-                .andExpect(jsonPath("$.policyGrants[2].verb").value("CREATE"))
-                .andExpect(jsonPath("$.policyGrants[3].targetKey").value("app/main"))
-                .andExpect(jsonPath("$.policyGrants[3].verb").value("ENTER"))
+                .andExpect(jsonPath("$.policyGrants[2].targetKey").value("app/main"))
+                .andExpect(jsonPath("$.policyGrants[2].verb").value("ENTER"))
                 .andExpect(jsonPath("$.rolePolicies[0].roleId").value("reviewer"))
                 .andExpect(jsonPath("$.entries.length()").value(1))
                 .andExpect(jsonPath("$.entries[0].id").value("app/main"))
@@ -485,10 +466,9 @@ class AuthorizationPolicyGovernanceControllerTest {
         when(subjects.resolveRoles("domain", "operator")).thenReturn(roles(Set.of("operator-role")));
         when(store.policies("domain", Set.of("operator-role")))
                 .thenReturn(List.of(new PolicyRef("operator-role", "operator-policy", PolicyKind.MANAGEMENT)));
-        Map<String, ManagementOperations.Access> groups = change
-                ? Map.of("authorization", ManagementOperations.Access.CHANGE)
-                : read ? Map.of("authorization", ManagementOperations.Access.READ) : Map.of();
-        when(store.managementGroups("domain", Set.of("operator-policy"))).thenReturn(groups);
+        Set<String> operations = change ? Set.of(AuthorizationPolicies.READ, AuthorizationPolicies.CHANGE)
+                : read ? Set.of(AuthorizationPolicies.READ) : Set.of();
+        when(store.managementOperations("domain", Set.of("operator-policy"))).thenReturn(operations);
     }
 
     private static RoleResolution roles(Set<String> ids) {

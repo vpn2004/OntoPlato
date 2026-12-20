@@ -1,5 +1,25 @@
 [
   {
+    "key": "Episteme.errors.EPISTEME_DOCUMENT_DELETED",
+    "value": "文档已删除，请先从回收站恢复"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_DOCUMENT_PROCESSING",
+    "value": "文档仍有处理任务，请等待结束或取消任务后重试"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_TASK_STATUS_UNAVAILABLE",
+    "value": "无法确认文档处理任务状态，暂不能删除，请稍后重试"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_DEFAULT_SPACE_PROTECTED",
+    "value": "預設「我的知識空間」無法刪除"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_SPACE_REVISION_CHANGED",
+    "value": "知識空間已被其他操作更新，請重新整理後再試"
+  },
+  {
     "key": "panels.modelSettings.modelCount",
     "value": "{count} 個模型"
   },
@@ -63,6 +83,7 @@
     "key": "panels.modelSettings.types.embedding",
     "value": "向量"
   },
+  { "key": "panels.modelSettings.types.rerank", "value": "重新排序" },
   {
     "key": "panels.modelSettings.tags.defaultChat",
     "value": "預設對話"
@@ -124,14 +145,6 @@
     "value": "預設角色"
   },
   {
-    "key": "panels.agentDefinition.actionCreationName",
-    "value": "Action 對話建立"
-  },
-  {
-    "key": "panels.agentDefinition.actionName",
-    "value": "Action 程式碼產生"
-  },
-  {
     "key": "panels.agentDefinition.retrievalName",
     "value": "取數員"
   },
@@ -146,10 +159,6 @@
   {
     "key": "panels.modelSettings.usage.followLevelUnavailable",
     "value": "跟隨域預設時不能單獨設定推理層級，請改選具體模型。"
-  },
-  {
-    "key": "panels.modelSettings.usage.sections.ontologyAgents",
-    "value": "本體服務智能體"
   },
   {
     "key": "panels.modelSettings.reasoning.default",
@@ -207,6 +216,7 @@
     "key": "panels.modelSettings.specs.dimensions",
     "value": "{n} 維"
   },
+  { "key": "panels.modelSettings.specs.rerank", "value": "重新排序模型" },
   {
     "key": "panels.modelSettings.usages.where",
     "value": "使用位置"
@@ -250,6 +260,14 @@
   {
     "key": "panels.modelSettings.usage.followDefaultCurrent",
     "value": "跟隨域預設（{name} · {level}）"
+  },
+  {
+    "key": "panels.modelSettings.usage.followDefaultUnset",
+    "value": "跟隨域預設（本域尚未設定預設模型）"
+  },
+  {
+    "key": "panels.modelSettings.usage.followDefaultUnsetHint",
+    "value": "本域尚未設定預設模型，請前往「系統設定 → 模型」設定，或在此直接選擇具體模型。"
   },
   {
     "key": "panels.modelSettings.usage.followDefaultLevel",
@@ -505,7 +523,7 @@
   },
   {
     "key": "panels.objectDetail.classTableNotFound",
-    "value": "資料來源中不存在該物件類型對應的表或檢視表。"
+    "value": "資料來源中尚不存在該物件類型對應的實體表或檢視表。請在資料來源中建立實體表，或將該物件類型繫結至已有的表或檢視表。"
   },
   {
     "key": "panels.objectDetail.classColumnNotFound",
@@ -525,7 +543,7 @@
   },
   {
     "key": "panels.objectDetail.classForbidden",
-    "value": "目前帳號沒有檢視該物件類型的權限。"
+    "value": "你還沒有這個物件類型的業務資料權限，請聯絡管理員在業務資料策略中授權。"
   },
   {
     "key": "panels.objectDetail.classReadFailed",
@@ -713,7 +731,7 @@
   },
   {
     "key": "Data.dataPermission.noPermission",
-    "value": "您沒有資料權限"
+    "value": "你還沒有這個物件類型的業務資料權限，請聯絡管理員在業務資料策略中授權。"
   },
   {
     "key": "Data.object.notExist",
@@ -1110,6 +1128,14 @@
   {
     "key": "Action.notFound",
     "value": "action不存在"
+  },
+  {
+    "key": "Action.fileTooLarge",
+    "value": "上傳檔案超過 {0} MB 上限"
+  },
+  {
+    "key": "Action.filesTotalTooLarge",
+    "value": "上傳檔案總大小超過 {0} MB 上限"
   },
   {
     "key": "Action.cannotModifySystem",
@@ -1720,6 +1746,14 @@
     "value": "時間陣列"
   },
   {
+    "key": "PanelForm.parameter.type.object",
+    "value": "物件"
+  },
+  {
+    "key": "PanelForm.parameter.type.objectArray",
+    "value": "物件陣列"
+  },
+  {
     "key": "PanelForm.parameter.type.file",
     "value": "檔案"
   },
@@ -1858,14 +1892,6 @@
   {
     "key": "OntologyAgent.governance.description",
     "value": "檢查業務知識並儲存治理建議"
-  },
-  {
-    "key": "OntologyAgent.action.name",
-    "value": "建立 Action"
-  },
-  {
-    "key": "OntologyAgent.action.description",
-    "value": "根據對話描述編寫並測試業務操作"
   },
   {
     "key": "OntologyAgent.useDenied",
@@ -2228,6 +2254,10 @@
     "value": "全部"
   },
   {
+    "key": "platformSchedules.targetKind.agent",
+    "value": "智慧體"
+  },
+  {
     "key": "platformSchedules.targetKind.application",
     "value": "應用"
   },
@@ -2254,6 +2284,14 @@
   {
     "key": "platformSchedules.frequency.belowMinimum",
     "value": "數字必須大於或等於 {limit}"
+  },
+  {
+    "key": "platformSchedules.publicEvent.rateLimited",
+    "value": "此任務觸發每分鐘最多接收 {limit} 個事件，請稍後再試。"
+  },
+  {
+    "key": "platformSchedules.publicEvent.tooLarge",
+    "value": "事件過大：免登入傳送的事件不能超過 {limit} KB。"
   },
   {
     "key": "Trigger.effect.unsupported",
@@ -2817,7 +2855,7 @@
   },
   {
     "key": "Episteme.errors.EPISTEME_FILE_TOO_LARGE",
-    "value": "檔案大小超過 48 MB 限制"
+    "value": "檔案大小超過 256 MB 限制"
   },
   {
     "key": "Episteme.errors.EPISTEME_INVALID_DATE_RANGE",
@@ -2890,5 +2928,86 @@
   {
     "key": "CoreAssetReferences.objectDetailLabel",
     "value": "物件詳情設定 · {panel}"
-  }
+  },
+  {
+    "key": "PanelForm.error.valueTooLong",
+    "value": "最多 {max} 個字元。"
+  },
+  {
+    "key": "PanelForm.error.parameterType.unsupported",
+    "value": "不支援此參數類型。"
+  },
+  {
+    "key": "PanelForm.error.parameterValue.required",
+    "value": "請填寫參數值。"
+  },
+  {
+    "key": "PanelForm.error.parameterValue.string",
+    "value": "必須為字串。"
+  },
+  {
+    "key": "PanelForm.error.parameterValue.number",
+    "value": "必須為數字。"
+  },
+  {
+    "key": "PanelForm.error.parameterValue.time",
+    "value": "必須為時間字串。"
+  },
+  {
+    "key": "PanelForm.error.parameterValue.stringArray",
+    "value": "必須為字串陣列。"
+  },
+  {
+    "key": "PanelForm.error.parameterValue.numberArray",
+    "value": "必須為數字陣列。"
+  },
+  {
+    "key": "PanelForm.error.parameterValue.timeArray",
+    "value": "必須為時間字串陣列。"
+  },
+  {
+    "key": "PanelForm.error.parameterValue.object",
+    "value": "必須為 JSON 物件。"
+  },
+  {
+    "key": "PanelForm.error.parameterValue.objectArray",
+    "value": "必須為物件 JSON 陣列。"
+  },
+  {
+    "key": "PanelForm.error.parameterValue.file",
+    "value": "必須為檔案物件。"
+  },
+  {
+    "key": "Action.trialMissingSampleData",
+    "value": "沙箱裡缺少物件類型「{0}」的資料，無法完成試跑。請展開試跑表單底部的「自訂範例資料（JSON）」補充幾筆範例記錄後再試。"
+  },
+  {
+    "key": "Action.trialMissingSampleDataGeneric",
+    "value": "沙箱裡缺少動作所需的物件資料，無法完成試跑。請展開試跑表單底部的「自訂範例資料（JSON）」補充範例記錄後再試。"
+  },
+  {
+    "key": "panels.action.trial.fields.output",
+    "value": "回傳結果"
+  },
+  {
+    "key": "panels.action.trial.fields.technicalDetail",
+    "value": "技術細節"
+  },
+  {
+    "key": "panels.action.trial.completedNoOutput",
+    "value": "動作執行完成，無額外回傳值。"
+  },
+  {
+    "key": "panels.action.trial.outputRowCount",
+    "value": "共回傳 {0} 筆結果（可展開技術細節查看完整內容）。"
+  },
+  {
+    "key": "panels.action.trial.executionFailed",
+    "value": "動作試跑執行失敗（錯誤碼：ACTION_TRIAL_EXECUTION_FAILED）。請展開下方技術細節查看原始錯誤。"
+  },
+  {
+    "key": "panels.action.trial.technicalDetailToggle",
+    "value": "查看原始技術細節"
+  },
+  {"key": "Episteme.errors.EPISTEME_DOCUMENT_OFFLINE", "value": "文件已下線，請先確認重新上線，再發布或上傳新版本。"}
 ]

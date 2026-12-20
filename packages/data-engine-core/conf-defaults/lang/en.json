@@ -1,5 +1,25 @@
 [
   {
+    "key": "Episteme.errors.EPISTEME_DOCUMENT_DELETED",
+    "value": "The document was deleted. Restore it from the recycle bin first"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_DOCUMENT_PROCESSING",
+    "value": "Document processing is still running. Wait for completion or cancel the task before retrying"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_TASK_STATUS_UNAVAILABLE",
+    "value": "Cannot verify document task status. Deletion is blocked; try again later"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_DEFAULT_SPACE_PROTECTED",
+    "value": "The default personal knowledge space cannot be deleted"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_SPACE_REVISION_CHANGED",
+    "value": "This knowledge space was updated elsewhere. Refresh and try again"
+  },
+  {
     "key": "panels.modelSettings.modelCount",
     "value": "{count} models"
   },
@@ -63,6 +83,7 @@
     "key": "panels.modelSettings.types.embedding",
     "value": "Embedding"
   },
+  { "key": "panels.modelSettings.types.rerank", "value": "Rerank" },
   {
     "key": "panels.modelSettings.tags.defaultChat",
     "value": "Default chat"
@@ -128,14 +149,6 @@
     "value": "Data retrieval"
   },
   {
-    "key": "panels.agentDefinition.actionCreationName",
-    "value": "Action creation conversation"
-  },
-  {
-    "key": "panels.agentDefinition.actionName",
-    "value": "Action code generation"
-  },
-  {
     "key": "panels.modelSettings.reasoning.default",
     "value": "Default"
   },
@@ -191,6 +204,7 @@
     "key": "panels.modelSettings.specs.dimensions",
     "value": "{n} dim"
   },
+  { "key": "panels.modelSettings.specs.rerank", "value": "Reranking model" },
   {
     "key": "panels.modelSettings.usages.where",
     "value": "Used by"
@@ -232,6 +246,14 @@
     "value": "Follow domain default ({name} · {level})"
   },
   {
+    "key": "panels.modelSettings.usage.followDefaultUnset",
+    "value": "Follow domain default (no default model set)"
+  },
+  {
+    "key": "panels.modelSettings.usage.followDefaultUnsetHint",
+    "value": "No default chat model is set for this domain. Configure one in System settings → Models, or choose a specific model here."
+  },
+  {
     "key": "panels.modelSettings.usage.reasoningDefault",
     "value": "Default (omit)"
   },
@@ -242,10 +264,6 @@
   {
     "key": "panels.modelSettings.usage.followLevelUnavailable",
     "value": "Following the domain default takes its reasoning level too. Choose a model to set a level."
-  },
-  {
-    "key": "panels.modelSettings.usage.sections.ontologyAgents",
-    "value": "Ontology service agents"
   },
   {
     "key": "panels.modelSettings.usage.sections.defaults",
@@ -497,7 +515,7 @@
   },
   {
     "key": "panels.objectDetail.classTableNotFound",
-    "value": "The backing table or view for this object type does not exist in the data source."
+    "value": "The physical table or view for this object type does not exist in the data source yet. Create the physical table in the data source, or bind this object type to an existing table or view."
   },
   {
     "key": "panels.objectDetail.classColumnNotFound",
@@ -517,7 +535,7 @@
   },
   {
     "key": "panels.objectDetail.classForbidden",
-    "value": "You do not have permission to read this object type."
+    "value": "You do not have business data permission for this object type. Please contact an administrator to grant access in a business data policy."
   },
   {
     "key": "panels.objectDetail.classReadFailed",
@@ -709,7 +727,7 @@
   },
   {
     "key": "Data.dataPermission.noPermission",
-    "value": "You do not have data permission"
+    "value": "You do not have business data permission for this object type. Please contact an administrator to grant access in a business data policy."
   },
   {
     "key": "Data.object.notExist",
@@ -1013,7 +1031,7 @@
   },
   {
     "key": "Admin.form.fromclass",
-    "value": "Source type"
+    "value": "Source object"
   },
   {
     "key": "Admin.form.fromField",
@@ -1021,7 +1039,7 @@
   },
   {
     "key": "Admin.form.toclass",
-    "value": "Target type"
+    "value": "Target object"
   },
   {
     "key": "Admin.form.toField",
@@ -1033,7 +1051,7 @@
   },
   {
     "key": "Admin.form.relationDesc",
-    "value": "Relation description"
+    "value": "Relationship description"
   },
   {
     "key": "Admin.form.selectFromclass",
@@ -1266,6 +1284,14 @@
   {
     "key": "Action.notFound",
     "value": "Action does not exist"
+  },
+  {
+    "key": "Action.fileTooLarge",
+    "value": "Uploaded file exceeds the {0} MB limit"
+  },
+  {
+    "key": "Action.filesTotalTooLarge",
+    "value": "Total uploaded file size exceeds the {0} MB limit"
   },
   {
     "key": "Action.cannotModifySystem",
@@ -1872,6 +1898,14 @@
     "value": "Time array"
   },
   {
+    "key": "PanelForm.parameter.type.object",
+    "value": "Object"
+  },
+  {
+    "key": "PanelForm.parameter.type.objectArray",
+    "value": "Object array"
+  },
+  {
     "key": "PanelForm.parameter.type.file",
     "value": "File"
   },
@@ -2010,14 +2044,6 @@
   {
     "key": "OntologyAgent.governance.description",
     "value": "Review business knowledge and save recommendations"
-  },
-  {
-    "key": "OntologyAgent.action.name",
-    "value": "Action creation"
-  },
-  {
-    "key": "OntologyAgent.action.description",
-    "value": "Describe a write action in conversation; the agent drafts and tests it"
   },
   {
     "key": "OntologyAgent.useDenied",
@@ -2220,6 +2246,10 @@
     "value": "All"
   },
   {
+    "key": "platformSchedules.targetKind.agent",
+    "value": "Agent"
+  },
+  {
     "key": "platformSchedules.targetKind.application",
     "value": "Application"
   },
@@ -2246,6 +2276,14 @@
   {
     "key": "platformSchedules.frequency.belowMinimum",
     "value": "Number must be greater than or equal to {limit}"
+  },
+  {
+    "key": "platformSchedules.publicEvent.rateLimited",
+    "value": "This task trigger accepts at most {limit} events per minute. Try again later."
+  },
+  {
+    "key": "platformSchedules.publicEvent.tooLarge",
+    "value": "The event is too large. Events sent without sign-in must not exceed {limit} KB."
   },
   {
     "key": "Trigger.effect.unsupported",
@@ -2809,7 +2847,7 @@
   },
   {
     "key": "Episteme.errors.EPISTEME_FILE_TOO_LARGE",
-    "value": "File exceeds the 48 MiB limit"
+    "value": "File exceeds the 256 MiB limit"
   },
   {
     "key": "Episteme.errors.EPISTEME_INVALID_DATE_RANGE",
@@ -2882,5 +2920,86 @@
   {
     "key": "CoreAssetReferences.objectDetailLabel",
     "value": "Object detail configuration · {panel}"
-  }
+  },
+  {
+    "key": "PanelForm.error.valueTooLong",
+    "value": "Must be at most {max} characters."
+  },
+  {
+    "key": "PanelForm.error.parameterType.unsupported",
+    "value": "Unsupported parameter type."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.required",
+    "value": "A parameter value is required."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.string",
+    "value": "Must be a string."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.number",
+    "value": "Must be a number."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.time",
+    "value": "Must be a time string."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.stringArray",
+    "value": "Must be an array of strings."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.numberArray",
+    "value": "Must be an array of numbers."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.timeArray",
+    "value": "Must be an array of time strings."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.object",
+    "value": "Must be a JSON object."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.objectArray",
+    "value": "Must be a JSON array of objects."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.file",
+    "value": "Must be a file object."
+  },
+  {
+    "key": "Action.trialMissingSampleData",
+    "value": "The sandbox has no sample data for object type \"{0}\". Expand \"Custom sample data (JSON)\" in the trial form to provide sample records and try again."
+  },
+  {
+    "key": "Action.trialMissingSampleDataGeneric",
+    "value": "The sandbox has no sample data for the objects this action accesses. Expand \"Custom sample data (JSON)\" in the trial form to provide sample records and try again."
+  },
+  {
+    "key": "panels.action.trial.fields.output",
+    "value": "Return value"
+  },
+  {
+    "key": "panels.action.trial.fields.technicalDetail",
+    "value": "Technical details"
+  },
+  {
+    "key": "panels.action.trial.completedNoOutput",
+    "value": "Action completed with no extra return value."
+  },
+  {
+    "key": "panels.action.trial.outputRowCount",
+    "value": "Returned {0} items (expand technical details to inspect)."
+  },
+  {
+    "key": "panels.action.trial.executionFailed",
+    "value": "Sandbox trial execution failed (code: ACTION_TRIAL_EXECUTION_FAILED). Expand technical details below for the raw error."
+  },
+  {
+    "key": "panels.action.trial.technicalDetailToggle",
+    "value": "View raw details"
+  },
+  {"key": "Episteme.errors.EPISTEME_DOCUMENT_OFFLINE", "value": "This document is offline. Explicitly put it online before publishing or uploading a new version."}
 ]

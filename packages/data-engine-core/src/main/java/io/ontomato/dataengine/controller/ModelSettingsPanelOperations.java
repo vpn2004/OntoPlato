@@ -1,12 +1,12 @@
 package io.ontomato.dataengine.controller;
 
 import com.alibaba.fastjson2.JSONObject;
+import io.ontomato.dataengine.paneloperations.PanelOperationBundles;
 import io.ontomato.dataengine.paneloperations.PanelOperationCatalog.Declaration;
 import io.ontomato.dataengine.paneloperations.PanelOperationCatalog.LabelSource;
 import io.ontomato.dataengine.paneloperations.PanelOperationSchemas;
 import io.ontomato.dataengine.service.ModelSettingsPanelCopy;
 import java.util.List;
-import java.util.ResourceBundle;
 import org.springframework.context.i18n.LocaleContextHolder;
 
 import static com.alibaba.fastjson2.JSONObject.of;
@@ -59,7 +59,10 @@ final class ModelSettingsPanelOperations {
                 testInput(), of("anyOf", List.of(
                         object(of("type", literal("chat"), "content", STRING), List.of("type", "content")),
                         object(of("type", literal("embedding"), "dimensions", of("type", "integer", "exclusiveMinimum", 0)),
-                                List.of("type", "dimensions")))));
+                                List.of("type", "dimensions")),
+                        object(of("type", literal("rerank"), "order", of("type", "array", "items", of("type", "integer")),
+                                "relevance", of("type", "object", "additionalProperties", of("type", "number"))),
+                                List.of("type", "order", "relevance")))));
         var labels = new LabelSource(BUNDLE, COPY + "operations.");
         return List.of(saveConnection, deleteConnection, discover, test, add, save, delete, usage).stream()
                 .map(operation -> new Declaration(operation, labels, ModelSettingsPanelCopy.USAGE_TITLE_SOURCE)).toList();
@@ -87,13 +90,13 @@ final class ModelSettingsPanelOperations {
                 schema(of("kind", literal("json"), "value", value), List.of("kind", "value")), permission)
                 .fluentPut("readTarget", "none")
                 .fluentPut("request", of("path", PATH + "/" + path, "body", "input",
-                        "response", "readResult", "httpErrors", "ownerCode", "authErrors", "preserve"));
+                        "response", "ownerReceipt", "authErrors", "preserve"));
     }
 
     private static JSONObject operation(String id, String type, String label, String kind, String effect, JSONObject target,
             JSONObject input, JSONObject output, String permission) {
         return of("id", id, "objectType", type, "labelKey", COPY + "operations." + label, "kind", kind, "effect", effect,
-                "target", target, "batch", false, "permission", permission, "inputSchema", input, "resultSchema", output);
+                "target", target, "batch", false, "requiredManagement", permission, "inputSchema", input, "resultSchema", output);
     }
 
     private static JSONObject write(String operation) {
@@ -146,12 +149,6 @@ final class ModelSettingsPanelOperations {
     }
 
     static String text(String key, Object... parameters) {
-        var bundle = ResourceBundle.getBundle(BUNDLE, LocaleContextHolder.getLocale(),
-                ResourceBundle.Control.getNoFallbackControl(ResourceBundle.Control.FORMAT_PROPERTIES));
-        String value = bundle.getString(key);
-        for (int i = 0; i < parameters.length; i += 2) {
-            value = value.replace("{" + parameters[i] + "}", String.valueOf(parameters[i + 1]));
-        }
-        return value;
+        return PanelOperationBundles.format(BUNDLE, LocaleContextHolder.getLocale(), key, parameters);
     }
 }

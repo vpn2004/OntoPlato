@@ -4,7 +4,6 @@ import { config } from "../../config/application";
 import { environment } from "../../config/environment";
 import { createLogger } from "../../logging/logger";
 import { backendGet } from "../../utils/backend-client";
-import { toErrorMessage } from "../../utils/errors";
 import { platformEventCursor } from "./platform-event-cursor";
 
 const logger = createLogger("platform-event-consumer");
@@ -37,13 +36,13 @@ export async function consumePlatformEvents(deps: PlatformEventConsumerDependenc
           await deps.cleanupUsers([event.userId]);
         } else if (event.type === "domain.deleted") {
           await deps.cleanupDomain(event.domainId);
-        } else {
-          const { syncApplicationEntryBoundDependencies } = await import("../product-panels/entry-dependency-publication");
-          await syncApplicationEntryBoundDependencies(event);
         }
         await deps.saveCursor(event.sequence);
       } catch (error) {
-        logger.error("Platform event failed", { sequence: event.sequence, type: event.type, error: toErrorMessage(error) });
+        logger.error(
+          `Platform event failed sequence=${event.sequence} type=${event.type}`,
+          error instanceof Error ? error : new Error(String(error)),
+        );
         throw error;
       }
       cursor = event.sequence;
@@ -61,7 +60,10 @@ export function startPlatformEventConsumer(
   const tick = () => {
     if (stopped || current) return;
     current = consumePlatformEvents(deps, () => stopped).catch((error) => {
-      logger.error("Platform event polling failed; will resume from the saved cursor", { error: toErrorMessage(error) });
+      logger.error(
+        "Platform event polling failed; will resume from the saved cursor",
+        error instanceof Error ? error : new Error(String(error)),
+      );
     }).finally(() => { current = undefined; });
   };
   const timer = setInterval(tick, intervalMs);

@@ -340,7 +340,7 @@ describe("built-in MCP panels validation", () => {
   it("passes checkBuiltinPanelSource, projection expansion, 8-language parity, and settings.json entries", async () => {
     const repoRoot = resolve(__dirname, "../../../../../..");
     const { checkBuiltinPanelSource } = await import(
-      resolve(repoRoot, "skills/en/ontoplato-app-builder/scripts/panel-check.mjs")
+      resolve(repoRoot, "skills/en/ontoplato-panel-builder/scripts/panel-check.mjs")
     );
     const { components } = await import(resolve(repoRoot, "packages/apps-sdk/src/catalogue.ts"));
 

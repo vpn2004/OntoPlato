@@ -1,17 +1,23 @@
+import type { Component } from "vue";
 /** One application in the platform rail. */
 export interface PlatformApp {
+  /** The row's own key: an application's id, or an agent's row id the host chose. */
   id: string;
   /** Shown beside the icon when the rail is expanded; the icon alone when collapsed. */
   label: string;
-  /** Icon name from the shell's curated set (see icons.ts). */
-  icon: string;
+  /** Icon name from the shell's curated set (see icons.ts), or the icon component itself (an agent's avatar icon). */
+  icon: string | Component;
   /** The application was published from App Builder. */
   built?: boolean;
-  /**
-    * The application's rail section: user applications, builders, governance, or settings above the account.
-    * Absent means `apps`.
-   */
+  /** The row's rail section. Absent means `apps`. */
   rail?: PlatformRailSection;
+  /**
+   * The reader put this row here (one of their favorites), not the platform or the domain: it can be dragged among the
+   * other personal rows of its section, and those beyond the first five fold under "More".
+   */
+  personal?: boolean;
+  /** The row is this tab's temporary row for something open that is not on the rail. */
+  temporary?: boolean;
   /**
    * An external application's fixed address; it opens in a new tab and is never the current application.
    */
@@ -30,8 +36,11 @@ export interface PlatformApp {
   unavailableHint?: string;
 }
 
-/** The rail's sections, top to bottom; a divider separates them and none carries a group name. */
-export type PlatformRailSection = "top" | "builders" | "apps" | "bottom";
+/**
+ * The rail's sections, top to bottom: the platform's navigation, the applications, the agents, the tools (builders,
+ * ontology and operations), and settings at the foot. Only a divider separates them; none carries a name.
+ */
+export type PlatformRailSection = "top" | "applications" | "agents" | "apps" | "bottom";
 
 export interface PlatformShortcutReadFailure {
   reason: string;
@@ -45,6 +54,8 @@ export interface PlatformAccount {
   signOut(): void;
   /** Opens the account's own API keys; the host owns the dialog. Without it the menu has no API key row. */
   openApiKeys?(): void;
+  /** Opens the share links management panel (`/home/share-links`); without it the menu has no My shares row. */
+  openShareLinks?(): void;
 }
 
 /** Theme and language, owned by the host; the account menu changes them. */
@@ -107,6 +118,14 @@ export interface PlatformShellLabels {
   opensInNewTab?: string;
   /** Accessible name and tooltip of the expanded-rail button that opens an application in a standalone tab. */
   openStandalone?: string;
+  /** Accessible name and label of the application frame button that opens the share link dialog. */
+  share?: string;
+  /** Label of the account menu shortcut that opens the share links management panel. */
+  myShares?: string;
+  /** Accessible name and tooltip of the button that pins a temporary row into the reader's favorites. */
+  pinToRail?: string;
+  /** Accessible name and tooltip of the button that unpins a personal row and removes its favorite. */
+  unpinFromRail?: string;
   /** The application panel's navigation landmark. */
   pages: string;
   /** The page header's own actions: shown only for a page that hands over a draft. */

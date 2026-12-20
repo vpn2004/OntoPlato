@@ -193,12 +193,15 @@
         <projection slot="headerTitle" :values="{ fallbackTitle: selectedKey || t('panel.name') }"></projection>
       </template>
       <template v-if="recordReady" #actions>
-        <sdk-button v-if="openPath" @click="openApplication">
+        <entry-link v-if="openPath" appearance="button" :to="openPath" hide-when-unavailable @navigate="openApplication">
           <span>{{ t('action.openApp') }}</span>
           <svg class="apps-inline-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M5 11 11 5" />
             <path d="M6 5h5v5" />
           </svg>
+        </entry-link>
+        <sdk-button v-if="canEditEntries" type="primary" data-action="publish-app" @click="openPublishDialog">
+          {{ t('action.publish') }}
         </sdk-button>
         <sdk-button v-if="canCopy" @click="openCopyDialog">{{ t('action.copy') }}</sdk-button>
         <projection slot="deleteApp" @done="onDeleteDone"></projection>
@@ -231,6 +234,7 @@
 
     <!-- Detail ready -->
     <div v-else class="apps-detail-body">
+      <projection v-if="managed" slot="managedNotice"></projection>
       <sdk-tabs v-model="tabModel" class="apps-tabs">
         <sdk-tab-pane name="identity" :label="t('tab.identity')"></sdk-tab-pane>
         <sdk-tab-pane name="entries" :label="t('tab.entries')"></sdk-tab-pane>
@@ -270,9 +274,17 @@
         <div v-if="entryTotal !== null || canEditEntries || canReadPolicies" class="apps-table-bar">
           <span class="apps-muted">{{ entryTotal !== null ? t('entries.count', { count: entryTotal }) : '' }}</span>
           <div class="apps-table-bar-actions">
-            <sdk-button v-if="canReadPolicies" size="small" data-action="manage-entry-grants" @click="openEntryPolicyGrants">
+            <entry-link
+              v-if="canReadPolicies"
+              appearance="button"
+              button-size="small"
+              :to="entryPolicyGrantsPath"
+              hide-when-unavailable
+              data-action="manage-entry-grants"
+              @navigate="openEntryPolicyGrants"
+            >
               {{ t('permissions.manageEntries') }}
-            </sdk-button>
+            </entry-link>
             <template v-if="canEditEntries">
               <sdk-button v-if="!entriesBulkMode" size="small" type="primary" @click="openAddEntry">
                 {{ t('entries.add') }}
@@ -336,14 +348,17 @@
               <h2 class="apps-card-title">
                 {{ inspectedPanelTitle || t('assets.panelMembers') }}
               </h2>
-              <button
+              <entry-link
                 v-if="inspectedPanelId"
-                type="button"
+                appearance="button"
+                button-type="text"
                 class="apps-link-btn"
-                @click="openPanelCatalogue(inspectedPanelId)"
+                to="/ontology/panels/detail"
+                hide-when-unavailable
+                @navigate="openPanelCatalogue(inspectedPanelId)"
               >
                 {{ t('assets.openPanel') }} &#8599;
-              </button>
+              </entry-link>
             </div>
             <p v-if="!inspectedPanelId" class="apps-muted">{{ t('assets.selectPanel') }}</p>
             <projection
@@ -365,17 +380,53 @@
               <p class="apps-muted">{{ t('permissions.entryAccessHint') }}</p>
             </div>
             <div class="apps-table-bar-actions">
-              <sdk-button size="small" type="primary" plain data-action="open-entry-policy-grants" @click="openEntryPolicyGrants">
+              <entry-link
+                appearance="button"
+                button-size="small"
+                button-type="primary"
+                :to="entryPolicyGrantsPath"
+                hide-when-unavailable
+                data-action="open-entry-policy-grants"
+                @navigate="openEntryPolicyGrants"
+              >
                 {{ t('permissions.manageEntries') }}
-              </sdk-button>
-              <sdk-button v-if="domainPolicyId" size="small" data-action="open-all-policies" @click="openAllPolicies">
+              </entry-link>
+              <entry-link
+                v-if="domainPolicyId"
+                appearance="button"
+                button-size="small"
+                to="/permissions/policies"
+                hide-when-unavailable
+                data-action="open-all-policies"
+                @navigate="openAllPolicies"
+              >
                 {{ t('permissions.allPolicies') }}
-              </sdk-button>
+              </entry-link>
             </div>
           </div>
         </section>
       </div>
     </div>
+
+    <!-- Publish application dialog (shares the owner-described publish ObjectForm with App Builder) -->
+    <sdk-dialog
+      v-model="publishDialogOpen"
+      :title="t('publish.title')"
+      width="520px"
+      append-to-body
+      destroy-on-close
+    >
+      <div class="apps-dialog-form">
+        <projection
+          v-if="publishDialogOpen && selectedKey"
+          :key="selectedKey"
+          slot="publishForm"
+          @saved="onPublished"
+          @discarded="closePublishDialog"
+          @cancel="closePublishDialog"
+        ></projection>
+      </div>
+    </sdk-dialog>
 
     <!-- Copy application dialog -->
     <sdk-dialog
@@ -408,10 +459,15 @@
         <projection
           v-if="entryDialogOpen && editingEntryId"
           slot="entryForm"
+          :values="{ mode: editingEntryId === '__new__' ? 'create' : 'edit' }"
           @saved="onEntryFormSaved"
           @discarded="closeEntryDialog"
           @cancel="closeEntryDialog"
-        ></projection>
+        >
+          <template #field-panelId>
+            <projection slot="entryPanelPicker"></projection>
+          </template>
+        </projection>
       </div>
     </sdk-dialog>
   </section>

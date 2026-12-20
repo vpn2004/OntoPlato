@@ -17,6 +17,8 @@ import {
   saveHomePanel,
 } from "../../services/platform-home/service";
 import { context, wrap } from "../utils/agent-host";
+import { HttpError } from "../../utils/errors";
+import { sendError } from "../../utils/http-error-response";
 
 const router: ReturnType<typeof Router> = Router();
 const applicationId = z.string().min(1);
@@ -37,7 +39,8 @@ router.put("/panel", wrap(async (req, res) => {
 router.get(
   "/",
   wrap(async (req, res) => {
-    res.json(await readHome(context(req).owner));
+    const { owner, credentials } = context(req);
+    res.json(await readHome(owner, credentials));
   }),
 );
 
@@ -81,7 +84,7 @@ router.post(
   wrap(async (req, res) => {
     const parsed = recentWorkInputSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: "INVALID_RECENT_WORK" });
+      sendError(res, new HttpError(400, "INVALID_RECENT_WORK", "INVALID_RECENT_WORK"), 400);
       return;
     }
     const item = { ...parsed.data, visitedAt: new Date().toISOString() };

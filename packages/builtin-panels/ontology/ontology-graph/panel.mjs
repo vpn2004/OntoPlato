@@ -2,6 +2,7 @@ import { computed, nextTick, ref, shallowRef, watch } from "vue";
 import {
   mountPanel,
   panelAddress,
+  useCanOpenEntry,
   usePanelBack,
   usePanelContext,
   usePanelNarrow,
@@ -90,32 +91,66 @@ const SELECTION_STATES = [
 
 await mountPanel({
   setup() {
-    const { instance, refreshing, refreshObjects, t, notify } = usePanelContext();
+    const { instance, refreshing, refreshObjects, t, notify, confirmLeaveUnsaved } = usePanelContext();
+
+    // UI scopes stay separate; record metadata restores the layer of an existing deep link.
+    watch(() => instance.state.values.value.modelLayer, value => {
+      if (value !== "business" && value !== "knowledge") instance.state.set("modelLayer", "business");
+    }, { immediate: true, flush: "sync" });
+    const modelLayer = computed(() => instance.state.values.value.modelLayer ?? "business");
+    const modelLayerOptions = computed(() => ["business", "knowledge"].map(value => ({
+      value, label: t(`modelLayer.${value}`),
+    })));
+    const modelLayerHint = computed(() => t(`modelLayer.${modelLayer.value}Hint`));
+    async function setModelLayer(value) {
+      if (!["business", "knowledge"].includes(value) || value === modelLayer.value) return;
+      if (instance.dirty() && confirmLeaveUnsaved) {
+        if (!await confirmLeaveUnsaved()) return;
+        instance.forms.discardAll();
+      }
+      knownObjectKeys.value = null;
+      knownRelationKeys.value = null;
+      listedObjects.value = [];
+      listedRelations.value = [];
+      listedEdges.value = [];
+      graphEverReady.value = false;
+      browseHighlightActive = false;
+      instance.state.setState({ modelLayer: value, objectType: null, relation: null, platformObjectType: null, pathFrom: null, pathTo: null, draftPathFrom: null, draftPathTo: null, highlightedNodes: [], highlightedEdges: [] });
+    }
     const rootRef = ref(null);
     const narrow = usePanelNarrow(rootRef, { token: "--og-narrow-breakpoint" });
 
     // Which projections every member reads: the panel's own choice, written before the first frame is drawn.
-    function applySource(source) {
-      const chosen = SOURCES[source] ?? BUSINESS_SOURCES;
-      instance.state.setState(Object.fromEntries(Object.entries(chosen).map(([slot, id]) => [
-        `${slot}Source`, id === null ? null : { className: PROJECTION, primaryKey: id },
-      ])));
-    }
+    // A selection of one ontology means nothing in the other, so switching sources resets selections atomically.
     const dataSource = computed(() => instance.state.values.value.dataSource ?? "business");
-    watch(dataSource, source => applySource(source), { immediate: true });
-    // A selection of one ontology means nothing in the other: the reader's next click starts the other half clean.
-    watch(dataSource, (_source, previous) => {
-      if (previous === undefined) return;
-      instance.state.setState({
-        ...Object.fromEntries(SELECTION_STATES.map(name => [name, null])),
-        highlightedNodes: [],
-        highlightedEdges: [],
-      });
-    });
+    watch(
+      dataSource,
+      (source, previous) => {
+        const chosen = SOURCES[source] ?? BUSINESS_SOURCES;
+        const sourcePatch = Object.fromEntries(
+          Object.entries(chosen).map(([slot, id]) => [
+            `${slot}Source`,
+            id === null ? null : { className: PROJECTION, primaryKey: id },
+          ]),
+        );
+        if (previous === undefined) {
+          instance.state.setState(sourcePatch);
+          return;
+        }
+        instance.state.setState({
+          ...sourcePatch,
+          ...Object.fromEntries(SELECTION_STATES.map((name) => [name, null])),
+          highlightedNodes: [],
+          highlightedEdges: [],
+        });
+      },
+      { immediate: true },
+    );
     const sourceChosen = name => instance.state.values.value[`${name}Source`] !== null;
 
     // Read-only outputs published by official projections (no raw record reads).
     const graphStatus = usePanelOutput("graph", "status");
+    const graphForbiddenReason = usePanelOutput("graph", "forbiddenReason");
     const graphPathStatus = usePanelOutput("graph", "pathStatus");
     const graphPathMessage = usePanelOutput("graph", "pathMessage");
     const graphPathHops = usePanelOutput("graph", "pathHops");
@@ -155,6 +190,20 @@ await mountPanel({
       { value: "objects", label: t("ontologyGraph.objectTypes") },
       { value: "relations", label: t("ontologyGraph.relationTypes") },
     ]);
+
+    // Resolve deep-link layers before mounting a canvas that could clear an out-of-scope selection.
+    const canRenderGraph = computed(() => {
+      if (graphEverReady.value || dataSource.value === "platform") return true;
+      if (hasObjectSelection.value) {
+        if (!objectHeaderStatus.value || objectHeaderStatus.value === "loading") return false;
+        if (objectHeaderStatus.value === "ready") return listedObjects.value.some(item => item.primaryKey === requestedObjectKey.value);
+      }
+      if (hasRelationSelection.value) {
+        if (!relationHeaderStatus.value || relationHeaderStatus.value === "loading") return false;
+        if (relationHeaderStatus.value === "ready") return listedRelations.value.some(item => item.primaryKey === requestedRelationKey.value);
+      }
+      return true;
+    });
 
     const graphHint = computed(() => (narrow.value ? "" : t("ontologyGraph.graphHint")));
 
@@ -200,10 +249,15 @@ await mountPanel({
       },
       { immediate: true },
     );
+    const graphForbidden = computed(() => graphStatus.value === "forbidden");
+    const graphForbiddenMessage = computed(() =>
+      (typeof graphForbiddenReason.value === "string" && graphForbiddenReason.value.trim()) ||
+      t("ontologyGraph.graphForbiddenDesc"),
+    );
     const readError = computed(() =>
       graphStatus.value === "error" ? t("ontologyGraph.graphReadFailedDesc") : "",
     );
-    const showGraphWorkspace = computed(() => !readError.value || graphEverReady.value);
+    const showGraphWorkspace = computed(() => !graphForbidden.value && (!readError.value || graphEverReady.value));
     const safeObjectHeaderError = computed(() => t("ontologyGraph.readFailedFallback"));
     const safeRelationHeaderError = computed(() => t("ontologyGraph.readFailedFallback"));
 
@@ -214,10 +268,14 @@ await mountPanel({
     const relationEverReady = ref(false);
     const lastRelationLabel = ref("");
 
-    watch(requestedObjectKey, () => {
-      objectEverReady.value = false;
-      lastObjectLabel.value = "";
-    });
+    watch(
+      requestedObjectKey,
+      () => {
+        objectEverReady.value = false;
+        lastObjectLabel.value = "";
+      },
+      { flush: "sync" },
+    );
     watch(
       [objectHeaderStatus, objectHeaderLabel],
       ([status, label]) => {
@@ -232,10 +290,14 @@ await mountPanel({
       { immediate: true },
     );
 
-    watch(requestedRelationKey, () => {
-      relationEverReady.value = false;
-      lastRelationLabel.value = "";
-    });
+    watch(
+      requestedRelationKey,
+      () => {
+        relationEverReady.value = false;
+        lastRelationLabel.value = "";
+      },
+      { flush: "sync" },
+    );
     watch(
       [relationHeaderStatus, relationHeaderLabel],
       ([status, label]) => {
@@ -573,6 +635,11 @@ await mountPanel({
     }
 
     /** Asks for this type's instances: the outer panel takes the request when it bound the output, else this panel goes. */
+    const canOpenEntry = useCanOpenEntry();
+    const canExploreInstances = computed(() =>
+      Boolean(objectReady.value && (instance.isOutputBound("exploreTypeRequest") || canOpenEntry("/browser/data"))),
+    );
+
     function exploreInstances() {
       const target = requestedObject.value;
       if (!target) return;
@@ -583,13 +650,27 @@ await mountPanel({
       void followAddress(panelAddress("/browser/data", { viewMode: "table", selectedClass: target }));
     }
 
+    watch([usePanelOutput("objectHeader", "status"), usePanelOutput("objectHeader", "modelLayer")], ([status, layer]) => {
+      if (hasObjectSelection.value && status === "ready" && (layer === "business" || layer === "knowledge")) {
+        if (modelLayer.value !== layer) instance.state.set("modelLayer", layer);
+      }
+    }, { immediate: true });
+    watch([usePanelOutput("relationHeader", "status"), usePanelOutput("relationHeader", "modelLayer")], ([status, layer]) => {
+      if (hasRelationSelection.value && status === "ready" && (layer === "business" || layer === "knowledge")) {
+        if (modelLayer.value !== layer) instance.state.set("modelLayer", layer);
+      }
+    }, { immediate: true });
+
     return {
+      canRenderGraph, dataSource, modelLayer, modelLayerOptions, modelLayerHint, setModelLayer,
       t,
       rootRef,
       loading,
       refreshing,
       graphEmpty,
       graphEverReady,
+      graphForbidden,
+      graphForbiddenMessage,
       graphHint,
       readError,
       showGraphWorkspace,
@@ -640,8 +721,9 @@ await mountPanel({
       findPath,
       modelingPath,
       directoryPath,
-      openModeling: () => followAddress(modelingPath.value),
+      openModeling: () => followAddress(modelingPath.value ? `${modelingPath.value}&modelLayer=${modelLayer.value}` : null),
       openDirectory: () => followAddress(directoryPath.value),
+      canExploreInstances,
       exploreInstances,
       navigationError,
       productGraphOpen,

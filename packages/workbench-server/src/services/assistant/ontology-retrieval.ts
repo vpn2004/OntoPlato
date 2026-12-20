@@ -60,6 +60,9 @@ export class OntologyRetrievalClient {
   async updateUserQuotes(recentUserMessages: string[], credentials: AssistantCredentials) {
     await this.request(`/ontology/retrieval-callers/${this.scopeId}/user-quotes`, "PUT", retrievalCallerUserQuotesSchema.parse({recentUserMessages}), credentials);
   }
+  async knowledgeScope() {
+    return z.object({ spaceIds: z.array(z.string()) }).parse(await this.request(`/ontology/retrieval-callers/${this.scopeId}/knowledge-scope`)).spaceIds;
+  }
   async links() {
     return retrievalCallerSchema.parse(await this.request(`/ontology/retrieval-callers/${this.scopeId}`)).retrievals;
   }

@@ -30,6 +30,7 @@ public class OntologyAgentAccess {
       throw new AgentHttpException(403, "FORBIDDEN", "A run starts agents through its own agent channel");
   }
 
+  @org.springframework.beans.factory.annotation.Autowired private io.ontomato.dataengine.episteme.EpistemeSpaceAccess knowledgeSpaces;
   private final QueryAccessService queries;
   private final SaTokenIdentityService identity;
   private final QueryGrantService grants;
@@ -122,7 +123,7 @@ public class OntologyAgentAccess {
     if(context.callerId()==null)return context;
     var row=executionCaller(context.access().user(),context.callerId());
     if(!row.getString("user_id").equals(context.access().user().getId()))service(request);
-    var scoped=scopedQuery(context.access(),row,false).withExecution(row.getJSONObject("input").getString("executionUserId"),row.getString("user_id"));
+    var scoped=scopedQuery(context.access(),row,false,knowledgeSpaces).withExecution(row.getJSONObject("input").getString("executionUserId"),row.getString("user_id"));
     return new Context(OntologyAgentStore.owner(row),scoped,context.token(),context.apiKey(),context.language(),
         scoped.expiresAt(),context.callerId(),row.getJSONObject("input").getString("executionUserId"));
   }
@@ -147,22 +148,24 @@ public class OntologyAgentAccess {
   }
 
   CallerScope captureCallerScope(User user, String callerId) {
-    return new CallerScope(executionCaller(user, callerId));
+    return new CallerScope(executionCaller(user, callerId), knowledgeSpaces);
   }
 
   public static final class CallerScope {
     private final JSONObject caller;
+    private final io.ontomato.dataengine.episteme.EpistemeSpaceAccess knowledgeSpaces;
 
-    private CallerScope(JSONObject caller) {
+    private CallerScope(JSONObject caller, io.ontomato.dataengine.episteme.EpistemeSpaceAccess knowledgeSpaces) {
       this.caller = caller;
+      this.knowledgeSpaces = knowledgeSpaces;
     }
 
     public QueryAccessService.Access queryAccess(QueryAccessService.Access access) {
-      return scopedQuery(access, caller, true);
+      return scopedQuery(access, caller, true, knowledgeSpaces);
     }
   }
 
-  private static QueryAccessService.Access scopedQuery(QueryAccessService.Access access, JSONObject caller, boolean useStoredClasses) {
+  private static QueryAccessService.Access scopedQuery(QueryAccessService.Access access, JSONObject caller, boolean useStoredClasses, io.ontomato.dataengine.episteme.EpistemeSpaceAccess knowledgeSpaces) {
     Object rawClosed = caller.get("closed");
     boolean closed;
     if (rawClosed instanceof Boolean b) {
@@ -197,9 +200,13 @@ public class OntologyAgentAccess {
     } else {
       effectiveExpiry = Math.min(access.expiresAt(), deadline);
     }
-    return new QueryAccessService.Access(access.user(), access.permission(), access.grant(), access.credential(),
+    var permission = access.permission();
+    if (knowledgeSpaces != null) knowledgeSpaces.constrainToScopes(permission, access.user().getId(), access.user().getDomainId(), caller.getJSONObject("input").getList("knowledgeSpaceIds", String.class));
+    return new QueryAccessService.Access(access.user(), permission, access.grant(), access.credential(),
         effectiveExpiry, classes, access.target(),
-        caller.getJSONObject("input").getString("executionUserId"), access.initiatorUserId()==null?access.user().getId():access.initiatorUserId());
+        caller.getJSONObject("input").getString("executionUserId"),
+        access.initiatorUserId()==null?access.user().getId():access.initiatorUserId(),
+        access.originSessionToken());
   }
 
   private static AgentHttpException invalidCallerScope() {

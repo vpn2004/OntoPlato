@@ -72,7 +72,7 @@ describe("SQLite / ONN-Core compatibility static regression guards", () => {
       path.join(repoRoot, "packages/workbench-server/src"),
       path.join(repoRoot, "apps/praxis/src"),
     ];
-    const pgOnlyPattern = /\b(?:LATERAL|jsonb_array_elements|jsonb_agg|string_agg)\b|@>|\bunnest\s*\([^)]+\)[\s\S]{0,120}\bJOIN\b|\bSELECT\s+unnest\s*\(/i;
+    const pgOnlyPattern = /\b(?:LATERAL|jsonb_array_elements|jsonb_agg|string_agg)\b|@>|\bunnest\s*\([^)]+\)[\s\S]{0,120}\bJOIN\b|\b(?:SELECT|USING)\s+unnest\s*\(/i;
     const onnGuardPattern = /\b(?:OnnPgPool|isOnnCore|isOnnClient)\b/;
 
     const violations: string[] = [];

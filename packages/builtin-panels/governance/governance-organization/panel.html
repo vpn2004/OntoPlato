@@ -301,18 +301,22 @@
           <div class="org-tree-heading">
             <h2 class="org-tree-title">{{ t("tree.title") }}</h2>
             <span class="org-heading-actions">
-              <sdk-button
+              <operation-button
+                operation="createUnitForm.save"
+                trigger-only
                 text
                 size="small"
+                tooltip-placement="bottom"
                 :aria-label="t('dialogs.createOrg')"
                 :title="t('dialogs.createOrg')"
-                @click="openCreateUnit"
+                data-test="create-org-btn"
+                @trigger="openCreateUnit"
               >
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M5 12h14" />
                   <path d="M12 5v14" />
                 </svg>
-              </sdk-button>
+              </operation-button>
               <sdk-button
                 text
                 size="small"
@@ -336,7 +340,16 @@
           <div v-if="selectedOrg" class="org-detail-head">
             <projection slot="orgHeader" @done="onOrgHeaderDone">
               <template #actions>
-                <sdk-button link type="primary" icon="pencil" @click="openEditUnit">{{ t("common.edit") }}</sdk-button>
+                <operation-button
+                  operation="editUnitForm.save"
+                  trigger-only
+                  link
+                  type="primary"
+                  icon="pencil"
+                  tooltip-placement="bottom"
+                  data-test="edit-org-btn"
+                  @trigger="openEditUnit"
+                >{{ t("common.edit") }}</operation-button>
                 <operation-button
                   operation="delete"
                   type="danger"
@@ -374,7 +387,15 @@
             <div class="org-section-toolbar">
               <span class="org-section-hint">{{ t("members.scopeHint") }}</span>
               <span class="org-heading-actions">
-                <sdk-button type="primary" size="small" @click="openAddMember">
+                <operation-button
+                  operation="addMemberSubmit.addMember"
+                  trigger-only
+                  type="primary"
+                  size="small"
+                  tooltip-placement="bottom"
+                  data-test="add-org-member-btn"
+                  @trigger="openAddMember"
+                >
                   <svg class="org-btn-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
                     <circle cx="9" cy="7" r="4" />
@@ -382,11 +403,12 @@
                     <line x1="22" x2="16" y1="11" y2="11" />
                   </svg>
                   <span>{{ t("members.add") }}</span>
-                </sdk-button>
+                </operation-button>
               </span>
             </div>
             <projection
               slot="membersList"
+              :values="{ rowActions: memberRowActions }"
               @navigate="onMemberNavigate"
               @row-action="onMemberRowAction"
             >
@@ -400,15 +422,19 @@
               </template>
               <template #cell-positions="{ value }">
                 <div v-if="Array.isArray(value) && value.length > 0" class="org-position-buttons">
-                  <sdk-button
+                  <operation-button
                     v-for="(pos, idx) in value"
                     :key="pos?.primaryKey ?? idx"
+                    operation="editPositionForm.save"
+                    trigger-only
                     size="small"
                     class="org-position-btn"
-                    @click.stop="openEditPosition(pos)"
+                    tooltip-placement="top"
+                    @click.stop
+                    @trigger="openEditPosition(pos)"
                   >
                     {{ pos?.label ?? pos?.primaryKey ?? String(pos ?? "") }}
-                  </sdk-button>
+                  </operation-button>
                 </div>
                 <span v-else class="org-muted">{{ t("common.none") }}</span>
               </template>
@@ -419,7 +445,15 @@
             <div class="org-section-toolbar">
               <span class="org-section-hint">{{ t("positions.hint") }}</span>
               <span class="org-heading-actions">
-                <sdk-button type="primary" size="small" @click="openCreatePosition">
+                <operation-button
+                  operation="createPositionForm.save"
+                  trigger-only
+                  type="primary"
+                  size="small"
+                  tooltip-placement="bottom"
+                  data-test="create-position-btn"
+                  @trigger="openCreatePosition"
+                >
                   <svg class="org-btn-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M12 12h.01" />
                     <path d="M16 6V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2" />
@@ -427,7 +461,7 @@
                     <rect width="20" height="14" x="2" y="6" rx="2" />
                   </svg>
                   <span>{{ t("positions.create") }}</span>
-                </sdk-button>
+                </operation-button>
               </span>
             </div>
             <projection

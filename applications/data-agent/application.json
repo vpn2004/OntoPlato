@@ -33,9 +33,31 @@
       "pageKey": "app-data-agent-workbench-agents",
       "panelId": "builtin-product-agent-settings",
       "path": "/applications/app-data-agent-workbench/agents",
+      "inputs": {
+        "detailPath": {
+          "literal": "/applications/app-data-agent-workbench/agents/detail"
+        }
+      },
       "names": {
         "zh-CN": "智能体设置",
         "en": "Agent settings"
+      },
+      "pageComposer": "none"
+    },
+    {
+      "id": "data-agent-agent-detail-use",
+      "pageKey": "app-data-agent-workbench-agent-detail",
+      "panelId": "builtin-product-agent-detail",
+      "path": "/applications/app-data-agent-workbench/agents/detail",
+      "inMenu": false,
+      "inputs": {
+        "catalogPath": {
+          "literal": "/applications/app-data-agent-workbench/agents"
+        }
+      },
+      "names": {
+        "zh-CN": "智能体详情",
+        "en": "Agent detail"
       },
       "pageComposer": "none"
     },
@@ -54,6 +76,7 @@
   "initialOpenEntryIds": [
     "data-agent-workbench-use",
     "data-agent-agents-use",
+    "data-agent-agent-detail-use",
     "data-agent-dashboards-use"
   ],
   "theme": {

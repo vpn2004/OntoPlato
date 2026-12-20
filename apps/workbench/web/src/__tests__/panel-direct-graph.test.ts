@@ -161,9 +161,9 @@ function mountDirect(
       // A member's operations are its owners' (here a form's save of the chosen object); the data reads are the test's.
       if (request.operations) {
         const projection = projections[memberProjectionId(manifest, request.memberPath[0]!.member)]!;
-        return ready(Object.fromEntries(Object.entries(projection.operations ?? {}).flatMap(([name, { operation, target }]) =>
-          target && "input" in target && request.inputs[target.input]
-            ? [[name, { kind: "form.save", handlerRef: operation.id, label: "Save", effect: "write", target: { source: "input", input: target.input },
+        return ready(Object.fromEntries(Object.entries(projection.operations ?? {}).flatMap(([name, binding]) =>
+          "operation" in binding && binding.target && "input" in binding.target && request.inputs[binding.target.input]
+            ? [[name, { kind: "form.save", handlerRef: binding.operation.id, label: "Save", effect: "write", target: { source: "input", input: binding.target.input },
               inputSchema: {}, resultSchema: {}, batch: false }]]
             : [])));
       }
@@ -420,7 +420,11 @@ it("shows forbidden and error datum states on direct RecordGraph without pretend
   await vi.waitFor(() => expect(element.querySelector(".el-form-item__error")?.textContent).toContain("You do not have access to this"));
   expect(element.querySelector(".el-empty")).toBeNull();
 
-  nodesState.value = { status: "error", message: "Metadata service unavailable" };
+  nodesState.value = { status: "forbidden", reason: "Model read denied by policy" };
+  await nextTick();
+  expect(element.querySelector(".el-form-item__error")?.textContent).toContain("Model read denied by policy");
+
+  nodesState.value = { status: "error", error: { code: "PANEL_READ_FAILED", message: "Metadata service unavailable" } };
   await nextTick();
   expect(element.querySelector(".el-form-item__error")?.textContent).toContain("Metadata service unavailable");
 
@@ -452,6 +456,49 @@ it("shows forbidden and error datum states on direct RecordGraph without pretend
   });
   order.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   await vi.waitFor(() => expect(chooseScope).toHaveBeenCalledWith("/classNames", ["Order"]));
+});
+
+it("emits forbidden status and renders DataState on canvas RecordGraph when nodes read is forbidden", async () => {
+  const projections: Record<string, ProductProjection> = {
+    "model-graph": {
+      ...meta,
+      id: "model-graph",
+      name: "Model graph",
+      componentId: "@ontomato/sdk:RecordGraph",
+      inputs: {},
+      outputs: {},
+      config: { edgeEnds: { source: "/fromclass", target: "/toclass" } },
+      data: {
+        nodes: { source: typeSource(OBJECT_TYPE), read: "list", params: {} },
+        edges: { source: typeSource(RELATIONSHIP), read: "list", params: {} },
+      },
+    },
+  };
+  const manifest: PanelManifest = {
+    state: {},
+    members: {
+      graph: { target: { projectionId: "model-graph" } },
+    },
+  };
+  const ownerReason = "You do not have permission for this management operation.";
+  const { instance, element } = mountDirect(
+    manifest,
+    projections,
+    (request) => {
+      if (request.dataName === "nodes") return { status: "forbidden", reason: ownerReason };
+      return { status: "forbidden", reason: ownerReason };
+    },
+  );
+
+  await vi.waitFor(() => {
+    expect(instance.outputs.graph?.status).toBe("forbidden");
+    expect(instance.outputs.graph?.forbiddenReason).toBe(ownerReason);
+    const forbidden = element.querySelector("[data-graph-state='forbidden']");
+    expect(forbidden).not.toBeNull();
+    expect(forbidden!.textContent).toContain(ownerReason);
+  });
+  expect(element.querySelector(".sdk-object-graph-canvas-error")).toBeNull();
+  expect(element.querySelector(".el-empty")).toBeNull();
 });
 
 it("drives direct InstanceGraph through member reads with no resource adapters", async () => {
@@ -604,7 +651,7 @@ it("surfaces forbidden and error host read states on direct InstanceGraph withou
   expect(element.querySelector(".el-empty")).toBeNull();
   expect(element.querySelector(".mock-g6-canvas")).toBeNull();
 
-  response = { status: "error", message: "Ontology service failed" };
+  response = { status: "error", error: { code: "PANEL_READ_FAILED", message: "Ontology service failed" } };
   await instance.refreshObjects();
   await vi.waitFor(() => expect(element.querySelector("[data-graph-state='error']")?.textContent).toContain("Ontology service failed"));
   expect(element.querySelector(".el-empty")).toBeNull();
@@ -704,7 +751,7 @@ it("drives direct ObjectRelations through useMemberData with complete identities
     { "capability-relations": relationsProjection },
     (request) => {
       if (forbidNext) return { status: "forbidden" };
-      if (failNext) return { status: "error", message: "Upstream graph failed" };
+      if (failNext) return { status: "error", error: { code: "PANEL_READ_FAILED", message: "Upstream graph failed" } };
       const node = request.inputs.selected as { className: string; primaryKey: string };
       if (node.primaryKey === "act-1") {
         return ready({

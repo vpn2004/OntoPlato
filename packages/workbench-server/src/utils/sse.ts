@@ -15,9 +15,9 @@ export function createSseErrorEvent(error: unknown, timestamp: number = Date.now
   };
 }
 
-export function initializeSse(res: Response): void {
+export function initializeSse(res: Response, cacheControl = "no-cache, no-transform"): void {
   res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Cache-Control", cacheControl);
   res.setHeader("Connection", "keep-alive");
   res.setHeader("X-Accel-Buffering", "no");
 
@@ -38,9 +38,9 @@ export function writeSseError(res: Response, error: unknown): void {
 /** The HTTP response owns the lifetime of its periodic work and sources. */
 export function openSseResponse(
   res: Response,
-  { intervalMs, onInterval, release }: { intervalMs: number; onInterval(): void; release(): void },
+  { intervalMs, onInterval, release, cacheControl }: { intervalMs: number; onInterval(): void; release(): void; cacheControl?: string },
 ) {
-  initializeSse(res);
+  initializeSse(res, cacheControl);
   let closed = false;
   const timer = setInterval(onInterval, intervalMs);
   timer.unref();
@@ -61,8 +61,9 @@ export function writeUnavailableStream(res: Response): void {
     );
     res.end();
   } catch (error) {
-    logger.debug("Failed to close unavailable response stream", {
-      error: error instanceof Error ? error.message : String(error),
-    });
+    logger.debug(
+      "Failed to close unavailable response stream",
+      error instanceof Error ? error : new Error(String(error)),
+    );
   }
 }

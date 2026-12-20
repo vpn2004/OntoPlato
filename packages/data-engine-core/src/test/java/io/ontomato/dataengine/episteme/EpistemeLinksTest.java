@@ -25,6 +25,7 @@ class EpistemeLinksTest {
             "state", state, "start_offset", 6, "end_offset", 10);
     }
     private void setup() {
+        when(reads.query(eq(access), eq("document_relation"), any(), eq(10000))).thenReturn(new JSONArray());
         when(reads.liveObject(any(), any(), any())).thenReturn(JSONObject.of("properties", List.of(JSONObject.of("name", "name", "value", "Pump Two"))));
         when(reads.query(eq(access), eq("document"), any(), eq(10000))).thenReturn(JSONArray.of(JSONObject.of("id", "doc", "title", "Guide", "state", "active", "current_version_id", "v2")));
     }
@@ -87,6 +88,40 @@ class EpistemeLinksTest {
         assertEquals("v2", objects.getJSONObject(0).getJSONArray("mentions").getJSONObject(0).getString("versionId"));
         verify(reads).one(access, "space", "space");
     }
+    @Test void scenarioGraphKeepsAuthorizedDocumentsFromTheirOriginalSpaces() {
+        setup();
+        when(reads.one(access, "space", "scene")).thenReturn(JSONObject.of("scope_type", "scenario"));
+        when(reads.query(eq(access), eq("document"), any(), eq(10000))).thenReturn(JSONArray.of(
+            JSONObject.of("id", "doc", "space_id", "source", "title", "Guide", "state", "active", "current_version_id", "v2")));
+        when(reads.filteredPassages(eq(access), any())).thenReturn(List.of(passage("p", 0)));
+        when(reads.query(eq(access), eq("mention"), any(), eq(10000))).thenReturn(JSONArray.of(mention("one", "p", "confirmed")));
+
+        var graph = links.documentGraph(access, JSONObject.of("space_id", "scene"));
+
+        assertEquals("doc", graph.getJSONArray("documents").getJSONObject(0).getString("id"));
+        assertEquals("P-2", graph.getJSONArray("objects").getJSONObject(0).getString("objectId"));
+        verify(reads).query(access, "document", EpistemeReadService.eq("space_id", "scene"), 10000);
+    }
+
+    @Test void draftDocumentLinksIncludeManualRelationsWithoutExtractedEvidence() {
+        var source = JSONObject.of("id", "doc", "space_id", "space", "title", "Draft");
+        when(reads.one(access, "document", "doc")).thenReturn(source);
+        when(reads.one(access, "document", "other")).thenReturn(JSONObject.of("id", "other", "space_id", "space", "title", "Source"));
+        when(reads.query(eq(access), eq("document_relation"), any(), eq(10000))).thenReturn(JSONArray.of(
+            JSONObject.of("id", "link", "document_id", "doc", "target_document_id", "other", "kind", "references", "note", "Evidence")));
+        var result = links.documentLinks(access, JSONObject.of("document_id", "doc"));
+        assertTrue(result.getJSONArray("objects").isEmpty());
+        assertEquals("references", result.getJSONArray("relations").getJSONObject(0).getString("kind"));
+    }
+
+    @Test void chunkingRequiresBoundedIntegersAndSmallerOverlap() {
+        assertEquals(1600, EpistemeActions.chunkingOptions(null).getIntValue("maxLength"));
+        assertThrows(IllegalArgumentException.class, () -> EpistemeActions.chunkingOptions(JSONObject.of("maxLength", 200, "overlap", 200)));
+        assertThrows(IllegalArgumentException.class, () -> EpistemeActions.chunkingOptions(JSONObject.of("maxLength", 200.5)));
+        assertThrows(IllegalArgumentException.class, () -> EpistemeActions.chunkingOptions(JSONObject.of("maxLength", 20000)));
+        assertEquals(50, EpistemeActions.chunkingOptions(JSONObject.of("maxLength", 500, "overlap", 50)).getIntValue("overlap"));
+    }
+
     @Test void confirmingAMentionDoesNotAddAnAliasOrWriteBusinessData() {
         var jdbc = mock(org.springframework.jdbc.core.JdbcTemplate.class);
         var tx = mock(org.springframework.transaction.PlatformTransactionManager.class);

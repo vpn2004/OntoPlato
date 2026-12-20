@@ -140,6 +140,20 @@ it("saves through the owner's operation, marks the fields the owner refused, and
     input: { values: { name: "t-1", note: "x" }, revision: 3, submittedFields: ["/note"] },
   } }]);
   await vi.waitFor(() => expect(element.querySelector('[data-field="/note"] .el-form-item__error')?.textContent).toBe("A note is a sentence"));
+  expect(document.querySelector(".el-message")).toBeNull();
+
+  // Any coded owner refusal without field errors goes to the top platform message instead of rendering inline in the form.
+  const domainAdminMessage = "内置域管理员不能加入其他域。";
+  setOutcome({ kind: "refusal", code: "MEMBER_DOMAIN_ADMIN_ELSEWHERE", message: domainAdminMessage });
+  await expect(instance.invoke("form.save")).rejects.toThrow(domainAdminMessage);
+  await vi.waitFor(() => {
+    const messages = [...document.querySelectorAll(".el-message")].map((entry) => entry.textContent?.trim());
+    expect(messages).toContain(domainAdminMessage);
+  });
+  expect(element.querySelector(".sdk-owner-form-refusal")).toBeNull();
+  await vi.waitFor(() => {
+    expect(element.querySelector('[data-field="/note"] .el-form-item__error')?.textContent?.trim() ?? "").toBe("");
+  });
 
   setOutcome({ kind: "success", data: {}, affected: { objects: [task("t-1")], objectTypes: [TRIGGER] } });
   const before = reads.filter((read) => read.dataName === "form").length;
@@ -183,7 +197,7 @@ it("runs run-now through the owner's operation for the selected task, and says w
 
 it("shows no permission and the owner's reason in the product's one presentation", async () => {
   const { element } = open((request) => (request.dataName === "form"
-    ? { status: "forbidden" } : { status: "error", message: "The task service did not answer" }), { selectedTask: task("t-1") });
+    ? { status: "forbidden" } : { status: "error", error: { code: "PANEL_READ_FAILED", message: "The task service did not answer" } }), { selectedTask: task("t-1") });
   await vi.waitFor(() => {
     expect(element.textContent).toContain("You do not have access to this");
     expect(element.querySelector(".sdk-operation-button [role=alert]")?.textContent).toBe("The task service did not answer");

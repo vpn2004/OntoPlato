@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { AGENT_EXECUTION_HEADER } from "@ontomato/contracts/agent-runtime-business-callbacks";
+import { EXECUTION_CONTEXT_HEADER, PREVIEW_WRITE_FORBIDDEN, previewExecutionContextHeader } from "@ontomato/contracts/execution-context";
 import type { CatalogApplication } from "@ontomato/contracts/platform-identity";
 import { appBuilderRouter } from "../app-builder";
 import { overrideContentPaths } from "../../../content/layout";
@@ -137,5 +139,31 @@ it("hands a CLI source tree to the application's builder publish", async () => {
   );
   expect((await publish("builtin", { files })).status).toBe(400);
   expect((await publish("app-demo", { files, message: "extra" })).status).toBe(400);
+  expect(publishApplicationSourceFiles).toHaveBeenCalledTimes(1);
+
+  const previewPublish = await realFetch(`${base}/api/app-builder/projects/app-demo/publish-source`, {
+    method: "POST",
+    headers: {
+      tk: "synthetic-token",
+      "Content-Type": "application/json",
+      [EXECUTION_CONTEXT_HEADER]: previewExecutionContextHeader,
+      [AGENT_EXECUTION_HEADER]: fixture.builderSession,
+    },
+    body: JSON.stringify({ files }),
+  });
+  expect(previewPublish.status).toBe(422);
+  expect(await previewPublish.json()).toMatchObject({ error: { code: PREVIEW_WRITE_FORBIDDEN } });
+
+  const agentPublish = await realFetch(`${base}/api/app-builder/projects/app-demo/publish-source`, {
+    method: "POST",
+    headers: {
+      tk: "synthetic-token",
+      "Content-Type": "application/json",
+      [AGENT_EXECUTION_HEADER]: fixture.builderSession,
+    },
+    body: JSON.stringify({ files }),
+  });
+  expect(agentPublish.status).toBe(403);
+  expect(await agentPublish.json()).toMatchObject({ error: { code: "FORBIDDEN" } });
   expect(publishApplicationSourceFiles).toHaveBeenCalledTimes(1);
 });

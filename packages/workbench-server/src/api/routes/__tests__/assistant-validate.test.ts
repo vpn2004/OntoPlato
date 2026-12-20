@@ -7,9 +7,14 @@ import { AGENT_DEFINITION } from "@ontomato/contracts/platform-object-types";
 import { errorHandler } from "../../middleware/error-handler";
 import { HttpError } from "../../../utils/errors";
 
-const mocks = vi.hoisted(() => ({ model: vi.fn(), skills: vi.fn(), references: vi.fn(),
-  grant: vi.fn(), canEdit: vi.fn(), setting: vi.fn(), options: vi.fn(), skillView: vi.fn(), hiddenSkills: vi.fn(), visibleSkills: vi.fn(), prepare: vi.fn(), agent: vi.fn(), pool: vi.fn(), choices: vi.fn(), firstPublicationOptions: vi.fn() }));
+const mocks = vi.hoisted(() => ({ model: vi.fn(), engineCatalog: vi.fn(), validateEngine: vi.fn(), skills: vi.fn(), references: vi.fn(),
+  grant: vi.fn(), save: vi.fn(), canEdit: vi.fn(), setting: vi.fn(), options: vi.fn(), skillView: vi.fn(), hiddenSkills: vi.fn(), visibleSkills: vi.fn(), prepare: vi.fn(), agent: vi.fn(), pool: vi.fn(), choices: vi.fn(), knowledgeSpaces: vi.fn(), firstPublicationOptions: vi.fn() }));
 vi.mock("../../../platform/agent-runtime/model-selection", () => ({ validateModelSelection: mocks.model }));
+vi.mock("../../../platform/agent-runtime/engine-selection", async (original) => ({
+  ...await original<typeof import("../../../platform/agent-runtime/engine-selection")>(),
+  readEngineCatalog: mocks.engineCatalog,
+  validateEngineSelection: mocks.validateEngine,
+}));
 vi.mock("../../../services/assistant/skills", () => ({
   readAssistantSkillView: mocks.skillView,
   hasHiddenAssistantSkillRefs: mocks.hiddenSkills,
@@ -20,16 +25,16 @@ vi.mock("../../../services/assistant/skill-references", () => ({ resolveAssistan
 vi.mock("../../../services/assistant/execution-setting", () => ({ validateExecutionSetting: mocks.setting, prepareExecutionSetting: mocks.prepare, readExecutionOptions: mocks.options }));
 vi.mock("../../../services/assistant/store", () => ({ assistantStore: { agent: mocks.agent } }));
 vi.mock("../../../services/assistant/model-panel-form", async original => ({
-  ...await original<typeof import("../../../services/assistant/model-panel-form")>(), readModelChoices: mocks.choices,
+  ...await original<typeof import("../../../services/assistant/model-panel-form")>(),
+  readModelChoices: mocks.choices,
+  readKnowledgeSpaceOptions: mocks.knowledgeSpaces,
 }));
 vi.mock("../../../infrastructure/postgres", () => ({ getPostgresPool: mocks.pool }));
 vi.mock("../../../services/skills/operations", () => ({ withDomainSkills: async (_domain: string, work: () => Promise<unknown>) => work() }));
 vi.mock("../../../services/assistant/authorization", () => ({
   requireAgent: mocks.grant,
   agentAllowed: mocks.canEdit,
-  requireAgentCreation: async ({ token }: { token?: string }) => {
-    if (token === "bob") throw new HttpError(403, "Denied", "CREATE_FORBIDDEN");
-  },
+  requireAgentCreation: mocks.save,
 }));
 vi.mock("../../../services/product-governance/authorization", async original => ({
   ...await original<typeof import("../../../services/product-governance/authorization")>(),
@@ -52,7 +57,16 @@ const defaultFirstPublicationOptions = {
   policies: [],
 };
 beforeEach(() => {
+  mocks.engineCatalog.mockResolvedValue({
+    defaultEngine: "pi",
+    engines: [
+      { id: "pi", displayName: "PI" },
+      { id: "codex", displayName: "Codex" },
+    ],
+  });
+  mocks.validateEngine.mockResolvedValue(undefined);
   mocks.choices.mockResolvedValue({ options: [followChoice] });
+  mocks.knowledgeSpaces.mockResolvedValue([]);
   mocks.firstPublicationOptions.mockResolvedValue(defaultFirstPublicationOptions);
   mocks.skillView.mockResolvedValue({});
   mocks.canEdit.mockResolvedValue(true);
@@ -63,6 +77,9 @@ const servers: Server[] = [];
 afterEach(async () => {
   for (const server of servers.splice(0)) await new Promise<void>((resolve) => server.close(() => resolve()));
   vi.resetAllMocks();
+  mocks.save.mockImplementation(async ({ token }: { token?: string }) => {
+    if (token === "bob") throw new HttpError(403, "Denied", "MANAGEMENT_FORBIDDEN");
+  });
 });
 const createDraftTarget = { objectType: AGENT_DEFINITION };
 const form = { name: "Agent", description: "", icon: null, enabled: true, systemPrompt: "Prompt", skills: [] };
@@ -292,6 +309,7 @@ it("opens a view-only object form without menu permission and refuses edit valid
   expect(opened.fields.every((field: { readOnly: boolean }) => field.readOnly)).toBe(true);
   expect(mocks.grant).toHaveBeenCalledWith(expect.any(Object), "VIEW", expect.objectContaining({ token: "bob" }));
 
+  mocks.save.mockResolvedValueOnce(undefined);
   mocks.grant.mockRejectedValueOnce(new HttpError(403, "Product edit Grant required", "PRODUCT_FORBIDDEN"));
   const denied = await request({ target: { ...createDraftTarget, id }, form }, "bob");
   expect(denied.status).toBe(403);

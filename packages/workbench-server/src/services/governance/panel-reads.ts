@@ -1,6 +1,9 @@
+import { policyConfigurationValuesSchema, policyEntryTreeSchema, type PolicyEntryTree } from "@ontomato/contracts/policy-configuration";
+import { isBuiltinProductId } from "@ontomato/contracts/product-record-id";
 import { z } from "zod";
 import { panelFormDescriptionSchema, panelOptionListSchema, panelRecordQuerySchema, type PanelOptionList } from "@ontomato/contracts/panel-projection";
 import type { RuntimeJsonObject } from "@ontomato/contracts/agent-runtime-values";
+import { tForLocale } from "../../i18n";
 import { config } from "../../config/application";
 import type { AssistantCredentials } from "../../platform/agent-runtime/runtime";
 import { backendPost, buildBackendHeaders } from "../../utils/backend-client";
@@ -8,7 +11,7 @@ import { HttpError } from "../../utils/errors";
 import type { ProductOwner } from "../product-governance/service-authentication";
 import { ownerEnvelopeSchema, ownerWriteFailure } from "../product-panels/data-query-operations";
 import type { OwnerReadResult } from "../platform-ontology/owners";
-import { listPolicyEntriesWithAccess, policyFormEntryFacts, readPolicyListEntryGaps } from "./policy-access";
+import { entryDependenciesSchema, listPolicyEntriesWithAccess, policyFormEntryFacts, readPolicyListEntryGaps } from "./policy-access";
 
 /*
  * The governance owner access that panel operations still need outside the registered reads: policy-form entry usage
@@ -41,13 +44,72 @@ function governanceOwner(viewer: AssistantCredentials) {
   };
 }
 
-const policyFormFacts = z.object({ form: panelFormDescriptionSchema, entryRoots: z.unknown().optional() });
+const policyFormFacts = z.object({
+  form: panelFormDescriptionSchema,
+  entryRoots: z.unknown().optional(),
+  entryDependencies: entryDependenciesSchema.optional(),
+}).refine(
+  data => (data.entryRoots === undefined) === (data.entryDependencies === undefined),
+  "entryRoots and entryDependencies must be returned together from the same snapshot",
+);
+const grantVocabularySchema = z.array(z.object({
+  kinds: z.array(z.object({ kind: z.string(), label: z.string() })),
+}));
 
-export async function presentPolicyForm(payload: unknown, domainId: string, locale?: string) {
-  const { form, entryRoots } = policyFormFacts.parse(payload);
-  if (entryRoots === undefined) return form;
-  const { entryUsage, entryAccess } = await policyFormEntryFacts(domainId, entryRoots, locale);
-  return { ...form, values: { ...form.values, entryUsage, entryAccess } };
+export async function presentPolicyForm(payload: unknown, locale?: string) {
+  const { form, entryRoots, entryDependencies } = policyFormFacts.parse(payload);
+  if (entryRoots === undefined || entryDependencies === undefined) return form;
+  const { objectCatalog } = policyConfigurationValuesSchema.required({ objectCatalog: true }).parse(form.values);
+  const grantVocabulary = grantVocabularySchema.parse(form.values.grantVocabulary);
+  const { entryUsage, entryAccess } = policyFormEntryFacts(entryRoots, entryDependencies, objectCatalog, locale);
+  const kindLabels = new Map(
+    grantVocabulary.flatMap(tab => tab.kinds.map(item => [item.kind, item.label] as const)),
+  );
+  const catalog = new Map(objectCatalog.map(object => [JSON.stringify([object.kind, object.id]), object]));
+  type EntryTreeApplication = Omit<PolicyEntryTree["applications"][number], "entries"> & { entries: unknown[] };
+  const applications = new Map<string, EntryTreeApplication>();
+  for (const entry of entryAccess.entries) {
+    const application = applications.get(entry.appId) ?? { id: entry.appId, label: entry.appLabel, entries: [] };
+    applications.set(entry.appId, application);
+    application.entries.push({
+      id: entry.entryId,
+      label: entry.label,
+      granted: entry.granted,
+      objects: entry.objects.map(object => {
+        const row = catalog.get(JSON.stringify([object.kind, object.id]));
+        const missing = object.missingTarget && {
+          layer: ["PANEL", "PROJECTION", "COMPONENT"].includes(object.kind) ? "PRODUCT" : "CAPABILITY",
+          kind: object.kind,
+          kindLabel: kindLabels.get(object.kind),
+          id: object.id,
+          label: object.label,
+          builtin: isBuiltinProductId(object.id) || object.id.startsWith("preset:"),
+          field: "",
+          levels: [],
+        };
+        const restriction = object.missingTarget
+          ? tForLocale(locale, "panels.favorite.objectUnavailable") : object.restriction;
+        return {
+          ...(missing || row),
+          requiredVerb: object.verb,
+          grantedTier: object.grantedTier,
+          grantable: object.grantable,
+          gap: !object.alreadyGranted,
+          ...(restriction !== undefined && { restriction }),
+          ...(object.existingScopes !== undefined && { existingScopes: object.existingScopes }),
+          ...(object.targetClass !== undefined && { targetClass: object.targetClass }),
+          ...(object.targetKeyField !== undefined && { targetKeyField: object.targetKeyField }),
+        };
+      }),
+
+    });
+  }
+  const entryTree = policyEntryTreeSchema.parse({
+    canManage: entryAccess.canManage,
+    manageRefusal: entryAccess.manageRefusal,
+    applications: [...applications.values()],
+  });
+  return { ...form, values: { ...form.values, entryUsage, entryTree } };
 }
 
 export async function presentPolicyQuery(payload: unknown, viewer: AssistantCredentials, domainId: string) {

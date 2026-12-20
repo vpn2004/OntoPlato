@@ -8,7 +8,6 @@ import { displayQuestions, shellContextKey, shellQuestions, type ShellContext } 
 import { displayLink, type ConversationDisplay } from "../conversation-display";
 import { conversationStreamShell, pageSessionStream } from "../session-run-notices";
 import type { ComposerEntry } from "../page-composer-entry";
-import { latestReportPathInConversation } from "../shortcuts";
 import { registeredConversationItems } from "../view";
 import type {
   ArtifactRendererOverride,
@@ -35,11 +34,15 @@ const props = withDefaults(
     display?: () => ConversationDisplay | null;
     pageLinks?: ShellContext["pageLink"];
     collapsed?: boolean;
+    showStarterPrompts?: boolean;
     greeting?: string;
     description?: string;
     entry?: ComposerEntry | null;
     feedback?: ShellFeedbackPort;
     panelOperations?: ShellPanelOperationsPort;
+    overlayRoot?: HTMLElement | null;
+    overlayOpen?: boolean;
+    draftScope: string;
     customInput?: (text: string) => boolean;
     artifactRenderers?: readonly ArtifactRendererOverride[];
     inlineArtifactAlreadyShown?: ShellContext["inlineArtifactAlreadyShown"];
@@ -62,9 +65,6 @@ watch(display, (current, _, onCleanup) => {
 }, { immediate: true });
 
 const items = computed(() => registeredConversationItems(props.conversation));
-const latestReportPath = computed(() =>
-  latestReportPathInConversation(props.conversation.messages, props.conversation.artifacts),
-);
 const artifactRevision = ref(0);
 watch(() => props.conversation.artifacts.map((artifact) => artifact.id).join(":"), () => {
   artifactRevision.value++;
@@ -155,11 +155,13 @@ provide(shellContextKey, {
 
 <template>
   <div class="agent-chat" :class="{ collapsed }">
+    <div v-if="!collapsed" data-application-identity-host="conversation" />
     <div v-if="slots['conversation-empty'] && unstarted && !collapsed" class="conversation-empty">
       <slot name="conversation-empty" />
     </div>
     <ShellConversation
       v-else
+      v-model:draft="draft"
       :items="items"
       :session-id="conversation.sessionId"
       :agent="agent"
@@ -171,17 +173,20 @@ provide(shellContextKey, {
       :history-revision="conversation.historyRevision"
       :send-error="conversation.sendError"
       :pending-input="conversation.pendingInput"
+      :pending-input-answer="conversation.pendingInputAnswer"
       :custom-input="slots.input ? customInput : undefined"
       :busy="conversation.busy"
       :sending="conversation.sending"
       :feedback="feedback"
       :collapsed="collapsed"
+      :show-starter-prompts="showStarterPrompts"
       :greeting="greeting"
       :description="description"
       :entry="entry"
+      :overlay-root="overlayRoot"
+      :overlay-open="overlayOpen"
+      :draft-scope="draftScope"
       :question-dock="display()?.questionDock.value"
-      :latest-report-path="latestReportPath"
-      v-model:draft="draft"
       @expand="emit('expand')"
       @send="actions.send"
       @stop="actions.cancel"

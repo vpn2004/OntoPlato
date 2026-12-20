@@ -43,6 +43,13 @@
           "type": "boolean"
         },
         "default": false
+      },
+      "publishDialog": {
+        "type": {
+          "kind": "scalar",
+          "type": "boolean"
+        },
+        "default": false
       }
     },
     "members": {
@@ -56,6 +63,19 @@
           "subtitle": ""
         },
         "id": "builtin-product-9a4e1c2b-7f05-4d8a-9c31-6e2b4d8f1a08"
+      },
+      "managedNotice": {
+        "component": "InfoBanner",
+        "target": "selected",
+        "data": {
+          "record": "record"
+        },
+        "config": {
+          "tone": "info",
+          "field": "managedReason",
+          "hideWhenEmpty": true
+        },
+        "id": "builtin-product-9a4e1c2b-7f05-4d8a-9c31-6e2b4d8f1a25"
       },
       "runtimeSummary": {
         "component": "ObjectSummary",
@@ -165,6 +185,29 @@
         "name": "应用详情 · 复制应用表单",
         "description": "基于当前应用的允许复制入口声明与面板引用创建应用副本。",
         "id": "builtin-product-9a4e1c2b-7f05-4d8a-9c31-6e2b4d8f1a22"
+      },
+      "publishForm": {
+        "component": "ObjectForm",
+        "type": "platform:Application",
+        "data": {
+          "createForm": {
+            "read": "builderPublishForm",
+            "params": {
+              "appId": {
+                "state": "selected",
+                "field": "primaryKey"
+              }
+            }
+          }
+        },
+        "operation": "applications.publishBuilderSource",
+        "config": {
+          "actions": "footer",
+          "submitLabel": "action.publish"
+        },
+        "name": "应用详情 · 发布应用表单",
+        "description": "与应用构建共用同一属主描述发布表单与发布操作，选择已提交版本发布当前应用。",
+        "id": "builtin-product-9a4e1c2b-7f05-4d8a-9c31-6e2b4d8f1a24"
       },
       "save": {
         "component": "ObjectForm",
@@ -296,6 +339,16 @@
         },
         "id": "builtin-product-9a4e1c2b-7f05-4d8a-9c31-6e2b4d8f1a04"
       },
+      "entryPanelPicker": {
+        "component": "ReferencePicker",
+        "name": "Entry panel picker",
+        "description": "Searches and selects a usable panel in this domain for the entry's panelId field.",
+        "type": "platform:ProductPanel",
+        "data": {
+          "options": "options"
+        },
+        "id": "builtin-product-9a4e1c2b-7f05-4d8a-9c31-6e2b4d8f1a23"
+      },
       "entriesForm": {
         "component": "ObjectForm",
         "target": "selected",
@@ -346,6 +399,7 @@
                 "id": "openPanel",
                 "labelKey": "assets.openPanelShort",
                 "tone": "primary",
+                "openEntryPath": "/ontology/panels/detail",
                 "when": {
                   "field": "accessible",
                   "equals": true
@@ -405,11 +459,19 @@
         "component": "ObjectPermissions",
         "target": "selected",
         "data": {
-          "detail": "objectPermissions"
+          "detail": "objectPermissions",
+          "members": {
+            "type": "platform:User",
+            "read": "memberOptions"
+          }
         },
         "operations": {
           "change": {
             "operation": "permissionPolicies.changeObjectPermission",
+            "type": "platform:PermissionPolicy"
+          },
+          "coauthors": {
+            "operation": "objectCoauthors.update",
             "type": "platform:PermissionPolicy"
           }
         },
@@ -425,6 +487,7 @@
         "panel.name": "应用详情",
         "action.back": "返回应用",
         "action.openApp": "打开应用",
+        "action.publish": "发布",
         "action.copy": "复制",
         "action.retry": "重试",
         "action.edit": "编辑",
@@ -437,6 +500,7 @@
         "detail.readonlyTitle": "应用信息",
         "detail.declarationJson": "完整公开声明（JSON）",
         "copy.title": "复制应用",
+        "publish.title": "发布应用",
         "copy.suffix": "{name}（副本）",
         "tab.identity": "基本信息",
         "tab.entries": "入口",
@@ -474,7 +538,7 @@
         "notify.copied": "已复制并创建新应用。",
         "notify.deleted": "应用已删除。",
         "permissions.entryAccessTitle": "入口准入",
-        "permissions.entryAccessHint": "谁能打开这个应用的各个入口由入口与对象权限策略决定；上方仅管理应用本身的编辑权限。",
+        "permissions.entryAccessHint": "作者与共同作者默认可进入本应用的全部入口，其他成员能否打开各入口由入口与对象权限策略决定；上方仅管理应用本身的编辑权限。",
         "permissions.manageEntries": "管理入口授权",
         "permissions.allPolicies": "全部权限策略"
       },
@@ -482,6 +546,7 @@
         "panel.name": "Application detail",
         "action.back": "Back to applications",
         "action.openApp": "Open application",
+        "action.publish": "Publish",
         "action.copy": "Copy",
         "action.retry": "Retry",
         "action.edit": "Edit",
@@ -494,6 +559,7 @@
         "detail.readonlyTitle": "Application details",
         "detail.declarationJson": "Full public declaration (JSON)",
         "copy.title": "Copy application",
+        "publish.title": "Publish application",
         "copy.suffix": "{name} (Copy)",
         "tab.identity": "Basics",
         "tab.entries": "Entries",
@@ -531,7 +597,7 @@
         "notify.copied": "Application copied.",
         "notify.deleted": "Application deleted.",
         "permissions.entryAccessTitle": "Entry admission",
-        "permissions.entryAccessHint": "Who can open this application's entries is governed by entry-and-object permission policies; the section above manages edit access to the application itself.",
+        "permissions.entryAccessHint": "Authors and coauthors can always enter all entries of this application, while access for other members is governed by entry-and-object permission policies; the section above manages edit access to the application itself.",
         "permissions.manageEntries": "Manage entry grants",
         "permissions.allPolicies": "All permission policies"
       },
@@ -539,6 +605,7 @@
         "panel.name": "應用詳情",
         "action.back": "返回應用",
         "action.openApp": "開啟應用",
+        "action.publish": "發布",
         "action.copy": "複製",
         "action.retry": "重試",
         "action.edit": "編輯",
@@ -551,6 +618,7 @@
         "detail.readonlyTitle": "應用資訊",
         "detail.declarationJson": "完整公開聲明（JSON）",
         "copy.title": "複製應用",
+        "publish.title": "發布應用",
         "copy.suffix": "{name}（副本）",
         "tab.identity": "基本資訊",
         "tab.entries": "入口",
@@ -588,7 +656,7 @@
         "notify.copied": "已複製並建立新應用。",
         "notify.deleted": "應用已刪除。",
         "permissions.entryAccessTitle": "入口准入",
-        "permissions.entryAccessHint": "誰能開啟這個應用的各個入口由入口與物件權限策略決定；上方僅管理應用本身的編輯權限。",
+        "permissions.entryAccessHint": "作者與共同作者預設可進入本應用的全部入口，其他成員能否開啟各入口由入口與物件權限策略決定；上方僅管理應用本身的編輯權限。",
         "permissions.manageEntries": "管理入口授權",
         "permissions.allPolicies": "全部權限策略"
       },
@@ -596,6 +664,7 @@
         "panel.name": "アプリ詳細",
         "action.back": "アプリ一覧に戻る",
         "action.openApp": "アプリを開く",
+        "action.publish": "公開",
         "action.copy": "複製",
         "action.retry": "再試行",
         "action.edit": "編集",
@@ -608,6 +677,7 @@
         "detail.readonlyTitle": "アプリ情報",
         "detail.declarationJson": "公開宣言の全文（JSON）",
         "copy.title": "アプリを複製",
+        "publish.title": "アプリを公開",
         "copy.suffix": "{name}（コピー）",
         "tab.identity": "基本情報",
         "tab.entries": "入口",
@@ -645,7 +715,7 @@
         "notify.copied": "アプリを複製しました。",
         "notify.deleted": "アプリを削除しました。",
         "permissions.entryAccessTitle": "エントリ利用権限",
-        "permissions.entryAccessHint": "このアプリの各エントリを開ける対象はエントリとオブジェクト権限ポリシーで管理されます。上の表はアプリ自体の編集権限のみを対象とします。",
+        "permissions.entryAccessHint": "作成者と共同作成者はこのアプリの全エントリに常にアクセスでき、その他のメンバーのアクセスはエントリとオブジェクト権限ポリシーで管理されます。上の表はアプリ自体の編集権限のみを対象とします。",
         "permissions.manageEntries": "エントリ権限を管理",
         "permissions.allPolicies": "すべての権限ポリシー"
       },
@@ -653,6 +723,7 @@
         "panel.name": "تفاصيل التطبيق",
         "action.back": "العودة إلى التطبيقات",
         "action.openApp": "فتح التطبيق",
+        "action.publish": "نشر",
         "action.copy": "نسخ",
         "action.retry": "إعادة المحاولة",
         "action.edit": "تحرير",
@@ -665,6 +736,7 @@
         "detail.readonlyTitle": "معلومات التطبيق",
         "detail.declarationJson": "التعريف العام الكامل (JSON)",
         "copy.title": "نسخ التطبيق",
+        "publish.title": "نشر التطبيق",
         "copy.suffix": "{name} (نسخة)",
         "tab.identity": "المعلومات الأساسية",
         "tab.entries": "المداخل",
@@ -702,7 +774,7 @@
         "notify.copied": "تم نسخ التطبيق.",
         "notify.deleted": "تم حذف التطبيق.",
         "permissions.entryAccessTitle": "إذن الدخول إلى المداخل",
-        "permissions.entryAccessHint": "يُحدَّد من يمكنه فتح مداخل هذا التطبيق عبر سياسات المداخل والكائنات؛ القسم أعلاه يدير صلاحية تحرير التطبيق نفسه فقط.",
+        "permissions.entryAccessHint": "يمكن للمؤلفين والمؤلفين المشاركين الدخول دائمًا إلى جميع مداخل هذا التطبيق، بينما يُحدَّد وصول بقية الأعضاء عبر سياسات المداخل والكائنات؛ القسم أعلاه يدير صلاحية تحرير التطبيق نفسه فقط.",
         "permissions.manageEntries": "إدارة صلاحيات المداخل",
         "permissions.allPolicies": "جميع سياسات الصلاحيات"
       },
@@ -710,6 +782,7 @@
         "panel.name": "Détails de l'application",
         "action.back": "Retour aux applications",
         "action.openApp": "Ouvrir l'application",
+        "action.publish": "Publier",
         "action.copy": "Copier",
         "action.retry": "Réessayer",
         "action.edit": "Modifier",
@@ -722,6 +795,7 @@
         "detail.readonlyTitle": "Informations sur l'application",
         "detail.declarationJson": "Déclaration publique complète (JSON)",
         "copy.title": "Copier l'application",
+        "publish.title": "Publier l'application",
         "copy.suffix": "{name} (copie)",
         "tab.identity": "Informations générales",
         "tab.entries": "Entrées",
@@ -759,7 +833,7 @@
         "notify.copied": "Application copiée.",
         "notify.deleted": "Application supprimée.",
         "permissions.entryAccessTitle": "Accès aux entrées",
-        "permissions.entryAccessHint": "L'accès aux entrées de cette application est régi par les stratégies d'entrées et d'objets ; la section ci-dessus gère uniquement les droits d'édition de l'application.",
+        "permissions.entryAccessHint": "Les auteurs et coauteurs peuvent toujours accéder à toutes les entrées de cette application, tandis que l'accès des autres membres est régi par les stratégies d'entrées et d'objets ; la section ci-dessus gère uniquement les droits d'édition de l'application.",
         "permissions.manageEntries": "Gérer les droits d'entrée",
         "permissions.allPolicies": "Toutes les stratégies"
       },
@@ -767,6 +841,7 @@
         "panel.name": "Anwendungsdetails",
         "action.back": "Zurück zu Anwendungen",
         "action.openApp": "Anwendung öffnen",
+        "action.publish": "Veröffentlichen",
         "action.copy": "Kopieren",
         "action.retry": "Erneut versuchen",
         "action.edit": "Bearbeiten",
@@ -779,6 +854,7 @@
         "detail.readonlyTitle": "Anwendungsinformationen",
         "detail.declarationJson": "Vollständige öffentliche Deklaration (JSON)",
         "copy.title": "Anwendung kopieren",
+        "publish.title": "Anwendung veröffentlichen",
         "copy.suffix": "{name} (Kopie)",
         "tab.identity": "Grunddaten",
         "tab.entries": "Einstiege",
@@ -816,7 +892,7 @@
         "notify.copied": "Anwendung kopiert.",
         "notify.deleted": "Anwendung gelöscht.",
         "permissions.entryAccessTitle": "Einstiegsfreigabe",
-        "permissions.entryAccessHint": "Wer die Einstiege dieser Anwendung öffnen darf, wird über Einstiegs- und Objektrichtlinien gesteuert; der Bereich oben verwaltet nur die Bearbeitungsrechte der Anwendung selbst.",
+        "permissions.entryAccessHint": "Autorinnen, Autoren und Mitwirkende können jederzeit alle Einstiege dieser Anwendung öffnen, während der Zugriff anderer Mitglieder über Einstiegs- und Objektrichtlinien gesteuert wird; der Bereich oben verwaltet nur die Bearbeitungsrechte der Anwendung selbst.",
         "permissions.manageEntries": "Einstiegsrechte verwalten",
         "permissions.allPolicies": "Alle Berechtigungsrichtlinien"
       },
@@ -824,6 +900,7 @@
         "panel.name": "Dettagli applicazione",
         "action.back": "Torna alle applicazioni",
         "action.openApp": "Apri applicazione",
+        "action.publish": "Pubblica",
         "action.copy": "Copia",
         "action.retry": "Riprova",
         "action.edit": "Modifica",
@@ -836,6 +913,7 @@
         "detail.readonlyTitle": "Informazioni sull'applicazione",
         "detail.declarationJson": "Dichiarazione pubblica completa (JSON)",
         "copy.title": "Copia applicazione",
+        "publish.title": "Pubblica applicazione",
         "copy.suffix": "{name} (copia)",
         "tab.identity": "Informazioni di base",
         "tab.entries": "Ingressi",
@@ -873,7 +951,7 @@
         "notify.copied": "Applicazione copiata.",
         "notify.deleted": "Applicazione eliminata.",
         "permissions.entryAccessTitle": "Accesso alle voci",
-        "permissions.entryAccessHint": "Chi può aprire le voci di questa applicazione è gestito dalle policy di voci e oggetti; la sezione sopra gestisce solo i permessi di modifica dell'applicazione.",
+        "permissions.entryAccessHint": "Autori e coautori possono sempre accedere a tutte le voci di questa applicazione, mentre l'accesso degli altri membri è gestito dalle policy di voci e oggetti; la sezione sopra gestisce solo i permessi di modifica dell'applicazione.",
         "permissions.manageEntries": "Gestisci permessi voci",
         "permissions.allPolicies": "Tutte le policy"
       }

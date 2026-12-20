@@ -7,7 +7,7 @@ This page is for OntoPlato developers, covering the repository layout, local dev
 - `apps/`: final application entry points (`workbench`, `data-engine`, `agent-runtime`, `gateway`, `praxis`).
 - `packages/`: shared TypeScript, Vue, and Java packages (backend `workbench-server`, `agent-runtime`, `data-engine-core`, `data-adapters/*` including `m3`, `skill-scripts`, plus layered frontend and product-layer packages `contracts`, `design-tokens`, `markdown`, `platform-auth`, `platform-core`, `foundation-ui`, `agent-shell-ui`, `panel-runtime`, `apps-sdk`, `platform-shell`, `platform-web`, `builtin-panels`, and `platform-admin`).
 - `applications/`: built-in application sources (`data-agent`).
-- `skills/`: all 20 bilingual built-in `ontoplato-*` skills (`skills/zh/` and `skills/en/`).
+- `skills/`: bilingual built-in `ontoplato-*` skills (`skills/zh/` and `skills/en/`; see `skills/README.md` for the full catalog).
 - `deploy/`: public Docker Compose orchestration, `.env.example`, `initdb.sh`, `prepare-env.py`, and `runtime_policy.py`.
 - `docker/` and `dev/`: container build Dockerfiles and local development Compose files.
 
@@ -19,7 +19,7 @@ Local build aliases are `workbench:deploy-<arch>`, `data-engine:deploy-<arch>`, 
 
 The build host needs Node.js 24+, Git, Make, and Docker with Buildx. `ARCH` defaults to the host architecture, and `PROMPT_LANG` (default `en`, supporting `zh` or `en`) selects the Java prompt language. Base image digests and pnpm versions are pinned in each Dockerfile. Host-level build arguments `DEBIAN_MIRROR`, `DEBIAN_SECURITY_MIRROR`, and `PIP_INDEX_URL` remain supported: when a Debian mirror is set, the build installs packages from it and restores the base image's original sources afterward, automatically falling back once to the original sources on failure; leave them empty to use official sources directly. `GITHUB_DOWNLOAD_PROXIES` optionally accepts space-separated URL prefixes tried in order before GitHub when `agent-runtime` downloads pinned Codex and nsjail binaries; every download is still verified against its locked SHA256.
 
-CI publishes final images: pushes to `develop` publish the moving `dev` tag; `v<major>.<minor>.<patch>-rc.<N>` tags on `release/*` publish fixed `<version>` and moving `rc` tags (without touching `main` or `latest`); formal `v<major>.<minor>.<patch>` tags on `main` (fast-forwarded from `release/<major>.<minor>`) publish fixed `<version>` and moving `latest` tags. Other `v*` tag shapes do not publish images. PRs targeting `develop`, `release/*`, or `main` run checks only without publishing images (see `.github/workflows/pr-checks.yml`). GitHub Runners maintain BuildKit cache via `BUILD_CACHE_REF` in a dedicated cache package (`ghcr.io/ontomato-ai/ontoplato-build-cache`): one `<image>-<arch>` ref per image and architecture, read/write with `mode=max` on mainline and release tags and read-only (`BUILD_CACHE_READ_ONLY=true`) on rehearsal branches so intermediate layers are reused on fresh runners. `make build` never pushes images.
+See [Build and release](build-and-release.md) for branch and tag rules. GitHub runners use `BUILD_CACHE_REF` to maintain one `<image>-<arch>` reference per image and architecture in `ghcr.io/ontomato-ai/ontoplato-build-cache`. Development and RC builds read and write the cache with `mode=max`. Rehearsals only read it (`BUILD_CACHE_READ_ONLY=true`). `make build` never pushes images.
 
 ## Local development (Node and unified frontend)
 
@@ -37,7 +37,7 @@ The Node service reads `.env` at the repository root (process environment variab
 
 ## Local development (Java data engine)
 
-Instance graph browsing queries the data source on demand; startup neither scans business tables nor builds an in-memory instance graph. Overview counts instances per `inStarChart` object type and then proportionally reads at most 500 records using the largest-remainder method (ties broken by class name); if the total is 500 or less all records are returned, and very small classes may have no overview nodes while remaining searchable. Overview reads at most 2,000 relationships between sampled records; search returns up to 50 matches, and neighborhood expansion returns 100 relationships per page. Queries are read-only with a 10-second per-statement timeout and a shared concurrency limit of 4. Refreshing the overview recounts instances and caches the statistics for 60 seconds; full connection counts and connectivity statistics are not computed during browsing.
+Instance graph browsing queries the data source on demand; startup neither scans business tables nor builds an in-memory instance graph. Overview counts instances per authorized object type and then proportionally reads at most 1,000 records using the largest-remainder method (ties broken by class name), reserving at least one node for each non-empty class when the budget allows; if the total is 1,000 or less all records are returned. Overview reads at most 2,000 relationships between sampled records; search returns up to 50 matches, and neighborhood expansion returns 100 relationships per page. Queries are read-only with a 10-second per-statement timeout and a shared concurrency limit of 4. Refreshing the overview recounts instances and caches the statistics for 60 seconds; full connection counts and connectivity statistics are not computed during browsing.
 
 **JDK 21** is required locally. Running `node apps/data-engine/dev.mjs [extra Maven args]` from the repository root launches the official Maven Wrapper (`./mvnw` on POSIX, `.\mvnw.cmd` on Windows) in the foreground from the reactor root with `-B -ntp -DskipTests -pl apps/data-engine -am spring-boot:run`, running the current working tree directly without `mvn install`. Extra arguments are passed through to Maven as-is (for example `-o`).
 
@@ -45,6 +45,17 @@ Instance graph browsing queries the data source on demand; startup neither scans
 - Prepare `.env` from `.env.example` at the repository root; Node and Java share it, with process environment variables taking precedence. Missing files fail before Maven starts.
 - This entry point starts only the JVM; PostgreSQL must be ready separately. External MCP servers are configured in the agent runtime.
 - Foreground signal handling matches the full-stack entry: on Unix, `SIGINT`/`SIGTERM` are forwarded to the Maven Wrapper; on Windows, it waits for child processes in the same console to exit.
+
+## Synchronize running versions after code updates
+
+After pulling, merging, or switching code, confirm that local services loaded the current code and then verify page access. An open port or a health endpoint returning 200 does not establish version consistency. `pnpm dev:up` reuses an already running Java service without automatically determining whether its source changed.
+
+1. Record the starting revision and uncommitted changes before updating. Inspect the changed paths and any uncommitted service sources or resources to identify affected services. Preserve local data and unrelated edits.
+2. Changes to Java sources, Maven configuration, resources, generated product catalogs, authorization definitions, or migrations require recompilation and restarting the affected Java service through `node apps/data-engine/dev.mjs`. Confirm that the previous process stopped and wait for startup migrations to complete. The running process must have started after the relevant build.
+3. Confirm that Node service watchers restarted their processes; explicitly synchronize and restart when dependencies, environment, or startup-generated resources changed. Synchronize dependencies when package manifests or lockfiles changed. Frontend-only styles and components normally use Vite hot reload. Rebuild containers only when their build inputs changed.
+4. Check affected business APIs and pages with the current signed-in identity. When shared contracts or authorization changed, verify at least Personal workspace, Agent Platform, and Ontology Manager, including panel loading and authenticated read requests. Investigate unexpected 401/403 responses as version, migration, or request problems instead of bypassing them with broader permissions.
+
+A local update is complete only after running versions, migrations, and access checks pass. Report unresolved failures explicitly; a successful pull or build alone is insufficient.
 
 ## One-command full-stack development entry point
 

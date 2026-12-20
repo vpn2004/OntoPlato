@@ -31,10 +31,13 @@ import io.ontomato.dataengine.service.authorization.AuthorizationService.Subject
 import io.ontomato.dataengine.service.authorization.AuthorizationService.VerifiedIdentity;
 import io.ontomato.dataengine.service.authorization.ManagementRequestAccess;
 import io.ontomato.dataengine.util.SystemUtils;
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
@@ -58,7 +61,6 @@ class WorkflowCountBoundaryTest {
     @Test
     void countRequestsUseTheCurrentDomainAndDoNotReadDefinitionsOrDirectories() throws Exception {
         when(workflows.count("wf", "ACTIVE", "domain")).thenReturn(1L);
-        when(subjects.countInDomain("domain")).thenReturn(4L);
         when(access.countRolesInDomain("domain")).thenReturn(5L);
         when(grants.countRolesInDomain("domain")).thenReturn(new MemberCapabilityGrantQuery.RoleCounts(3, 2));
         var user = new QueryAccessService.GrantUser("member", "domain");
@@ -70,19 +72,17 @@ class WorkflowCountBoundaryTest {
                 {"countOnly":true,"id":"wf","status":" ACTIVE ","purpose":"execution","domainId":"other"}""", 1);
             String request = """
                 {"countOnly":true,"domainId":"other"}""";
-            count("/workflow/subjects", request, 4);
             count("/workflow/platform-access", request, 5);
             count("/workflow/grants", request, 3).andExpect(jsonPath("$.data.outsideDirectory").value(2));
         }
 
         verify(workflows).count("wf", "ACTIVE", "domain");
-        verify(subjects).countInDomain("domain");
         verify(access).countRolesInDomain("domain");
         var grantRead = inOrder(management, grants);
         grantRead.verify(management).require("workflow.grants.read");
         grantRead.verify(grants).countRolesInDomain("domain");
-        verifyNoMoreInteractions(workflows, subjects, access, grants);
-        verifyNoInteractions(actions, workflowDao);
+        verifyNoMoreInteractions(workflows, access, grants);
+        verifyNoInteractions(subjects, actions, workflowDao);
     }
 
     @Test
@@ -298,11 +298,16 @@ class WorkflowCountBoundaryTest {
                 "workflows.activate", new WorkbenchPanelRead.RowOperationAvailability(null),
                 "workflows.delete", new WorkbenchPanelRead.RowOperationAvailability("unavailable.activeCannotDelete")),
                 outcome.get("revisable"));
-        var known = (JSONObject) controller.workflowPanelLifecycleState().handler()
-                .read(subject, Map.of("primaryKey", "revisable"));
-        var knownOutcomes = (Map<?, ?>) known.get("operations");
-        assertEquals(outcome.get("revisable").get("workflows.activate"), knownOutcomes.get("workflows.activate"));
-        assertEquals(outcome.get("revisable").get("workflows.delete"), knownOutcomes.get("workflows.delete"));
+        LocaleContextHolder.setLocale(Locale.ENGLISH);
+        try {
+            assertEquals(Collections.singletonList(null), controller.workflowPanelLifecycleState().handler()
+                    .read(subject, Map.of("operation", "workflows.activate", "primaryKeys", List.of("revisable"))));
+            assertEquals(List.of("unavailable.activeCannotDelete", WorkflowPanelOperations.text(Locale.ENGLISH, "notFound")),
+                    controller.workflowPanelLifecycleState().handler()
+                            .read(subject, Map.of("operation", "workflows.delete", "primaryKeys", List.of("revisable", "missing"))));
+        } finally {
+            LocaleContextHolder.resetLocaleContext();
+        }
         assertThrows(OwnerRefusal.class, () -> handler.read(subject, Map.of("cursor", "invalid")));
         assertThrows(OwnerRefusal.class, () -> controller.workflowPanelRecord().handler().read(subject, Map.of("primaryKey", "missing")));
 

@@ -1,4 +1,3 @@
-import { fixedProductAllows } from "@ontomato/contracts/fixed-product-access";
 import type { GovernedProductKind, ProductStorageTargetFilter } from "@ontomato/contracts/java-product-storage";
 import { isBuiltinProductId } from "@ontomato/contracts/product-record-id";
 import { tForLocale } from "../../i18n";
@@ -17,14 +16,13 @@ import {
   decideObjects,
   readObjectRanges,
   requireAllowed,
-  type Decision,
   type ObjectDefinition,
   type ObjectVisibilityRange,
 } from "../product-governance/authorization";
 
 export type DefinitionKind = CurrentProductKind | "component";
 export const definitionKinds = { panel: "PANEL", projection: "PROJECTION", component: "COMPONENT" } as const;
-type DefinitionFacts = Pick<CurrentProductRow, "id" | "domainId" | "ownerId">;
+type DefinitionFacts = Pick<CurrentProductRow, "id" | "domainId" | "ownerId" | "coauthorIds" | "effectiveCoauthorIds" | "status">;
 
 export type DefinitionVisibilityRange = ObjectVisibilityRange;
 export type ProductUseRanges = { USE: DefinitionVisibilityRange; EDIT?: DefinitionVisibilityRange };
@@ -70,10 +68,9 @@ export async function listDomainRowsInRange(
     ids?: readonly string[];
     includeDefinition?: boolean;
     targetFilter?: ProductStorageTargetFilter;
-    sort?: "updated" | "name";
   } = {},
 ): Promise<CurrentProductRow[]> {
-  const { ids, includeDefinition = true, targetFilter, sort = "name" } = options;
+  const { ids, includeDefinition = true, targetFilter } = options;
   const scopedIds = ids !== undefined ? ids.filter(id => !isBuiltinProductId(id)) : undefined;
   if (scopedIds !== undefined && scopedIds.length === 0) return [];
 
@@ -85,7 +82,6 @@ export async function listDomainRowsInRange(
       ...(scopedIds !== undefined && { ids: scopedIds }),
       ...(targetFilter !== undefined && { targetFilter }),
       includeDefinition,
-      sort,
     });
     return response.items.map(storedRecordToCurrentProductRow);
   }
@@ -106,7 +102,6 @@ export async function listDomainRowsInRange(
       ownerIds: [range.authorId!],
       ...(targetFilter !== undefined && { targetFilter }),
       includeDefinition,
-      sort,
     });
     return response.items.map(storedRecordToCurrentProductRow);
   }
@@ -119,7 +114,6 @@ export async function listDomainRowsInRange(
       ids: grantedIds,
       ...(targetFilter !== undefined && { targetFilter }),
       includeDefinition,
-      sort,
     });
     return response.items.map(storedRecordToCurrentProductRow);
   }
@@ -133,7 +127,6 @@ export async function listDomainRowsInRange(
       ownerIds: [range.authorId!],
       ...(targetFilter !== undefined && { targetFilter }),
       includeDefinition,
-      sort,
     }),
     listStoredProducts({
       domainId,
@@ -142,7 +135,6 @@ export async function listDomainRowsInRange(
       ids: grantedIds,
       ...(targetFilter !== undefined && { targetFilter }),
       includeDefinition,
-      sort,
     }),
   ]);
   const merged = new Map<string, CurrentProductRow>();
@@ -203,28 +195,38 @@ export async function listVisibleCurrentProducts(
     ids?: readonly string[];
     includeDefinition?: boolean;
     targetFilter?: ProductStorageTargetFilter;
-    sort?: "updated" | "name";
   } = {},
 ): Promise<CurrentProductRow[]> {
   const { kind, domainId, range } = visibility;
   const domainRows = await listDomainRowsInRange(toGovernedKind(kind), domainId, range, options);
-  if (!range.fixed) return domainRows;
   const idSet = options.ids ? new Set(options.ids) : null;
-  const builtins = listBuiltinProducts(kind).filter(row => !idSet || idSet.has(row.id));
+  const builtins = listBuiltinProducts(kind).filter(row => (!idSet || idSet.has(row.id)) && definitionVisibleInRange(row, range, domainId));
   return [...domainRows, ...builtins];
 }
 
 /** Apply the current Java range to one owner record, not to an ID supplied by a panel. */
 export function definitionVisibleInRange(row: DefinitionFacts, range: DefinitionVisibilityRange, domainId: string): boolean {
-  return row.domainId === null ? range.fixed : row.domainId === domainId && (
-    range.all || range.objectIds.includes(row.id) || (range.authorId !== null && row.ownerId === range.authorId)
+  const coauthors = row.effectiveCoauthorIds ?? row.coauthorIds;
+  return (row.domainId === null || row.domainId === domainId) && (
+    range.all
+    || range.objectIds.includes(row.id)
+    || (range.authorId !== null && (row.ownerId === range.authorId || Boolean(coauthors?.includes(range.authorId))))
   );
 }
 
+export function definitionState(status?: string | null): "DRAFT" | "PUBLISHED" {
+  return status?.toUpperCase() === "DRAFT" ? "DRAFT" : "PUBLISHED";
+}
+
 export function currentDefinition(kind: DefinitionKind, row: DefinitionFacts, domainId: string): ObjectDefinition {
+  const coauthors = row.effectiveCoauthorIds ?? row.coauthorIds;
   return {
     target: { kind: definitionKinds[kind], id: row.id, domainId: row.domainId ?? domainId },
-    ownerFacts: { ownerId: row.ownerId, state: "PUBLISHED" },
+    ownerFacts: {
+      ownerId: row.ownerId,
+      state: definitionState(row.status),
+      ...(coauthors?.length ? { coauthorIds: coauthors } : {}),
+    },
   };
 }
 
@@ -235,24 +237,14 @@ export async function currentDefinitionAccess(
   credentials: AssistantCredentials,
   readEdits = true,
 ) {
-  const policyRows = kind === "component" ? rows : rows.filter(row => row.domainId !== null);
-  const objects = policyRows.map(row => currentDefinition(kind, row, domainId));
-  const edits = readEdits ? objects : [];
+  const objects = rows.map(row => currentDefinition(kind, row, domainId));
+  const edits = readEdits ? objects.filter((_, index) => rows[index].domainId !== null) : [];
   const decisions = await decideObjects([
     ...objects.map(object => ({ ...object, verb: "USE" as const })),
     ...edits.map(object => ({ ...object, verb: "EDIT" as const })),
   ], credentials);
   const editable = new Set(edits.filter((_, index) => decisions[objects.length + index].allowed).map(({ target }) => target.id));
-  let policyIndex = 0;
-  return {
-    decisions: rows.map((row): Decision => {
-      if (kind === "component" || row.domainId !== null) return decisions[policyIndex++];
-      return fixedProductAllows(definitionKinds[kind], "USE")
-        ? { allowed: true }
-        : { allowed: false, code: "OBJECT_FORBIDDEN", reason: "This platform definition cannot be used." };
-    }),
-    editable,
-  };
+  return { decisions: decisions.slice(0, objects.length), editable };
 }
 
 export async function usableCurrentDefinitionIds(
@@ -285,7 +277,7 @@ export async function countUsableCurrentDefinitions(
 
 async function countVisibleDefinitions({ kind, domainId, range }: CurrentProductVisibility): Promise<number> {
   const domainCount = await countDomainRowsInRange(toGovernedKind(kind), domainId, range);
-  return domainCount + (range.fixed ? listBuiltinProducts(kind).length : 0);
+  return domainCount + listBuiltinProducts(kind).filter(row => definitionVisibleInRange(row, range, domainId)).length;
 }
 
 export async function requireCurrentDefinitionUse(
@@ -318,9 +310,8 @@ export async function usableCurrentIds(
   domainId: string,
   ids: readonly string[],
   credentials: AssistantCredentials,
-  client?: Parameters<typeof findCurrentProducts>[3],
 ) {
-  const rows = [...(await findCurrentProducts(domainId, kind, ids, client)).values()];
+  const rows = [...(await findCurrentProducts(domainId, kind, ids)).values()];
   const { decisions } = await currentDefinitionAccess(kind, rows, domainId, credentials, false);
   return new Set(rows.filter((_, index) => decisions[index].allowed).map(row => row.id));
 }

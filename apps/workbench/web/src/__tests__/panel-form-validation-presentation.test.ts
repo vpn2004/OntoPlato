@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createApp, defineComponent, nextTick, provide, ref } from "vue";
+import { createApp, defineComponent, h, nextTick, provide, ref } from "vue";
 import { createI18n } from "vue-i18n";
 import ElementPlus from "element-plus";
 import publicEn from "@ontomato/platform-core/locales/en";
@@ -46,6 +46,7 @@ function mountForm(options: {
   config?: DirectProjection["config"];
   fields: PanelFormField[];
   values: PanelFormValues;
+  slots?: Record<string, (...args: unknown[]) => unknown>;
   describe?: (request: PanelMemberReadRequest) => Promise<PanelFormDescription> | PanelFormDescription;
   onSave?: (input: Record<string, unknown>) => { ok: true } | { refuse: { message: string; fields: Record<string, string> } };
 }) {
@@ -198,7 +199,7 @@ function mountForm(options: {
   const app = createApp(defineComponent({
     setup() {
       provide(panelContextKey, panelContext);
-      return () => mount.member("form");
+      return () => mount.member("form", options.slots as never);
     },
   }));
   app.use(i18n);
@@ -424,5 +425,179 @@ describe("ObjectForm validation presentation rules", () => {
     });
     // Now /code is visible on screen -> footer count disappears.
     expect(element.querySelector(".sdk-owner-form-refusal-count")).toBeNull();
+  });
+
+  it("hides all initial owner validation errors on untouched fields of a create form until touched or submitted", async () => {
+    const fields: PanelFormField[] = [
+      { path: "/name", label: "Name", required: true, readOnly: false, valueSchema: { type: "string" }, control: { kind: "text" } },
+      { path: "/parentId", label: "Parent", required: false, readOnly: false, valueSchema: { type: "string" }, control: { kind: "text" } },
+    ];
+    const { element } = mountForm({
+      mode: "create",
+      fields,
+      values: { name: "", parentId: "" },
+      describe: () => ({
+        fields,
+        values: { name: "", parentId: "" },
+        errors: [
+          { field: "/name", code: "required", message: "Name is required." },
+          { field: "/parentId", code: "invalid_option", message: "Select a valid parent." },
+        ],
+        save: { method: "POST", path: "/functions", bodySchema: {} },
+      }),
+      onSave: () => ({
+        refuse: {
+          message: "Please fix errors.",
+          fields: { "/name": "Name is required." },
+        },
+      }),
+    });
+
+    await vi.waitFor(() => expect(element.querySelector('[data-field="/name"] input')).not.toBeNull());
+    await nextTick();
+
+    // Neither required nor non-required errors appear on an untouched create form before submit.
+    expect(element.querySelector('[data-field="/name"] .el-form-item__error')).toBeNull();
+    expect(element.querySelector('[data-field="/parentId"] .el-form-item__error')).toBeNull();
+
+    // Submitting reveals the errors immediately.
+    const createBtn = [...element.querySelectorAll<HTMLButtonElement>(".sdk-owner-form-actions button")]
+      .find((btn) => btn.textContent?.trim() === "Create")!;
+    createBtn.click();
+    await vi.waitFor(() => {
+      expect(element.querySelector('[data-field="/name"] .el-form-item__error')?.textContent).toContain("Name is required.");
+    });
+  });
+
+  it("shows readable refusal reasons in the form footer when custom-slot fields are not mounted instead of a dead count link", async () => {
+    const fields: PanelFormField[] = [
+      {
+        path: "/actionGrants",
+        label: "Action execution",
+        required: false,
+        readOnly: false,
+        valueSchema: { type: "array" },
+        control: {
+          kind: "object-array",
+          itemFields: [
+            { path: "/actionId", label: "Action", required: true, readOnly: false, valueSchema: { type: "string" }, control: { kind: "text" } },
+            { path: "/scopeKind", label: "Scope", required: true, readOnly: false, valueSchema: { type: "string" }, control: { kind: "text" } },
+          ],
+        },
+      },
+    ];
+    const { element, mount } = mountForm({
+      mode: "edit",
+      fields,
+      values: {
+        actionGrants: [
+          { actionId: "valid-1", scopeKind: "all" },
+          { actionId: "deleted-1", scopeKind: "all" },
+          { actionId: "valid-2", scopeKind: "all" },
+          { actionId: "deleted-2", scopeKind: "all" },
+        ],
+      },
+      // Custom default slot draws its own UI without mounting FormFieldFrame for /actionGrants.
+      slots: {
+        default: () => h("div", { class: "custom-policy-ui" }, "Custom object grants"),
+      },
+      onSave: () => ({
+        refuse: {
+          message: "Please fix the highlighted policy fields.",
+          fields: {
+            "/actionGrants/1/actionId": "The selected Action was not found in this domain.",
+            "/actionGrants/3/actionId": "The selected Action was not found in this domain.",
+          },
+        },
+      }),
+    });
+
+    await vi.waitFor(() => expect(element.querySelector(".custom-policy-ui")).not.toBeNull());
+    const handle = mount.instance.forms.handle("form")!;
+    handle.set("/actionGrants", [
+      { actionId: "valid-1", scopeKind: "all" },
+      { actionId: "deleted-1", scopeKind: "all" },
+      { actionId: "valid-2", scopeKind: "all" },
+      { actionId: "deleted-2", scopeKind: "all" },
+      { actionId: "valid-3", scopeKind: "all" },
+    ]);
+    await nextTick();
+
+    const saveBtn = [...element.querySelectorAll<HTMLButtonElement>(".sdk-owner-form-actions button")]
+      .find((btn) => btn.textContent?.trim() === "Save")!;
+    saveBtn.click();
+
+    await vi.waitFor(() => {
+      expect(element.querySelector(".sdk-owner-form-refusal")).not.toBeNull();
+    });
+    // No dead "2 fields need changing" link when none of the errored fields are mounted or tab-navigable.
+    expect(element.querySelector(".sdk-owner-form-refusal-count")).toBeNull();
+    const refusalText = element.querySelector(".sdk-owner-form-refusal")!.textContent ?? "";
+    expect(refusalText).toContain("Action execution · Action");
+    expect(refusalText).toContain("The selected Action was not found in this domain.");
+    // Never expose raw JSON Pointers to readers.
+    expect(refusalText).not.toContain("/actionGrants/1/actionId");
+    // Identical unlocated reasons are deduplicated into a single alert rather than repeated twice.
+    expect(element.querySelectorAll(".sdk-owner-form-refusal-problems li")).toHaveLength(0);
+
+    // Editing /actionGrants clears the unlocated refusal immediately.
+    handle.set("/actionGrants", [{ actionId: "valid-1", scopeKind: "all" }]);
+    await nextTick();
+    expect(element.querySelector(".sdk-owner-form-refusal")).toBeNull();
+  });
+
+  it("surfaces distinct unlocated refusal reasons for omitted fields alongside navigable tab jump counts", async () => {
+    const fields: PanelFormField[] = [
+      { path: "/name", label: "Name", required: true, readOnly: false, valueSchema: { type: "string" }, control: { kind: "text" } },
+      { path: "/code", label: "Code", required: true, readOnly: false, valueSchema: { type: "string" }, control: { kind: "text" } },
+      { path: "/secretRef", label: "Secret reference", required: false, readOnly: false, valueSchema: { type: "string" }, control: { kind: "text" } },
+    ];
+    const { element } = mountForm({
+      mode: "edit",
+      config: {
+        presentation: "tabs",
+        unassignedFields: "omit",
+        groups: [
+          { key: "basics", titleKey: "Basics", fields: ["/name"] },
+          { key: "advanced", titleKey: "Advanced", fields: ["/code"] },
+        ],
+      },
+      fields,
+      values: { name: "ok", code: "", secretRef: "missing-secret" },
+      onSave: () => ({
+        refuse: {
+          message: "Please fix errors.",
+          fields: {
+            "/code": "Code is required.",
+            "/secretRef": "Secret reference no longer exists.",
+          },
+        },
+      }),
+    });
+
+    await vi.waitFor(() => expect(element.querySelector('[data-field="/name"] input')).not.toBeNull());
+    setFieldValue(element, "/name", "updated");
+    await nextTick();
+
+    const saveBtn = [...element.querySelectorAll<HTMLButtonElement>(".sdk-owner-form-actions button")]
+      .find((btn) => btn.textContent?.trim() === "Save")!;
+    saveBtn.click();
+
+    await vi.waitFor(() => {
+      expect(element.querySelector(".sdk-owner-form-refusal")).not.toBeNull();
+    });
+    // /code is on an inactive tab -> jump button stays available; /secretRef is omitted -> shown in full.
+    expect(element.querySelector(".sdk-owner-form-refusal-count")).not.toBeNull();
+    expect(element.querySelector(".sdk-owner-form-refusal")!.textContent).toContain("Secret reference no longer exists.");
+    expect(element.querySelector(".sdk-owner-form-refusal")!.textContent).not.toContain("/secretRef");
+
+    // Clicking the jump button switches to Advanced tab for /code; the jump button disappears while /secretRef reason stays visible.
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    element.querySelector<HTMLButtonElement>(".sdk-owner-form-refusal-count")!.click();
+    await vi.waitFor(() => {
+      expect(element.querySelector('[data-field="/code"] .el-form-item__error')?.textContent).toContain("Code is required.");
+    });
+    expect(element.querySelector(".sdk-owner-form-refusal-count")).toBeNull();
+    expect(element.querySelector(".sdk-owner-form-refusal")!.textContent).toContain("Secret reference no longer exists.");
   });
 });

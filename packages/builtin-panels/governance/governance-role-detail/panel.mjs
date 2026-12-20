@@ -2,6 +2,7 @@ import { computed, ref, watch } from "vue";
 import {
   mountPanel,
   panelAddress,
+  provideEntryTargets,
   usePanelBack,
   usePanelContext,
   usePanelFormDraft,
@@ -45,15 +46,23 @@ function operationDescriptor(handle, name) {
   return handle.state.value.status === "ready" ? (handle.state.value.value?.[name] ?? null) : null;
 }
 
-function isOperationAvailable(handle, name) {
+function isOperationVisible(handle, name) {
   const desc = operationDescriptor(handle, name);
-  return Boolean(desc && !desc.unavailable);
+  if (!desc) return false;
+  return !desc.unavailable || desc.unavailable.code === "MANAGEMENT_FORBIDDEN";
 }
 
 await mountPanel({
   setup() {
     const { instance, navigate, navigateBack, notify, t } = usePanelContext();
     const state = instance.state.values;
+    provideEntryTargets(() => ({
+      "platform:PermissionPolicy": state.value.policyDetailPath,
+      "platform:User": state.value.memberDetailPath,
+      "platform:Role": state.value.detailPath,
+    }));
+    const policyDetailPath = computed(() => state.value.policyDetailPath ?? "");
+    const memberDetailPath = computed(() => state.value.memberDetailPath ?? "");
 
     const selected = computed(() => state.value.selected ?? null);
     const selectedKey = computed(() => selected.value?.primaryKey ?? "");
@@ -89,9 +98,23 @@ await mountPanel({
     const membersTotal = usePanelOutput("roleMembersList", "total");
     const workflowStepsTotal = usePanelOutput("roleWorkflowStepsList", "total");
     const summaryTotal = usePanelOutput("effectiveAccessCounts", "totalCount");
+    const allManagementOperations = usePanelOutput("effectiveAccessCounts", "allManagementOperations");
+    const wildcardObjectGrantCount = usePanelOutput("effectiveAccessCounts", "wildcardObjectGrantCount");
     const categoryCountOutputs = Object.fromEntries(
       ACCESS_CATEGORIES.map(({ key, countOutput }) => [key, usePanelOutput("effectiveAccessCounts", countOutput)]),
     );
+
+    function wildcardSourceItems(raw) {
+      const list = raw && typeof raw === "object" && raw.kind === "json" ? raw.value : raw;
+      if (!Array.isArray(list)) return [];
+      return list
+        .filter((item) => item && typeof item === "object" && typeof item.targetKey === "string")
+        .map((item, idx) => ({
+          key: `${item.policyId ?? ""}:${item.targetKey}:${idx}`,
+          label: typeof item.label === "string" && item.label.trim() ? item.label.trim() : item.targetKey,
+          targetKey: item.targetKey,
+        }));
+    }
     const categoryOptions = computed(() =>
       ACCESS_CATEGORIES.map(({ key }) => {
         const count = categoryCountOutputs[key].value;
@@ -113,16 +136,19 @@ await mountPanel({
       { flush: "sync" },
     );
 
+    const editMetaOp = usePanelOperation("editMetaForm", "save", { entry: false });
     const addPoliciesOp = usePanelOperation("roleAssignments", "addPolicies", { entry: false });
     const removePoliciesOp = usePanelOperation("roleAssignments", "removePolicies", { entry: false });
     const addMembersOp = usePanelOperation("roleAssignments", "addMembers", { entry: false });
     const removeMembersOp = usePanelOperation("roleAssignments", "removeMembers", { entry: false });
 
-    const canAddPolicies = computed(() => isOperationAvailable(addPoliciesOp, "addPolicies"));
-    const canRemovePolicies = computed(() => isOperationAvailable(removePoliciesOp, "removePolicies"));
-    const canAddMembers = computed(() => isOperationAvailable(addMembersOp, "addMembers"));
-    const canRemoveMembers = computed(() => isOperationAvailable(removeMembersOp, "removeMembers"));
-    const canEditMeta = computed(() => canAddPolicies.value || canAddMembers.value);
+    const canAddPolicies = computed(() => isOperationVisible(addPoliciesOp, "addPolicies"));
+    const canRemovePolicies = computed(() => isOperationVisible(removePoliciesOp, "removePolicies"));
+    const canAddMembers = computed(() => isOperationVisible(addMembersOp, "addMembers"));
+    const canRemoveMembers = computed(() => isOperationVisible(removeMembersOp, "removeMembers"));
+    const canEditMeta = computed(
+      () => (canAddPolicies.value || canAddMembers.value) && isOperationVisible(editMetaOp, "save"),
+    );
 
     const moreActionsOpen = ref(false);
     function closeMoreActions() {
@@ -171,7 +197,6 @@ await mountPanel({
 
     function onMetaSaved() {
       closeEditMetaImmediate();
-      notify({ kind: "success", text: t("roleDetail.metaSaved") });
     }
 
     // ---- Navigation from rows and reference cells ----
@@ -276,6 +301,9 @@ await mountPanel({
       membersTotal,
       workflowStepsTotal,
       summaryTotal,
+      allManagementOperations,
+      wildcardObjectGrantCount,
+      wildcardSourceItems,
       accessCategory,
       setAccessCategory,
       categoryOptions,
@@ -295,6 +323,8 @@ await mountPanel({
       requestCloseEditMeta,
       submitEditMeta,
       onMetaSaved,
+      policyDetailPath,
+      memberDetailPath,
       openPolicyRow,
       openMemberRow,
       onListNavigate,

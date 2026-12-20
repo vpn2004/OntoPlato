@@ -92,22 +92,34 @@ class LiveInstanceGraphPermissionsTest {
         var fixture = new Fixture(List.of("Person"));
         fixture.rows.get("Person").add(row("p1", "bob", "", "Restricted"));
         var service = new DataServiceImpl();
+        var langService = mock(LangService.class);
+        String enNoPerm = "You do not have business data permission for this object type. Please contact an administrator to grant access in a business data policy.";
+        String zhNoPerm = "你还没有这个对象类型的业务数据权限，请联系管理员在业务数据策略中授权。";
+        when(langService.get("en", "Data.dataPermission.noPermission")).thenReturn(enNoPerm);
+        when(langService.get("zh-CN", "Data.dataPermission.noPermission")).thenReturn(zhNoPerm);
         ReflectionTestUtils.setField(service, "adminService", fixture.admin);
         ReflectionTestUtils.setField(service, "dataAdapterRegistry", fixture.adapters);
         ReflectionTestUtils.setField(service, "businessConfigService", fixture.configs);
-        ReflectionTestUtils.setField(service, "langService", mock(LangService.class));
+        ReflectionTestUtils.setField(service, "langService", langService);
         var reader = permission(List.of("Person"), "alice", false);
 
         var restricted = service.queryInfoByNode(JSONObject.of("class", "Person", "id", "Person:p1"), "en", reader, "test");
         assertFalse(restricted.getBooleanValue("success"));
         assertEquals("DATA_PERMISSION_DENIED", restricted.getString("code"));
+        assertEquals(enNoPerm, restricted.getString("message"));
         var missing = service.queryInfoByNode(JSONObject.of("class", "Person", "id", "Person:p9"), "en", reader, "test");
         assertFalse(missing.getBooleanValue("success"));
         assertEquals("OBJECT_NOT_FOUND", missing.getString("code"));
         var noVisibleFields = service.getWholeClassDataByPage(JSONObject.of("classname", "Person", "pagenum", 1, "pagecount", 10),
-                "en", new UserDataPermission(), "test");
+                "zh-CN", new UserDataPermission(), "test");
         assertFalse(noVisibleFields.getBooleanValue("success"));
         assertEquals("NO_VISIBLE_FIELDS", noVisibleFields.getString("code"));
+        assertEquals(zhNoPerm, noVisibleFields.getString("message"));
+        var deniedClassPage = service.getClassDataByPage(JSONObject.of("classname", "Person", "pagenum", 1, "pagecount", 10),
+                "en", new UserDataPermission(), "test");
+        assertFalse(deniedClassPage.getBooleanValue("success"));
+        assertEquals("DATA_PERMISSION_DENIED", deniedClassPage.getString("code"));
+        assertEquals(enNoPerm, deniedClassPage.getString("message"));
     }
 
     @Test
@@ -262,6 +274,7 @@ class LiveInstanceGraphPermissionsTest {
             when(admin.getJSONRule("test")).thenReturn(JSONObject.of("classDef", definitions, "relationship_rule", relationships));
             when(configs.get("test")).thenReturn(new BusinessConfig());
             var adapter = mock(DataAdapter.class);
+            when(adapter.executeDsl(anyString(), any(), any(), any(), any())).thenCallRealMethod();
             when(adapter.executeDsl(anyString(), anyString(), any(), anyList())).thenAnswer(call -> execute(call.getArgument(0)));
             when(adapters.create(any(), any())).thenReturn(adapter);
             service = new LiveInstanceGraph(admin, configs, adapters);

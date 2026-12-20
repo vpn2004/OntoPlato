@@ -8,6 +8,7 @@ import io.ontomato.dataengine.service.DslService;
 import io.ontomato.dataengine.service.ExecutionTarget;
 import io.ontomato.dataengine.service.LangService;
 import io.ontomato.dataengine.service.OntologyModelException;
+import io.ontomato.dataengine.service.OntologyModelLayer;
 import io.ontomato.dataengine.service.OntologyModelService;
 import io.ontomato.dataengine.service.QueryPermissions;
 import io.ontomato.dataengine.service.OntologyModelService.AttributeView;
@@ -141,7 +142,9 @@ class CustomerRecordPanelReads {
                 detail, JSONObject.of("graph", temporaryGraph, "output", output))));
         DslUtil.setRandomTempTableName(query);
         try {
-            var answer = new JSONObject(dsl.executeV1ForDomain(query, subject.liveDataPermission(), subject.identity().domainId()));
+            var answer = new JSONObject(subject.liveQueryContext() != null
+                    ? dsl.executeV1ForDomain(query, subject.liveDataPermission(), subject.identity().domainId(), subject.liveQueryContext())
+                    : dsl.executeV1ForDomain(query, subject.liveDataPermission(), subject.identity().domainId()));
             if (answer.containsKey("error"))
                 return new DirectionFacts(direction, targetClass, "failed", null, null);
             var presenter = new CustomerObjectPanelRows(targetClass, targetAttributes);
@@ -190,12 +193,25 @@ class CustomerRecordPanelReads {
 
     @Bean
     WorkbenchPanelRead objectTypeBrowsable() {
-        return WorkbenchPanelRead.callerScopedLiveData(OBJECT_TYPE, "browsable", (subject, parameters, target) ->
-            model.objectTypes(subject.identity().domainId(), language()).stream()
+        return WorkbenchPanelRead.callerScopedLiveData(OBJECT_TYPE, "browsable", (subject, parameters, target) -> {
+            var layer = OntologyModelLayer.from(parameters);
+            return model.objectTypes(subject.identity().domainId(), language()).stream()
+                .filter(type -> layer.includes(type.className()))
                 .filter(type -> canBrowseClass(subject, target, type.className()))
                 .map(type -> Map.of("primaryKey", type.className(),
                     "label", type.displayLabel(), "fields", Map.of()))
-                .toList());
+                .toList();
+        });
+    }
+
+    @Bean
+    WorkbenchPanelRead objectTypeInstanceType() {
+        return WorkbenchPanelRead.callerScopedLiveData(OBJECT_TYPE, "instanceType", (subject, parameters, target) -> {
+            String className = scopedClassName(subject, parameters.get("className"), target);
+            var type = modelFacts(() -> model.objectType(className, subject.identity().domainId(), language()));
+            return Map.of("primaryKey", className, "label", type.displayLabel(), "fields", Map.of(),
+                    "outputs", Map.of("className", className, "modelLayer", OntologyModelLayer.forClass(className).id()));
+        });
     }
 
     @Bean
@@ -272,7 +288,9 @@ class CustomerRecordPanelReads {
                 if (request.containsKey("search")) request.put("term", request.remove("search"));
                 if (request.containsKey("className")) request.put("class", request.remove("className"));
             }
-            var reply = data.queryInstanceGraph(operation, request, subject.liveDataPermission(), subject.identity().domainId(), target);
+            var reply = subject.liveQueryContext() != null
+                    ? data.queryInstanceGraph(operation, request, subject.liveDataPermission(), subject.identity().domainId(), target, subject.liveQueryContext())
+                    : data.queryInstanceGraph(operation, request, subject.liveDataPermission(), subject.identity().domainId(), target);
             return new InstanceGraphPanelResult(messages, language()).answer(read, request, reply);
         });
     }
@@ -290,7 +308,9 @@ class CustomerRecordPanelReads {
         String language = language();
         var attributes = classAttributes(subject, className, language);
         try {
-            var answer = data.getWholeClassDataByPage(page, language, subject.liveDataPermission(), subject.identity().domainId());
+            var answer = subject.liveQueryContext() != null
+                    ? data.getWholeClassDataByPage(page, language, subject.liveDataPermission(), subject.identity().domainId(), subject.liveQueryContext())
+                    : data.getWholeClassDataByPage(page, language, subject.liveDataPermission(), subject.identity().domainId());
             return new Facts(attributes, answer);
         } catch (IllegalStateException failure) {
             var classified = LiveInstanceGraph.classifyClassFailure(failure);
@@ -309,7 +329,9 @@ class CustomerRecordPanelReads {
 
     private Facts recordFacts(SubjectContext subject, String className, String primaryKey, String language, List<AttributeView> attributes) {
         var node = JSONObject.of("class", className, "id", className + ":" + primaryKey);
-        var answer = data.queryInfoByNode(node, language, subject.liveDataPermission(), subject.identity().domainId());
+        var answer = subject.liveQueryContext() != null
+                ? data.queryInfoByNode(node, language, subject.liveDataPermission(), subject.identity().domainId(), subject.liveQueryContext())
+                : data.queryInfoByNode(node, language, subject.liveDataPermission(), subject.identity().domainId());
         return new Facts(attributes, answer);
     }
 

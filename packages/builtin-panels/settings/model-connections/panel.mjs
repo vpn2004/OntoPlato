@@ -229,21 +229,12 @@ await mountPanel({
       if (saved?.primaryKey) {
         instance.state.set("selected", { className: CONNECTION_TYPE, primaryKey: saved.primaryKey });
       }
-      notify({ kind: "success", text: t("connections.created") });
     }
 
-    function onConnectionSaved() {
-      notify({ kind: "success", text: t("connections.saved") });
-    }
-
-    function onConnectionDeleted(outcome) {
-      if (outcome?.kind !== "success") return;
-      notify({ kind: "success", text: t("connections.deleted") });
-    }
+    function onConnectionSaved() {}
 
     function onModelSaved() {
       closeModelDialog();
-      notify({ kind: "success", text: t("models.saved") });
     }
 
     function onModelRowAction({ id, ref: rowRef }) {
@@ -300,7 +291,6 @@ await mountPanel({
       closeModelDialog,
       onConnectionCreated,
       onConnectionSaved,
-      onConnectionDeleted,
       onModelSaved,
       onModelRowAction,
       formatModelTestResult,

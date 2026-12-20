@@ -3,10 +3,13 @@ package io.ontomato.dataengine.config;
 import java.io.InputStream;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageConverter;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.http.server.ServerHttpRequest;
@@ -20,8 +23,14 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice;
 
 import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
 import io.ontomato.dataengine.core.bean.R;
 import io.ontomato.dataengine.core.exception.CoreException;
+import io.ontomato.dataengine.dataAdapter.DataAdapterUpstreamAuthException;
+import io.ontomato.dataengine.logging.ServiceLogContext;
+import io.ontomato.dataengine.service.OwnerRefusal;
+import io.ontomato.dataengine.service.authorization.ManagementRequestAccess.Denied;
+import io.ontomato.dataengine.service.identityplugin.IdentityPluginException;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -56,6 +65,115 @@ public class BaseControllerAdvice implements ResponseBodyAdvice<Object> {
         } catch (Exception e) {
             log.error(e.getMessage(), e);
         }
+    }
+
+    public static Map<String, Object> platformRefusalBody(PlatformRefusalException exception) {
+        var body = new LinkedHashMap<String, Object>();
+        body.put("code", exception.code());
+        String message = exception.getReason();
+        if (message != null && !message.isBlank()) {
+            body.put("message", message);
+        }
+        if (!exception.params().isEmpty()) {
+            body.put("params", exception.params());
+        }
+        String correlationId = ServiceLogContext.capture().get("correlationId");
+        if (correlationId != null && !correlationId.isBlank()) {
+            body.put("correlationId", correlationId);
+        }
+        if (exception.detail() != null) {
+            body.put("detail", exception.detail());
+        }
+        return body;
+    }
+
+    public static Map<String, Object> managementDeniedBody(Denied exception) {
+        var body = new LinkedHashMap<String, Object>();
+        body.put("code", exception.code());
+        String message = exception.getReason();
+        if (message != null && !message.isBlank()) {
+            body.put("message", message);
+        }
+        String correlationId = ServiceLogContext.capture().get("correlationId");
+        if (correlationId != null && !correlationId.isBlank()) {
+            body.put("correlationId", correlationId);
+        }
+        return body;
+    }
+
+    @ExceptionHandler(PlatformRefusalException.class)
+    public ResponseEntity<Map<String, Object>> platformRefusal(PlatformRefusalException exception) {
+        return ResponseEntity.status(exception.getStatusCode()).body(platformRefusalBody(exception));
+    }
+
+    @ExceptionHandler(Denied.class)
+    public ResponseEntity<Map<String, Object>> managementDenied(Denied exception) {
+        return ResponseEntity.status(exception.getStatusCode()).body(managementDeniedBody(exception));
+    }
+
+    @ExceptionHandler(IdentityPluginException.class)
+    public ResponseEntity<Map<String, Object>> identityPluginFailure(IdentityPluginException exception) {
+        var body = new LinkedHashMap<String, Object>();
+        body.put("success", false);
+        body.put("code", exception.errorCode());
+        String message = exception.getReason();
+        if (message != null && !message.isBlank()) {
+            body.put("message", message);
+        }
+        String correlationId = ServiceLogContext.capture().get("correlationId");
+        if (correlationId != null && !correlationId.isBlank()) {
+            body.put("correlationId", correlationId);
+        }
+        return ResponseEntity.status(exception.getStatusCode()).body(body);
+    }
+
+    /**
+     * Surfaces upstream data-source authentication/authorization failures without returning HTTP 401,
+     * so a still-valid local platform session is never forcibly cleared.
+     */
+    @ExceptionHandler(DataAdapterUpstreamAuthException.class)
+    public ResponseEntity<Map<String, Object>> upstreamDataAuthFailure(DataAdapterUpstreamAuthException exception) {
+        return ResponseEntity.status(upstreamAuthStatus(exception)).body(upstreamAuthBody(exception));
+    }
+
+    public static HttpStatus upstreamAuthStatus(DataAdapterUpstreamAuthException exception) {
+        return switch (exception.reason()) {
+            case ACCESS_DENIED -> HttpStatus.FORBIDDEN;
+            case SERVICE_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;
+            case CREDENTIAL_REQUIRED, CREDENTIAL_EXPIRED, AUTHENTICATION_REJECTED -> HttpStatus.UNPROCESSABLE_ENTITY;
+        };
+    }
+
+    public static Map<String, Object> upstreamAuthBody(DataAdapterUpstreamAuthException exception) {
+        var body = new LinkedHashMap<String, Object>();
+        body.put("success", false);
+        body.put("code", exception.code());
+        String message = exception.getMessage();
+        if (message != null && !message.isBlank()) {
+            body.put("message", message);
+        }
+        if (exception.pluginId() != null) {
+            body.put("pluginId", exception.pluginId());
+        }
+        if (exception.target() != null) {
+            body.put("target", exception.target());
+        }
+        String correlationId = ServiceLogContext.capture().get("correlationId");
+        if (correlationId != null && !correlationId.isBlank()) {
+            body.put("correlationId", correlationId);
+        }
+        return body;
+    }
+
+    @ExceptionHandler(OwnerRefusal.class)
+    public ResponseEntity<JSONObject> ownerRefusal(OwnerRefusal refusal) {
+        JSONObject body = new JSONObject();
+        refusal.writeTo(body);
+        String correlationId = ServiceLogContext.capture().get("correlationId");
+        if (correlationId != null && !correlationId.isBlank()) {
+            body.put("correlationId", correlationId);
+        }
+        return ResponseEntity.ok(body);
     }
 
     // /** Unified exception wrapping **/

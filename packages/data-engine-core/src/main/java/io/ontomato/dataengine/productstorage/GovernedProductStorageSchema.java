@@ -7,7 +7,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 @DependsOn("jdbcInitDb")
-class GovernedProductStorageSchema {
+public class GovernedProductStorageSchema {
     private final JdbcTemplate db;
 
     GovernedProductStorageSchema(JdbcTemplate db) {
@@ -16,12 +16,18 @@ class GovernedProductStorageSchema {
 
     @PostConstruct
     void createTables() {
+        ensureTables(db);
+    }
+
+    public static void ensureTables(JdbcTemplate db) {
         db.execute("""
                 CREATE TABLE IF NOT EXISTS governed_product_object (
                     domain_id varchar(64) NOT NULL REFERENCES sys_domain(id) ON DELETE CASCADE,
                     kind varchar(32) NOT NULL,
                     id text NOT NULL,
                     owner_id text,
+                    coauthor_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
+                    owner_app_id text,
                     name text NOT NULL DEFAULT '',
                     status varchar(32) NOT NULL DEFAULT 'ACTIVE',
                     revision integer NOT NULL DEFAULT 1,
@@ -32,6 +38,12 @@ class GovernedProductStorageSchema {
                 )
                 """);
         db.execute("ALTER TABLE governed_product_object ALTER COLUMN owner_id DROP NOT NULL");
+        db.execute("ALTER TABLE governed_product_object ADD COLUMN IF NOT EXISTS coauthor_ids jsonb NOT NULL DEFAULT '[]'::jsonb");
+        db.execute("ALTER TABLE governed_product_object ADD COLUMN IF NOT EXISTS owner_app_id text");
+        db.execute("""
+                CREATE INDEX IF NOT EXISTS governed_product_object_domain_owner_app_idx
+                ON governed_product_object (domain_id, owner_app_id) WHERE owner_app_id IS NOT NULL
+                """);
         db.execute("""
                 CREATE UNIQUE INDEX IF NOT EXISTS governed_product_object_shared_id_uidx
                 ON governed_product_object (domain_id, id) WHERE kind IN ('PANEL', 'PROJECTION', 'COMPONENT')
@@ -64,6 +76,79 @@ class GovernedProductStorageSchema {
         db.execute("""
                 CREATE INDEX IF NOT EXISTS governed_product_reference_global_target_idx
                 ON governed_product_reference (target_kind, target_id, domain_id, source_kind, source_id)
+                """);
+        db.execute("""
+                CREATE TABLE IF NOT EXISTS domain_component_package (
+                    domain_id varchar(64) NOT NULL REFERENCES sys_domain(id) ON DELETE CASCADE,
+                    name text NOT NULL,
+                    version text NOT NULL,
+                    digest varchar(64) NOT NULL,
+                    release jsonb NOT NULL,
+                    created_at timestamptz NOT NULL DEFAULT now(),
+                    updated_at timestamptz NOT NULL DEFAULT now(),
+                    PRIMARY KEY (domain_id, name)
+                )
+                """);
+        db.execute("""
+                CREATE TABLE IF NOT EXISTS domain_component_package_file (
+                    domain_id varchar(64) NOT NULL REFERENCES sys_domain(id) ON DELETE CASCADE,
+                    package_name text NOT NULL,
+                    path text NOT NULL,
+                    content bytea NOT NULL,
+                    PRIMARY KEY (domain_id, package_name, path),
+                    FOREIGN KEY (domain_id, package_name)
+                        REFERENCES domain_component_package (domain_id, name) ON DELETE CASCADE
+                )
+                """);
+        db.execute("""
+                CREATE TABLE IF NOT EXISTS domain_component_package_member (
+                    domain_id varchar(64) NOT NULL REFERENCES sys_domain(id) ON DELETE CASCADE,
+                    package_name text NOT NULL,
+                    kind varchar(32) NOT NULL DEFAULT 'COMPONENT' CHECK (kind = 'COMPONENT'),
+                    component_id text NOT NULL,
+                    declaration_id text NOT NULL,
+                    files jsonb NOT NULL,
+                    PRIMARY KEY (domain_id, component_id),
+                    FOREIGN KEY (domain_id, package_name)
+                        REFERENCES domain_component_package (domain_id, name) ON DELETE CASCADE,
+                    FOREIGN KEY (domain_id, kind, component_id)
+                        REFERENCES governed_product_object (domain_id, kind, id) ON DELETE CASCADE
+                )
+                """);
+        db.execute("""
+                CREATE INDEX IF NOT EXISTS domain_component_package_member_package_idx
+                ON domain_component_package_member (domain_id, package_name, component_id)
+                """);
+        db.execute("""
+                CREATE TABLE IF NOT EXISTS platform_component_package (
+                    name text PRIMARY KEY,
+                    version text NOT NULL,
+                    digest varchar(64) NOT NULL,
+                    release jsonb NOT NULL,
+                    created_at timestamptz NOT NULL DEFAULT now(),
+                    updated_at timestamptz NOT NULL DEFAULT now()
+                )
+                """);
+        db.execute("""
+                CREATE TABLE IF NOT EXISTS platform_component_package_member (
+                    package_name text NOT NULL REFERENCES platform_component_package(name) ON DELETE CASCADE,
+                    component_id text PRIMARY KEY
+                )
+                """);
+        db.execute("""
+                CREATE INDEX IF NOT EXISTS platform_component_package_member_package_idx
+                ON platform_component_package_member (package_name, component_id)
+                """);
+        db.execute("""
+                CREATE TABLE IF NOT EXISTS market_installation (
+                    instance_id uuid PRIMARY KEY,
+                    domain_id varchar(64) REFERENCES sys_domain(id),
+                    facts jsonb NOT NULL
+                )
+                """);
+        db.execute("""
+                CREATE INDEX IF NOT EXISTS market_installation_domain_idx
+                ON market_installation (domain_id)
                 """);
     }
 }

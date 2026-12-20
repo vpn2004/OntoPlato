@@ -1,3 +1,10 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { MARKET_OPERATIONS } from "@ontomato/contracts/market";
+import { overrideContentPaths } from "../../../content/layout";
+import { panelUploadStore, readPanelUploadedBytes, stagedUploadPath } from "../upload-store";
 import { AUTOTEST_RUN, BUILD_TURN_EVIDENCE, DOWNLOAD_TURN_EVIDENCE, KEEP_AUTOTEST_RUN, TURN_EVIDENCE } from "@ontomato/contracts/platform-object-types";
 import { workbenchManagement } from "@ontomato/contracts/workbench-management";
 import AdmZip from "adm-zip";
@@ -9,9 +16,8 @@ import { AgentDefinitionFieldError } from "../../assistant/definition-form-schem
 import * as serverOperations from "../server-operations";
 import rawExamples from "../../../../../contracts/examples/platform-schedules.json";
 import {platformTaskSchema} from "@ontomato/contracts/platform-schedules";
-import triggerSchemas from "../../../../../contracts/src/trigger-operation-schemas.json";
 import triggerEnglish from "../../../../../contracts/resources/schedule-run-lang/en.json";
-import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type CreatePanelHumanOperationIntentRequest, type PanelOperationIntent } from "@ontomato/contracts/panel-agent";
 import { CREATE_AGENT_SESSION, AGENT_SESSION } from "@ontomato/contracts/platform-object-types";
 import { assistantAgentDefinitionSchema } from "@ontomato/contracts/assistant-chat";
@@ -26,6 +32,7 @@ import { openPresentationView } from "../../agent-host/presentation";
 import { workbenchLogging } from "../../../logging/logger";
 const registeredOwner = serverOperations.registeredPanelOperation;
 const skillImport = vi.hoisted(() => ({ inspectImport: vi.fn(), importSkill: vi.fn() }));
+import { allowManagementRead } from "./registered-operations-fixture";
 const mocks = vi.hoisted(() => ({createDefinition:vi.fn(), updateDefinition:vi.fn(), admitAgent:vi.fn(), assertPermission:vi.fn(),query:vi.fn(),backend:vi.fn(),run:vi.fn(),session:vi.fn(),request:vi.fn(),resolve:vi.fn(),panel:vi.fn(),projection:vi.fn(),pages:vi.fn(),restore:vi.fn(),sessionActor:vi.fn(),mcpServices:vi.fn(),saveMcpService:vi.fn(),mcpTools:vi.fn(),deleteMcpService:vi.fn(),channelAgents:vi.fn(),allowedAgents:vi.fn()}));
 vi.mock("../../../i18n", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../i18n")>();
@@ -39,7 +46,11 @@ vi.mock("../../../i18n", async (importOriginal) => {
       synthetic[actual.resolveLocale(locale)]?.[key] ?? synthetic.en[key] ?? actual.tForLocale(locale, key, params),
   };
 });
-vi.mock("../../../infrastructure/postgres",()=>({getPostgresPool:()=>({query:mocks.query}),qualifiedTable:(name:string)=>name}));
+vi.mock("../../../infrastructure/postgres",()=>({getPostgresPool:()=>({
+  query:mocks.query,
+  connect:async()=>({query:(sql:string,args?:unknown[]) =>
+    ["BEGIN","COMMIT","ROLLBACK"].includes(sql) ? Promise.resolve({rows:[]}) : mocks.query(sql,args),release:()=>undefined}),
+}),qualifiedTable:(name:string)=>name}));
 vi.mock("../../../config/environment",()=>({environment:{
   agentRuntime:()=>({callbackUrl:"http://workbench.test",queryServiceToken:"fixture-service"}),
   workbenchInternalUrl:()=>"http://workbench.test",
@@ -101,6 +112,7 @@ import {
   prepareHumanPanelOperation, projectPanelOperationIntent, readPanelOperation, readPanelOperationDescriptor, stagePanelUpload,
 } from "../operations";
 
+import { resolveStagedUploads } from "../upload-store";
 import { panelOperationStore } from "../operation-store";
 import { readRegisteredProjectionOperations } from "./registered-operations-fixture";
 import { requireDirectPanelMember } from "../current";
@@ -112,6 +124,15 @@ const session={providerId:"workbench",sessionId:uuid(1)},root={providerId:"ontol
 const skill={namespace:{kind:"domain" as const,domainId:"d"},name:"derived-panel"};
 const use={id:"tasks", names: { en: "tasks" },pageKey:"tasks",path:"/applications/A/tasks",panelId:"P"};
 let intents:Map<string,PanelOperationIntent>, automatic:boolean, current:RuntimeRun;
+let tempRuntimeRoot: string;
+beforeAll(() => {
+  tempRuntimeRoot = mkdtempSync(path.join(tmpdir(), "ontoplato-panel-ops-"));
+  overrideContentPaths({ runtimeRoot: tempRuntimeRoot });
+});
+afterAll(() => {
+  overrideContentPaths(null);
+  if (tempRuntimeRoot) rmSync(tempRuntimeRoot, { recursive: true, force: true });
+});
 const action=()=>({intentId:uuid(5),applicationId:"A",useId:"tasks",operationId:"run.runNow",call:{target:{kind:"object" as const,objectType:"platform:Trigger",primaryKey:uuid(9)},input:{}}});
 function prepareLiveAction({ intentId, ...request }: CreatePanelHumanOperationIntentRequest & { intentId: string }, caller = credentials) {
   return prepareHumanPanelOperation(owner, caller, {
@@ -148,6 +169,7 @@ beforeEach(()=>{
    if (url.includes("/internal/product-storage/references/used-by")) {
      return { text: JSON.stringify({
        applications: [], frames: [], panels: [], projections: [], objectDetails: [], components: [], agents: [],
+       hiddenCounts: { panels: 0, projections: 0, components: 0, agents: 0 },
      }) };
    }
    expect(options.headers).toMatchObject({tk:"U-token"});
@@ -204,11 +226,11 @@ beforeEach(()=>{
    if(sql.includes("jsonb_set")){intents.get(id)!.outcome=JSON.parse(String(args[3]));return {rowCount:1};}
    throw new Error(sql);
  });
- vi.stubGlobal("fetch",vi.fn(async(_url:unknown,init:NonNullable<Parameters<typeof fetch>[1]>)=>{
-   if ((init.method ?? "GET") === "GET") {
+ vi.stubGlobal("fetch",vi.fn(async(url:unknown,init:NonNullable<Parameters<typeof fetch>[1]>)=>{
+   if (String(url).endsWith("/platform/triggers/panel-operation/record")) {
      expect(new Headers(init.headers).get("tk")).toBe("U-token");
      expect(new Headers(init.headers).get("X-API-Key")).toBeNull();
-     return Response.json({...task,title:"Inventory summary"});
+     return Response.json({success:true,data:{title:"Inventory summary"}});
    }
    expect(new Headers(init.headers).get("X-API-Key")).toBeNull();
    expect(new Headers(init.headers).get("tk")).toBe("U-token");
@@ -216,7 +238,7 @@ beforeEach(()=>{
  }));
 });
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
-const ownerWrites=()=>vi.mocked(fetch).mock.calls.filter(([,init])=>["POST","PUT"].includes(init?.method ?? "GET"));
+const ownerWrites=()=>vi.mocked(fetch).mock.calls.filter(([url,init])=>["POST","PUT"].includes(init?.method ?? "GET") && !String(url).endsWith("/platform/triggers/panel-operation/record"));
 it.each([
   [false, "rebuildVectors", true, "en"],
   [false, "rebuildVectors", false, "en"],
@@ -261,7 +283,9 @@ it.each([
     expect(init.method).toBe("POST");
     expect(JSON.parse(String(init.body))).toEqual({});
     put();
-    return Response.json(writeRefused ? { success: false, message: refusal } : { success: true });
+    return Response.json(writeRefused
+      ? { kind: "failure", code: rebuild ? "VECTOR_REBUILD_FAILED" : "VECTOR_REBUILD_PAUSE_FAILED", message: refusal }
+      : { kind: "success", data: {}, message });
   }));
   const prepare = (n: number) => agent ? prepareLiveAction({ ...request, intentId: uuid(n) }, caller)
     : prepareHumanPanelOperation(owner, caller, request);
@@ -349,6 +373,23 @@ it("keeps selections, stored values and field errors on registered definition sa
   mocks.updateDefinition.mockRejectedValueOnce(new AgentDefinitionFieldError(400, "Invalid name", "INVALID_REQUEST", errors));
   expect(await handler.execute(host, target, input, uuid(92))).toEqual({
     kind: "refusal", code: "INVALID_REQUEST", message: "Invalid name", errors,
+  });
+
+  // Creating an agent with a blank name must not fail draftInput in English during prepare; execute returns a localized field-level refusal on /name.
+  const draftTarget = { kind: "draft" as const, objectType: AGENT_DEFINITION };
+  const blankDraftInput = {
+    values: {
+      name: "   ", description: "", icon: null, enabled: true, modelSelection: { modelId: null },
+      systemPrompt: "", skills: [], enabledMcpServiceIds: [],
+    },
+  };
+  expect(handler.draftInput(blankDraftInput, draftTarget)).toEqual(blankDraftInput.values);
+  const zhHost = { ...host, locale: "zh-CN" };
+  expect(await handler.execute(zhHost, draftTarget, blankDraftInput, uuid(93))).toEqual({
+    kind: "refusal",
+    code: "INVALID_REQUEST",
+    message: "此项必填。",
+    errors: [{ field: "/name", code: "required", message: "此项必填。" }],
   });
 });
 
@@ -438,6 +479,7 @@ it.each([false, true])("protects generated secrets at dispatch and in the receip
   openPresentationView("workbench", owner, uuid(95), send, view.signal);
   openPresentationView("workbench", { ...owner, userId: "other" }, uuid(96), unrelated, view.signal);
   try {
+    automatic = agentCallback;
     const prepared = await prepareLiveAction({
       intentId: uuid(93), applicationId: "A", useId: "tasks", operationId: "form.save",
       secretFields: ["/settings/password"],
@@ -684,11 +726,11 @@ it("names the trigger in the delete confirmation and confirms removal of the sam
     binding: { kind: "PlatformOperation", id: "triggers.delete" }, inputs: { task: { kind: "object", objectType: "platform:Trigger" } } });
   const request = { applicationId: "A", useId: "tasks", operationId: "run.delete", call: { target, input: { revision: 7 } } };
   vi.stubGlobal("fetch", vi.fn(async (url, init) => {
-    if (init.method === "GET") {
-      expect(url).toMatch(/\/platform\/triggers\/legacy%3Acorrect%20status$/u);
-      return Response.json({ ...task, id });
+    if (String(url).endsWith("/platform/triggers/panel-operation/record")) {
+      expect(JSON.parse(String(init.body))).toEqual({ id });
+      return Response.json({ success: true, data: { title: task.title } });
     }
-    expect(new Headers(init.headers).get("Idempotency-Key")).toBeNull();
+    expect(new Headers(init.headers).get("Idempotency-Key")).toEqual(expect.any(String));
     expect(JSON.parse(init.body)).toEqual(request.call);
     return Response.json({ kind: "success", data: { id } });
   }));
@@ -779,34 +821,13 @@ describe("external MCP operation entry points", () => {
 });
 
 it.each([
-  [{ task: false }, ["/task/title"], false],
-  [{ task: { capabilityContent: false } }, ["/task/title"], false],
-  [{ task: false }, ["/task"], true],
-  [{ task: { capabilityContent: false } }, ["/task/capabilityContent"], true],
-  [{ task: false }, undefined, true],
-] as const)("retains the legacy prepare boundary for partial trigger drafts (%#)", async (values, submittedFields, accepted) => {
-  const request = { applicationId: "A", useId: "tasks", operationId: "form.save", call: {
-    target: action().call.target, input: { revision: 7, values, ...(submittedFields && { submittedFields: [...submittedFields] }) },
-  } };
-  const preparation = prepareHumanPanelOperation(owner, credentials, request);
-  if (accepted) {
-    const { intentId } = await preparation;
-    expect(intents.has(intentId)).toBe(true);
-  } else {
-    await expect(preparation).rejects.toBeInstanceOf(z.ZodError);
-    expect(intents.size).toBe(0);
-  }
-  expect(ownerWrites()).toHaveLength(0);
-});
-
-it.each([
-  ["platform:Trigger.save", "form.save", triggerEnglish.panelManagement.save, "save", "task"],
-  ["triggers.create", "form.save", triggerEnglish.panelManagement.create, "create", "task"],
-  ["triggers.runNow", "run.runNow", triggerEnglish.action.runNow, "empty", "run"],
-  ["triggers.setEnabled", "run.setEnabled", triggerEnglish.panelManagement.setEnabled, "enabled", "task"],
-  ["triggers.setStatus", "run.setStatus", triggerEnglish.panelManagement.setStatus, "status", "task"],
-  ["triggers.delete", "run.delete", triggerEnglish.panelManagement.delete, "revision", "id"],
-] as const)("publishes the formal description of %s", async (id, operationId, label, input, result) => {
+  ["platform:Trigger.save", "form.save", triggerEnglish.panelManagement.save, ["values", "revision"], ["id"]],
+  ["triggers.create", "form.save", triggerEnglish.panelManagement.create, ["values"], ["id"]],
+  ["triggers.runNow", "run.runNow", triggerEnglish.action.runNow, [], ["id", "taskId", "status"]],
+  ["triggers.setEnabled", "run.setEnabled", triggerEnglish.panelManagement.setEnabled, ["enabled", "revision"], ["id"]],
+  ["triggers.setStatus", "run.setStatus", triggerEnglish.panelManagement.setStatus, ["status", "revision"], ["id"]],
+  ["triggers.delete", "run.delete", triggerEnglish.panelManagement.delete, ["revision"], ["id"]],
+] as const)("publishes the formal description of %s", async (id, operationId, label, requiredInput, requiredResult) => {
   const create = id === "triggers.create";
   const form = operationId === "form.save";
   const binding = form ? { kind: "PlatformObjectType", id: "platform:Trigger" } : { kind: "PlatformOperation", id };
@@ -825,8 +846,8 @@ it.each([
     descriptor = await readPanelOperationDescriptor(owner, credentials, ref);
   }
   expect(descriptor).toMatchObject({ handlerRef: id, label, effect: "write", batch: false });
-  expect(descriptor.inputSchema).toEqual(triggerSchemas[input]);
-  expect(descriptor.resultSchema).toEqual(triggerSchemas[result]);
+  expect(descriptor.inputSchema).toMatchObject({ type: "object", ...(requiredInput.length > 0 && { required: [...requiredInput] }) });
+  expect(descriptor.resultSchema).toMatchObject({ type: "object", required: [...requiredResult] });
   expect(descriptor.inspectImpact !== undefined).toBe(id === "triggers.delete");
   expect(descriptor).not.toHaveProperty("formInstructions");
   const handler = serverOperations.registeredPanelOperation(id)!.handler;
@@ -852,8 +873,9 @@ it("uses the initiator's display name in self mode",async()=>{
 it.each([
  ["UNAUTHENTICATED", 401], ["PERMISSION_DENIED", 403], ["TASK_NOT_FOUND", 404], ["DEPENDENCY_UNAVAILABLE", 503],
 ] as const)("surfaces a Trigger label read's %s status before dispatch", async (code, status) => {
- const read=vi.fn(async(_url:string,init:NonNullable<Parameters<typeof fetch>[1]>)=>{
-   expect(init.method ?? "GET").toBe("GET");
+ const read=vi.fn(async(url:string,init:NonNullable<Parameters<typeof fetch>[1]>)=>{
+   expect(url).toMatch(/\/platform\/triggers\/panel-operation\/record$/u);
+   expect(init.method).toBe("POST");
    expect(new Headers(init.headers).get("tk")).toBe("U-token");
    expect(new Headers(init.headers).get("X-API-Key")).toBeNull();
    return Response.json({ error: { code, message: "Unavailable" }, correlationId: "test" }, { status });
@@ -874,14 +896,6 @@ it("propagates a Trigger label read's transport error before creating an intent"
   const failure = new Error("Connection interrupted");
   vi.stubGlobal("fetch", vi.fn(async () => { throw failure; }));
   await expect(prepareLiveAction(action())).rejects.toBe(failure);
-  expect(intents.size).toBe(0);
-  expect(ownerWrites()).toHaveLength(0);
-});
-
-it("preserves HTTP status without a business error code when the Trigger label answer has no authority", async () => {
-  vi.stubGlobal("fetch", vi.fn(async () =>
-    Response.json({ error: { code: "UNRECOGNIZED_PROVIDER_ERROR", message: "Unavailable" }, correlationId: "request" }, { status: 503 })));
-  await expect(prepareLiveAction(action())).rejects.toMatchObject({ status: 503, code: undefined });
   expect(intents.size).toBe(0);
   expect(ownerWrites()).toHaveLength(0);
 });
@@ -1060,7 +1074,7 @@ it.each([
   {
     name: "a complete but invalid 409",
     response: () => new Response("<html>Bad response</html>", { status: 409 }),
-    outcome: { kind: "refusal", code: "OWNER_REFUSAL_UNREADABLE", message: "The owner refused this, but the reason it gave could not be read." },
+    outcome: { kind: "unknown", message: expect.any(String) },
   },
   {
     name: "a 409 interrupted during body read",
@@ -1186,7 +1200,7 @@ it.each([false, true])("dispatches the registered application delete with its fr
   expect(intents.get(prepared.intentId)).toMatchObject({ basis: { products: candidates } });
   expect(deleteApp).not.toHaveBeenCalled();
   expect(await dispatchHumanPanelOperation(owner, credentials, prepared.intentId, undefined, agent ? undefined : false))
-    .toMatchObject({ kind: "dispatched", outcome: { kind: "success", data: {} } });
+    .toMatchObject({ kind: "dispatched", outcome: { kind: "success", data: {}, message: "Application deleted." } });
   expect(deleteApp).toHaveBeenCalledWith(owner, credentials, primaryKey);
   expect(inspect).toHaveBeenCalledOnce();
   if (agent) {
@@ -1339,25 +1353,26 @@ it("validates skill ZIP handles before staging is resolved and gives the declare
     operations: { import: { operation: binding }, other: { operation: binding } },
   });
   const fixtureQuery = mocks.query.getMockImplementation()!;
-  let staged: { domainId: string; userId: string; id: string; operation: unknown; name: string; mime: string; size: number; bytes: Buffer } | undefined;
+  let staged: { domainId: string; userId: string; id: string; operation: unknown; name: string; mime: string; size: number } | undefined;
   let expired = false;
   mocks.query.mockImplementation(async (sql: string, args: unknown[]) => {
-    if (sql.startsWith("DELETE FROM panel_operation_uploads WHERE expires_at")) return { rows: [] };
+    if (sql.includes("DELETE FROM panel_operation_uploads") && sql.includes("expires_at <= now()")) return { rows: [] };
     if (sql.startsWith("INSERT INTO panel_operation_uploads")) {
-      const [domainId, id, userId, operation, name, mime, size, bytes, ttl] = args;
+      const [domainId, id, userId, operation, name, mime, size, ttl] = args;
       expect(ttl).toBe(15);
-      staged = { domainId, userId, id, operation, name, mime, size, bytes } as NonNullable<typeof staged>;
+      staged = { domainId, userId, id, operation, name, mime, size } as NonNullable<typeof staged>;
       return { rows: [] };
     }
-    if (sql.startsWith("SELECT operation,name,mime,size,bytes FROM panel_operation_uploads")) {
+    if (sql.startsWith("SELECT operation,name,mime,size FROM panel_operation_uploads")) {
       expect(sql).toContain("WHERE domain_id=$1 AND owner_id=$2 AND id=$3 AND expires_at > now()");
       const [domainId, userId, id] = args;
       return { rows: !expired && staged?.id === id && staged?.domainId === domainId && staged?.userId === userId ? [staged] : [] };
     }
     if (sql.startsWith("DELETE FROM panel_operation_uploads WHERE domain_id")) {
       expect(args).toEqual([owner.domainId, owner.userId, staged!.id]);
+      const deleted = staged ? [{ domain_id: staged.domainId, id: staged.id }] : [];
       staged = undefined;
-      return { rows: [] };
+      return { rows: deleted };
     }
     return fixtureQuery(sql, args);
   });
@@ -1370,11 +1385,14 @@ it("validates skill ZIP handles before staging is resolved and gives the declare
 
   await expect(stagePanelUpload(owner, credentials, operation, { name: "skill.txt", bytes }))
     .rejects.toMatchObject({ code: "UPLOAD_TYPE_UNSUPPORTED" });
+  await expect(stagePanelUpload(owner, credentials, operation, { name: "empty.zip", bytes: Buffer.alloc(0) }))
+    .rejects.toMatchObject({ code: "UPLOAD_FILE_EMPTY" });
   await expect(stagePanelUpload(owner, credentials, operation, { name: "large.zip", bytes: Buffer.alloc(20 * 1024 * 1024 + 1) }))
     .rejects.toMatchObject({ code: "UPLOAD_TOO_LARGE" });
   await expect(stagePanelUpload(owner, credentials, operation, { name: "skill.zip", bytes }, { input: "/other" }))
     .rejects.toMatchObject({ code: "OPERATION_UPLOAD_UNSUPPORTED" });
   const receipt = await stagePanelUpload(owner, credentials, operation, { name: "skill.zip", bytes });
+  if ("files" in receipt) throw new Error("Expected one staged file");
   expect(staged?.operation).toEqual({ ...operation, input: "/file" });
   const request = (overwrite?: boolean) => ({
     ...operation, call: { target: null, input: { file: { kind: "upload", uploadId: receipt.uploadId }, overwrite } },
@@ -1793,6 +1811,9 @@ it("prepares a registered Action trial with only its upload reference and sends 
     } }] });
     return { text: JSON.stringify({ viewer: owner, results: [{ status: "ready", payload: form }] }) };
   });
+  const stagedPath = stagedUploadPath(owner.domainId, upload.uploadId);
+  await mkdir(path.dirname(stagedPath), { recursive: true });
+  await writeFile(stagedPath, bytes);
   mocks.query.mockImplementation(async (sql: string, args: unknown[]) => {
     if (!sql.includes("panel_operation_uploads")) return query(sql, args);
     if (!sql.startsWith("SELECT ")) return { rows: [] };
@@ -1800,7 +1821,7 @@ it("prepares a registered Action trial with only its upload reference and sends 
     expect(args).toEqual([owner.domainId, owner.userId, upload.uploadId]);
     reads.push(sql);
     const operation = { ...ref, input: "/files/doc" };
-    return { rows: [sql.includes(",bytes") ? { operation, ...file } : { operation }] };
+    return { rows: [{ operation, name: file.name, mime: file.mime, size: file.size }] };
   });
   const receipt = { trialId: "trial", actionId: target.primaryKey, digest: "digest", status: "PASSED",
     passed: true, result: "OK", error: null, spendTime: 1, testedAt: "2026-12-10T00:00:00Z",
@@ -1817,14 +1838,14 @@ it("prepares a registered Action trial with only its upload reference and sends 
   try {
     const { intentId, confirmation } = await prepareHumanPanelOperation(owner, credentials, request);
     expect(confirmation).toEqual({ kind: "none" });
-    expect(reads).toEqual([expect.stringContaining("SELECT operation FROM")]);
+    expect(reads).toEqual([expect.stringContaining("SELECT operation,name,mime,size FROM")]);
     expect(intents.get(intentId)).toMatchObject({ call: { input: { files: { doc: upload } } } });
     expect(fetch).not.toHaveBeenCalled();
 
     await expect(dispatchHumanPanelOperation(owner, credentials, intentId)).resolves.toMatchObject({
       kind: "dispatched", outcome: { kind: "success", data: receipt },
     });
-    expect(reads[1]).toContain("SELECT operation,name,mime,size,bytes FROM");
+    expect(reads[1]).toContain("SELECT operation,name,mime,size FROM");
     for (const privateValue of [credentials.token, file.name, bytes.toString(), bytes.toString("base64"), JSON.stringify([...bytes])]) {
       expect(JSON.stringify(logs)).not.toContain(privateValue);
       expect(JSON.stringify(intents.get(intentId))).not.toContain(privateValue);
@@ -1859,9 +1880,10 @@ it.each([
   expect(mocks.assertPermission).toHaveBeenCalledWith(workbenchManagement.opsTurnEvidenceRead, owner, reader);
 
   const backend = mocks.backend.getMockImplementation()!;
-  mocks.backend.mockImplementation(async (name: string, url: string, ...args: unknown[]) => {
-    if (!url.endsWith("/internal/workbench-panel-reads")) return backend(name, url, ...args);
-    return { text: JSON.stringify({ viewer: owner, results: [{ status: "ready", payload: workbenchManagement.opsRunsRead.id }] }) };
+  mocks.backend.mockImplementation(async (name: string, url: string, body: { reads: { call?: Parameters<typeof allowManagementRead>[0] }[] }, ...args: unknown[]) => {
+    if (!url.endsWith("/internal/workbench-panel-reads")) return backend(name, url, body, ...args);
+    const results = body.reads.map(({ call }) => allowManagementRead(call) ?? { status: "ready", payload: workbenchManagement.opsRunsRead.id });
+    return { text: JSON.stringify({ viewer: owner, results }) };
   });
   const actor = { owner, credentials: reader };
   panel.manifest.state.run = { type: { kind: "object", objectType: AUTOTEST_RUN } };
@@ -1913,7 +1935,7 @@ it("runs a registered read for a preview reader with the preview identity, witho
     // A read carries the caller's preview identity; its owner does not treat the identity as a write refusal.
     expect(new Headers(init.headers).get(EXECUTION_CONTEXT_HEADER)).toBe('preview');
     expect(JSON.parse(init.body)).toEqual(input.call);
-    return Response.json({ success: true, data: { kind: "json", value: [{ amount: 3 }] } });
+    return Response.json({ kind: "success", data: { kind: "json", value: [{ amount: 3 }] } });
   });
   vi.stubGlobal("fetch", ownerRead);
   expect(await readPanelOperationDescriptor(owner, credentials, input)).toMatchObject({
@@ -2582,7 +2604,7 @@ it.each([
   const upstream = vi.mocked(fetch).mockImplementation(async (url, init) => {
     expect(url).toBe("http://owner.test/internal/panel/function/explain-draft");
     expect(JSON.parse(String(init?.body))).toEqual({ target: target ?? null, input });
-    return Response.json({ success: true, data: result });
+    return Response.json({ kind: "success", data: result });
   });
   const request = {
     applicationId: "A",
@@ -2611,8 +2633,8 @@ it.each([false, true])("confirms or cancels a Function delete through its regist
   const backend = mocks.backend.getMockImplementation()!;
   mocks.backend.mockImplementation(async (name: string, url: string, ...args: unknown[]) => {
     if (!url.endsWith("/internal/workbench-panel-reads")) return backend(name, url, ...args);
-    expect(args[0]).toMatchObject({ reads: [{ call: { type: FUNCTION, name: "deleteRefusal", parameters: { primaryKey: "fn-1" } } }] });
-    return { text: JSON.stringify({ viewer: owner, results: [{ status: "ready", payload: { reason: null } }] }) };
+    expect(args[0]).toMatchObject({ reads: [{ call: { type: FUNCTION, name: "deleteRefusal", parameters: { operation: DELETE_FUNCTION, primaryKeys: ["fn-1"] } } }] });
+    return { text: JSON.stringify({ viewer: owner, results: [{ status: "ready", payload: [null] }] }) };
   });
   const remove = vi.fn(() => Response.json({ success: true }));
   vi.mocked(fetch).mockImplementation(async (url, init) => {
@@ -2709,4 +2731,70 @@ it.each([
   } else {
     expect(result).toMatchObject({ kind: "dispatched", outcome: { kind: "unknown" } });
   }
+});
+
+it("reuses a multiselect for the declared operation group without accepting it in another placement", async () => {
+  const rows = new Map();
+  mocks.query.mockImplementation(async (sql: string, args: unknown[]) => {
+    if (sql.startsWith("DELETE")) return { rows: [] };
+    if (sql.startsWith("INSERT")) {
+      const [domainId, id, userId, operation, name, mime, size] = args;
+      rows.set(id, { domainId, userId, operation, name, mime, size });
+      return { rows: [] };
+    }
+    const [domainId, userId, id] = args;
+    const row = rows.get(id);
+    return { rows: row?.domainId === domainId && row?.userId === userId ? [row] : [] };
+  });
+  const upload = registeredFromCatalog(MARKET_OPERATIONS.apply)!.declaration.uploads![0]!;
+  expect(upload.maxBytes).toBe(256 * 1024 * 1024);
+  const ref = { applicationId: "gallery", useId: "main", operationId: "market.apply" };
+  const selected = ["app.zip", "dependency.zip"].map(name => ({
+    name, bytes: Buffer.from(name), size: Buffer.byteLength(name), mime: "application/zip",
+  }));
+  const receipts = await panelUploadStore.stageMany(owner, ref, selected, upload.input, upload.group);
+  const references = receipts.map(({ uploadId }) => ({ kind: "upload" as const, uploadId }));
+  for (const operationId of ["market.prepare", "market.prepare", "market.apply"]) {
+    const files = await resolveStagedUploads(owner, { ...ref, operationId }, upload, references, "en");
+    expect(files.map(file => file.file)).toEqual(selected.map(({ name, size, mime }) => ({ name, size, mime })));
+    expect(await Promise.all(files.map(file => readPanelUploadedBytes(file.staged)))).toEqual(selected.map(item => item.bytes));
+  }
+  expect(rows.size).toBe(selected.length);
+  for (const { who, operation, declaration } of [
+    { who: { ...owner, userId: "other" }, operation: ref, declaration: upload },
+    { who: { ...owner, domainId: "other" }, operation: ref, declaration: upload },
+    { who: owner, operation: { ...ref, operationId: "other.apply" }, declaration: upload },
+    { who: owner, operation: { ...ref, useId: "other" }, declaration: upload },
+    { who: owner, operation: ref, declaration: { ...upload, group: "other" } },
+  ]) {
+    for (const loadBytes of [true, false]) {
+      await expect(resolveStagedUploads(who, operation, declaration, references, "en", loadBytes))
+        .rejects.toMatchObject({ code: "UPLOAD_NOT_FOUND" });
+    }
+  }
+});
+
+
+it("resolves an unmapped input to a localized unavailable description and refuses execution", async () => {
+  const member = { target: { projectionId: "run" } };
+  const panel = { id: "P", manifest: { state: {}, members: { run: member } } };
+  const projection = {
+    id: "run", componentId: "run",
+    binding: { kind: "Action", id: "source-domain-action" },
+    inputs: {}, outputs: {}, data: {}, config: {},
+    operations: { execute: { unmappedInput: "customer" } },
+    marketInputNames: { customer: { title: "Customer", names: { fr: "Client" } } },
+  };
+  const french = { ...credentials, locale: "fr" };
+  mocks.panel.mockResolvedValue(panel);
+  mocks.projection.mockResolvedValue(projection);
+  const { execute } = await readRegisteredProjectionOperations(
+    { owner, credentials: french }, { panel, projection, member, slot: "run" } as never, {});
+  const reason = "Associez l’entrée « Client » pour activer cette opération.";
+  expect(execute?.unavailable).toEqual({ code: "MARKET_INPUT_UNMAPPED", reason });
+  const ref = { applicationId: "A", useId: use.id, operationId: "run.execute" };
+  await expect(readPanelOperationDescriptor(owner, french, ref)).resolves.toMatchObject({ unavailable: execute!.unavailable });
+  await expect(prepareHumanPanelOperation(owner, french, { ...ref, call: { target: null, input: {} } }))
+    .rejects.toMatchObject({ status: 422, code: "MARKET_INPUT_UNMAPPED", message: reason });
+  expect(intents.size).toBe(0);
 });

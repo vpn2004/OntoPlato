@@ -4,10 +4,10 @@ import {
   productStorageDeleteResponseSchema,
   productStorageErrorCodeSchema,
   productStorageGetResponseSchema,
-  productStorageInitializePresetAgentsResponseSchema,
   productStorageListResponseSchema,
-  productStorageMigrateResponseSchema,
+  productStorageMigrateOwnerAppsResponseSchema,
   productStorageObjectInUseErrorSchema,
+  productStoragePolicyCatalogResponseSchema,
   productStorageProductGraphResponseSchema,
   productStorageRevisionsResponseSchema,
   productStorageUpsertResponseSchema,
@@ -18,14 +18,14 @@ import {
   type ProductStorageDeleteRequest,
   type ProductStorageDeleteResponse,
   type ProductStorageFirstPublication,
-  type ProductStorageInitializePresetAgentsRequest,
-  type ProductStorageInitializePresetAgentsResponse,
   type ProductStorageKnownRevision,
   type ProductStorageListRequest,
   type ProductStorageListResponse,
-  type ProductStorageMigrateRequest,
-  type ProductStorageMigrateResponse,
+  type ProductStorageMigrateOwnerAppsRequest,
+  type ProductStorageMigrateOwnerAppsResponse,
   type ProductStorageObjectInUseError,
+  type ProductStoragePolicyCatalogRequest,
+  type ProductStoragePolicyCatalogResponse,
   type ProductStorageProductGraphRequest,
   type ProductStorageProductGraphResponse,
   type ProductStorageRevisionTarget,
@@ -40,7 +40,7 @@ import type { FirstPublicationAccess } from "@ontomato/contracts/object-publicat
 import { config } from "../config/application";
 import { environment } from "../config/environment";
 import { isQueryRuntimeGrant, type AssistantCredentials } from "../utils/assistant-credentials";
-import { BackendResponseError, backendPost, buildBackendHeaders } from "../utils/backend-client";
+import { BackendResponseError, backendPost, backendPostStream, buildBackendHeaders } from "../utils/backend-client";
 import { HttpError } from "../utils/errors";
 
 const MAX_CACHE_ENTRIES = 1024;
@@ -100,7 +100,13 @@ function ownerHeaders(credentials: AssistantCredentials): Record<string, string>
   });
 }
 
-async function postStorage(
+export function postStorageAsset(path: string, body: unknown, credentials: AssistantCredentials) {
+  return backendPostStream("product-storage-asset", config.dataQuery.baseUrl + path, body, {
+    headers: ownerHeaders(credentials), retries: 1,
+  });
+}
+
+export async function postStorage(
   operation: string,
   path: string,
   body: unknown,
@@ -138,6 +144,8 @@ export type ParsedProductStorageConflict =
   | { kind: "OBJECT_IN_USE"; error: ProductStorageObjectInUseError }
   | { kind: "ID_CONFLICT"; message: string }
   | { kind: "REVISION_CONFLICT"; message: string }
+  | { kind: "RESOURCE_OWNED_BY_ANOTHER_APP"; message: string }
+  | { kind: "RESOURCE_NOT_OWNED_BY_APP"; message: string }
   | { kind: "OBJECT_NOT_FOUND"; message: string };
 
 export function parseProductStorageConflict(error: unknown): ParsedProductStorageConflict | undefined {
@@ -162,7 +170,13 @@ export function parseProductStorageConflict(error: unknown): ParsedProductStorag
   const inUse = productStorageObjectInUseErrorSchema.safeParse(body);
   if (inUse.success) return { kind: "OBJECT_IN_USE", error: inUse.data };
   const code = productStorageErrorCodeSchema.safeParse(body.code);
-  if (code.success && (code.data === "ID_CONFLICT" || code.data === "REVISION_CONFLICT")) {
+  if (
+    code.success &&
+    (code.data === "ID_CONFLICT" ||
+      code.data === "REVISION_CONFLICT" ||
+      code.data === "RESOURCE_OWNED_BY_ANOTHER_APP" ||
+      code.data === "RESOURCE_NOT_OWNED_BY_APP")
+  ) {
     return {
       kind: code.data,
       message: typeof body.message === "string" && body.message.trim() ? body.message : error.message,
@@ -362,20 +376,18 @@ export async function deleteStoredProduct(
 /** 7. POST /internal/product-storage/references/used-by */
 export async function readStoredProductUsedBy(
   request: ProductStorageUsedByRequest,
+  credentials?: AssistantCredentials,
 ): Promise<ProductStorageUsedByResponse> {
-  const raw = await postStorage("used-by", JAVA_PRODUCT_STORAGE_PATHS.usedBy, request);
+  const raw = await postStorage(
+    "used-by",
+    JAVA_PRODUCT_STORAGE_PATHS.usedBy,
+    request,
+    request.filterByViewer ? credentials : undefined,
+  );
   return productStorageUsedByResponseSchema.parse(raw);
 }
 
-/** 8. POST /internal/product-storage/migrate */
-export async function migrateStoredProducts(
-  request: ProductStorageMigrateRequest,
-): Promise<ProductStorageMigrateResponse> {
-  const raw = await postStorage("migrate", JAVA_PRODUCT_STORAGE_PATHS.migrate, request);
-  return productStorageMigrateResponseSchema.parse(raw);
-}
-
-/** 9. POST /internal/product-storage/product-graph */
+/** 8. POST /internal/product-storage/product-graph */
 export async function readStoredProductGraph(
   request: ProductStorageProductGraphRequest,
   credentials: AssistantCredentials,
@@ -384,10 +396,24 @@ export async function readStoredProductGraph(
   return productStorageProductGraphResponseSchema.parse(raw);
 }
 
-/** 10. POST /internal/product-storage/initialize-preset-agents */
-export async function initializeStoredPresetAgents(
-  request: ProductStorageInitializePresetAgentsRequest = {},
-): Promise<ProductStorageInitializePresetAgentsResponse> {
-  const raw = await postStorage("initialize-preset-agents", JAVA_PRODUCT_STORAGE_PATHS.initializePresetAgents, request);
-  return productStorageInitializePresetAgentsResponseSchema.parse(raw);
+/** 9. POST /internal/product-storage/policy-catalog */
+export async function readStoredPolicyCatalog(
+  request: ProductStoragePolicyCatalogRequest,
+): Promise<ProductStoragePolicyCatalogResponse> {
+  const raw = await postStorage("policy-catalog", JAVA_PRODUCT_STORAGE_PATHS.policyCatalog, request);
+  return productStoragePolicyCatalogResponseSchema.parse(raw);
+}
+
+/** 10. POST /internal/product-storage/migrate-owner-apps */
+export async function migrateStoredProductOwnerApps(
+  request: ProductStorageMigrateOwnerAppsRequest,
+): Promise<ProductStorageMigrateOwnerAppsResponse> {
+  const raw = await postStorage("migrate-owner-apps", JAVA_PRODUCT_STORAGE_PATHS.migrateOwnerApps, request);
+  const response = productStorageMigrateOwnerAppsResponseSchema.parse(raw);
+  for (const outcome of response.outcomes) {
+    if (outcome.status === "MIGRATED") {
+      evictProductStorageCacheEntry(request.domainId, outcome.kind, outcome.id);
+    }
+  }
+  return response;
 }

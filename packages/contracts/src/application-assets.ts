@@ -1,3 +1,4 @@
+import { scanCssAssetReferences } from "./asset-references";
 import { z } from "zod";
 import { WORKSPACE_FILE_BYTES, WORKSPACE_TOTAL_BYTES } from "./workspaces";
 
@@ -26,6 +27,19 @@ export const APPLICATION_ASSET_TYPES = {
 
 export type ApplicationAssetExtension = keyof typeof APPLICATION_ASSET_TYPES;
 export type ApplicationAssetMime = (typeof APPLICATION_ASSET_TYPES)[ApplicationAssetExtension];
+
+export type ApplicationAssetUploadAcceptEntry = {
+  readonly extension: ApplicationAssetExtension;
+  readonly mime: ApplicationAssetMime;
+};
+
+/** Panel upload accept list derived directly from `APPLICATION_ASSET_TYPES` so there is one whitelist authority. */
+export const APPLICATION_ASSET_UPLOAD_ACCEPT = (
+  Object.entries(APPLICATION_ASSET_TYPES) as Array<[ApplicationAssetExtension, ApplicationAssetMime]>
+).map(([extension, mime]) => ({ extension, mime })) as unknown as readonly [
+  ApplicationAssetUploadAcceptEntry,
+  ...ApplicationAssetUploadAcceptEntry[],
+];
 
 /** Recognized static HTML URL attribute names (plus inline `style` and `<style>`/`panel.css` `url(...)`). */
 export const APPLICATION_ASSET_HTML_ATTRIBUTES = ["src", "poster", "srcset"] as const;
@@ -356,10 +370,6 @@ function makeReference(
   return { ...base, valid: true, assetPath: checked.path, mime: checked.mime };
 }
 
-function isCssIdentChar(code: number): boolean {
-  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 45;
-}
-
 function scanCssBlock(
   css: string,
   baseOffset: number,
@@ -369,79 +379,10 @@ function scanCssBlock(
   out: PanelAssetReference[],
   attrName?: string,
 ): void {
-  let i = 0;
-  const len = css.length;
-  while (i < len) {
-    const ch = css[i]!;
-    // Skip CSS comments /* ... */
-    if (ch === "/" && css[i + 1] === "*") {
-      const end = css.indexOf("*/", i + 2);
-      i = end < 0 ? len : end + 2;
-      continue;
-    }
-    // Skip top-level CSS strings outside url(...)
-    if (ch === "\"" || ch === "'") {
-      const quote = ch;
-      i++;
-      while (i < len) {
-        if (css[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if (css[i] === quote) {
-          i++;
-          break;
-        }
-        i++;
-      }
-      continue;
-    }
-    // Match url(...) case-insensitively at identifier boundary
-    if (
-      (ch === "u" || ch === "U") &&
-      (css[i + 1] === "r" || css[i + 1] === "R") &&
-      (css[i + 2] === "l" || css[i + 2] === "L") &&
-      css[i + 3] === "(" &&
-      (i === 0 || !isCssIdentChar(css.charCodeAt(i - 1)))
-    ) {
-      let cursor = i + 4;
-      while (cursor < len && /\s/u.test(css[cursor]!)) cursor++;
-      if (cursor >= len) break;
-      let rawStart: number;
-      let rawEnd = cursor;
-      if (css[cursor] === "\"" || css[cursor] === "'") {
-        const quote = css[cursor]!;
-        cursor++;
-        rawStart = cursor;
-        while (cursor < len) {
-          if (css[cursor] === "\\") {
-            cursor += 2;
-            continue;
-          }
-          if (css[cursor] === quote) {
-            rawEnd = cursor;
-            cursor++;
-            break;
-          }
-          cursor++;
-        }
-        while (cursor < len && /\s/u.test(css[cursor]!)) cursor++;
-        if (css[cursor] === ")") cursor++;
-      } else {
-        rawStart = cursor;
-        while (cursor < len && css[cursor] !== ")" && !/\s/u.test(css[cursor]!)) cursor++;
-        rawEnd = cursor;
-        while (cursor < len && css[cursor] !== ")") cursor++;
-        if (css[cursor] === ")") cursor++;
-      }
-      const raw = css.slice(rawStart, rawEnd);
-      if (isAssetSchemePrefix(raw)) {
-        out.push(makeReference(file, lineStarts, location, baseOffset + rawStart, baseOffset + rawEnd, raw, attrName));
-      }
-      i = cursor;
-      continue;
-    }
-    i++;
+  // Application assets recognize only literal app-asset: paths inside url(), including inline styles.
+  for (const { value, valueStart, valueEnd } of scanCssAssetReferences(css, false)) {
+    if (isAssetSchemePrefix(value))
+      out.push(makeReference(file, lineStarts, location, baseOffset + valueStart, baseOffset + valueEnd, value, attrName));
   }
 }
 

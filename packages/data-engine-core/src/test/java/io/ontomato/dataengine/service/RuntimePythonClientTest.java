@@ -120,8 +120,15 @@ class RuntimePythonClientTest {
         "caller-session-token",
         body.getJSONObject("environment").getJSONObject("secrets").getString("ONTOMATO_CALLER_TK"));
     assertEquals(
+        "http://ontology",
+        body.getJSONObject("callbacks").getString("ontology"));
+    assertEquals(
         "http://workbench:3000/api/praxis",
-        body.getJSONObject("environment").getJSONObject("values").getString("ONTOMATO_PRAXIS_URL"));
+        body.getJSONObject("callbacks").getString("praxis"));
+    assertFalse(body.getJSONObject("environment").getJSONObject("values").containsKey("ONTOMATO_ONTOLOGY_URL"));
+    assertFalse(body.getJSONObject("environment").getJSONObject("values").containsKey("ONTOMATO_PRAXIS_URL"));
+    assertEquals("user", body.getJSONObject("attribution").getString("actorUserId"));
+    assertEquals("user-read", body.getJSONObject("attribution").getString("callerKind"));
     var files = body.getJSONArray("files").stream().map(JSONObject::from).toList();
     assertTrue(files.stream().filter(file -> "parameters.json".equals(file.getString("path")))
         .findFirst().orElseThrow().getString("content").contains("null"));
@@ -129,6 +136,35 @@ class RuntimePythonClientTest {
     assertTrue(body.getJSONArray("libraries").isEmpty());
     assertFalse(body.getJSONObject("environment").getJSONObject("secrets").containsKey("ONTOMATO_QUERY_TK"));
     verify(grants).revoke(eq("domain"), anyString());
+  }
+
+  @Test
+  void apiKeyCallerCredentialIsPassedSeparatelyFromTheInteractiveToken() throws Exception {
+    RuntimeCodeClient runtime = mock(RuntimeCodeClient.class);
+    when(runtime.pythonHelper()).thenReturn("# private fixture helper");
+    QueryGrantService grants = mock(QueryGrantService.class);
+    when(runtime.execution(anyString(), anyString()))
+        .thenReturn(JSONObject.parseObject(
+            "{\"status\":\"stopped\",\"exitCode\":0,\"outputs\":[]}"));
+
+    new PythonExecuteServiceImpl(runtime, grants).execute(
+        "session",
+        "# ontomato-python:2\nfrom query_runtime import praxis_list_runs",
+        1,
+        "en",
+        PythonAuthority.read("user", "domain")
+            .withCallerCredential(ActionCallerCredential.ofApiKey("caller-api-key")),
+        new JSONObject(),
+        Map.of());
+
+    var request = ArgumentCaptor.forClass(Object.class);
+    verify(runtime).request(
+        eq("domain"), eq("session"), eq("/v1/code-executions"), eq("POST"), request.capture(), anyString());
+    var secrets = JSONObject.from(request.getValue())
+        .getJSONObject("environment")
+        .getJSONObject("secrets");
+    assertEquals("caller-api-key", secrets.getString("ONTOMATO_CALLER_APIKEY"));
+    assertFalse(secrets.containsKey("ONTOMATO_CALLER_TK"));
   }
 
   @Test
@@ -233,6 +269,15 @@ class RuntimePythonClientTest {
     var forged = executor.execute("session", "# ontomato-python:2", 1, "en",
         PythonAuthority.read("user", "domain").forExecution(execution), new JSONObject(), Map.of());
     assertEquals("RuntimeError", forged.getError());
+
+    when(runtime.execution(anyString(), anyString())).thenReturn(JSONObject.parseObject(
+        "{\"status\":\"stopped\",\"exitCode\":1,\"errorMessage\":\"private runtime diagnostic\","
+            + "\"egressDenialMessage\":\"Outbound request denied (GET api.example.com/v1). Ask a domain administrator to allow api.example.com.\","
+            + "\"outputs\":[{\"name\":\"stderr\"}]}"));
+    var egressDenied = executor.execute("session", "# ontomato-python:2", 1, "en",
+        PythonAuthority.read("user", "domain").forExecution(execution), new JSONObject(), Map.of());
+    assertTrue(egressDenied.getError().contains("Ask a domain administrator to allow api.example.com"), egressDenied.getError());
+    assertFalse(egressDenied.getError().contains("private runtime diagnostic"), egressDenied.getError());
   }
 
   @Test

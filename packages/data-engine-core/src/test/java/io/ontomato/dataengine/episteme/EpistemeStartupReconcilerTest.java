@@ -9,7 +9,11 @@ import io.ontomato.dataengine.bean.function.Function;
 import io.ontomato.dataengine.dao.ActionDao;
 import io.ontomato.dataengine.dao.FunctionDao;
 import io.ontomato.dataengine.dao.sys.*;
+import io.ontomato.dataengine.applications.ApplicationCatalog;
+import io.ontomato.dataengine.applications.ApplicationCatalogUpgrade;
 import io.ontomato.dataengine.migration.DataEngineMigrationRunner;
+import io.ontomato.dataengine.productstorage.PresetAgentInitializer;
+import io.ontomato.dataengine.productstorage.PresetAgentStartupReconciler;
 import io.ontomato.dataengine.service.AdminService;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -65,7 +69,7 @@ class EpistemeStartupReconcilerTest {
         when(actions.reconcile("uninstalled", "admin-u1")).thenReturn(
                 new EpistemeActions.ReconcileResult(Map.of("register", "a2"), List.of("register"), List.of()));
         when(governance.reconcile("uninstalled", Map.of())).thenReturn(
-                new EpistemeGovernance.ReconcileResult(0, List.of()));
+                new EpistemeGovernance.ReconcileResult(0, 0, List.of()));
         when(workflow.reconcile("uninstalled", "admin-u1", Set.of())).thenReturn(
                 new EpistemeWorkflow.ReconcileResult("wf-2", true, List.of()));
 
@@ -81,7 +85,7 @@ class EpistemeStartupReconcilerTest {
         when(actions.reconcile("installed", "admin-u1")).thenReturn(
                 new EpistemeActions.ReconcileResult(Map.of("register", "a1"), List.of("save-qa"), List.of("register")));
         when(governance.reconcile("installed", newlyAdded)).thenReturn(
-                new EpistemeGovernance.ReconcileResult(2, List.of()));
+                new EpistemeGovernance.ReconcileResult(2, 0, List.of()));
         when(workflow.reconcile("installed", "admin-u1", Set.of())).thenReturn(
                 new EpistemeWorkflow.ReconcileResult("wf-1", true, List.of()));
 
@@ -121,7 +125,7 @@ class EpistemeStartupReconcilerTest {
         when(actions.reconcile("aligned", "system")).thenReturn(
                 new EpistemeActions.ReconcileResult(Map.of("register", "a1"), List.of(), List.of()));
         when(governance.reconcile("aligned", Map.of())).thenReturn(
-                new EpistemeGovernance.ReconcileResult(0, List.of()));
+                new EpistemeGovernance.ReconcileResult(0, 0, List.of()));
         when(workflow.reconcile("aligned", "system", Set.of())).thenReturn(
                 new EpistemeWorkflow.ReconcileResult("wf-1", false, List.of()));
         when(roles.queryList(any())).thenReturn(List.of());
@@ -160,7 +164,7 @@ class EpistemeStartupReconcilerTest {
         when(actions.reconcile("healthy", "system")).thenReturn(
                 new EpistemeActions.ReconcileResult(Map.of(), List.of(), List.of()));
         when(governance.reconcile("healthy", Map.of())).thenReturn(
-                new EpistemeGovernance.ReconcileResult(0, List.of()));
+                new EpistemeGovernance.ReconcileResult(0, 0, List.of()));
         when(workflow.reconcile("healthy", "system", Set.of())).thenReturn(
                 new EpistemeWorkflow.ReconcileResult("wf-2", false, List.of()));
 
@@ -213,6 +217,23 @@ class EpistemeStartupReconcilerTest {
         assertFalse(second.changed());
         verify(actionDao, never()).saveDraft(any(), anyString());
 
+        // With default EpistemeKnowledgeOperations wired, enabledOperations() and reconcile() share the exact enabled list.
+        var defaultKnowledgeOps = new EpistemeKnowledgeOperations(null, null);
+        var limitedActions = new EpistemeActions(jdbc, txManager, actionDao, functionDao, ontology, authority, reads, extraction);
+        limitedActions.setKnowledgeOperations(defaultKnowledgeOps);
+        storedActions.clear();
+        storedFunctions.clear();
+        var limitedResult = limitedActions.reconcile("d-limited", "admin-1");
+        List<String> expectedEnabled = EpistemeActions.OPERATIONS.stream().filter(defaultKnowledgeOps::available).toList();
+        assertEquals(expectedEnabled, limitedActions.enabledOperations());
+        assertEquals(limitedActions.enabledOperations(), limitedResult.created());
+        assertEquals(Set.copyOf(limitedActions.enabledOperations()), limitedResult.ids().keySet());
+
+        // Restore full-domain fixture for stale frozenWriteClasses check.
+        storedActions.clear();
+        storedFunctions.clear();
+        actions.reconcile(domain, "admin-1");
+
         // Simulate an older version: stale frozenWriteClasses on "register" and missing "save-qa".
         storedActions.get(EpistemeActions.actionId(domain, "register"))
                 .getFunction().setFrozenWriteClasses(new ArrayList<>(List.of("episteme_space", "episteme_document")));
@@ -232,13 +253,19 @@ class EpistemeStartupReconcilerTest {
     @Test
     void runsAfterDataEngineMigrationRunnerInSpringOrder() {
         int migrationOrder = OrderUtils.getOrder(DataEngineMigrationRunner.class, Ordered.LOWEST_PRECEDENCE);
+        int presetAgentOrder = OrderUtils.getOrder(PresetAgentStartupReconciler.class, Ordered.LOWEST_PRECEDENCE);
+        int builtinsOrder = OrderUtils.getOrder(ApplicationCatalogUpgrade.Builtins.class, Ordered.LOWEST_PRECEDENCE);
         int reconcilerOrder = OrderUtils.getOrder(EpistemeStartupReconciler.class, Ordered.LOWEST_PRECEDENCE);
         assertTrue(
-                migrationOrder < reconcilerOrder,
-                "DataEngineMigrationRunner order (" + migrationOrder
-                        + ") must be strictly less than EpistemeStartupReconciler order (" + reconcilerOrder + ")");
+                migrationOrder < presetAgentOrder && presetAgentOrder < builtinsOrder && builtinsOrder < reconcilerOrder,
+                "Expected startup order DataEngineMigrationRunner (" + migrationOrder
+                        + ") < PresetAgentStartupReconciler (" + presetAgentOrder
+                        + ") < ApplicationCatalogUpgrade.Builtins (" + builtinsOrder
+                        + ") < EpistemeStartupReconciler (" + reconcilerOrder + ")");
 
         var migrationRunner = new DataEngineMigrationRunner();
+        var presetAgentRunner = new PresetAgentStartupReconciler(mock(PresetAgentInitializer.class));
+        var builtinsRunner = new ApplicationCatalogUpgrade.Builtins(mock(ApplicationCatalog.class));
         var reconciler = new EpistemeStartupReconciler(
                 mock(SysDomainDao.class),
                 mock(SysRoleDao.class),
@@ -249,9 +276,11 @@ class EpistemeStartupReconcilerTest {
                 mock(EpistemeWorkflow.class),
                 mock(JdbcTemplate.class),
                 immediateTransactions());
-        List<ApplicationRunner> runners = new ArrayList<>(List.of(reconciler, migrationRunner));
+        List<ApplicationRunner> runners = new ArrayList<>(List.of(reconciler, builtinsRunner, presetAgentRunner, migrationRunner));
         AnnotationAwareOrderComparator.sort(runners);
         assertSame(migrationRunner, runners.get(0));
-        assertSame(reconciler, runners.get(1));
+        assertSame(presetAgentRunner, runners.get(1));
+        assertSame(builtinsRunner, runners.get(2));
+        assertSame(reconciler, runners.get(3));
     }
 }

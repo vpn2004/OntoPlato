@@ -2,7 +2,7 @@
 /**
  * OntoPlato workflow administrator client.
  *
- * Manages organization, members, roles, policies, Actions, Workflows,
+ * Manages Workflow v2 / Case definitions, Praxis multiSource ledger config,
  * Triggers, activation grants, and readiness verification for a domain.
  */
 import fs from 'node:fs';
@@ -83,19 +83,6 @@ const PRAXIS = (
   isPlatformCallbackMode('praxis')
     ? process.env.ONTOMATO_PRAXIS_URL
     : EXTERNAL_URLS.praxisUrl || `${BASE.replace(/\/api\/data-query$/, '')}/api/praxis`
-).replace(/\/+$/, '');
-function normalizeWorkbenchApiBase(raw) {
-  const clean = String(raw || '').trim().replace(/\/+$/, '');
-  if (!clean) return '';
-  return clean.endsWith('/api') ? clean : `${clean}/api`;
-}
-
-const WORKBENCH = (
-  isPlatformCallbackMode('workbench')
-    ? process.env.ONTOMATO_WORKBENCH_URL
-    : normalizeWorkbenchApiBase(
-        EXTERNAL_URLS.workbenchUrl || EXTERNAL_URLS.envUrl || BASE.replace(/\/api\/data-query$/, ''),
-      )
 ).replace(/\/+$/, '');
 
 function die(message, extra) {
@@ -278,81 +265,6 @@ async function get(backendPath) {
   return json.data !== undefined ? json.data : json;
 }
 
-async function workbenchRequest(method, backendPath, body) {
-  if (DRY) {
-    console.log(JSON.stringify({ dryRun: true, method, workbench: WORKBENCH + backendPath, body }, null, 2));
-    return { dryRun: true };
-  }
-  await login();
-  const response = await fetch(`${WORKBENCH}${backendPath}`, {
-    method,
-    headers: {
-      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      ...authHeaders(),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  }).catch((error) => die(msg(`连不上 Workbench ${WORKBENCH}（${error.message}）`, `Cannot reach Workbench ${WORKBENCH} (${error.message})`)));
-  const text = await response.text();
-  let json;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    die(msg(`${backendPath} 返回非 JSON（HTTP ${response.status}）`, `${backendPath} returned non-JSON (HTTP ${response.status})`), text.slice(0, 500));
-  }
-  if (!response.ok || json.success === false) {
-    die(msg(`${backendPath} 失败（HTTP ${response.status}）`, `${backendPath} failed (HTTP ${response.status})`), json.message || json.error || json);
-  }
-  return json.data !== undefined ? json.data : json;
-}
-
-async function workbenchUpload(file, overwrite) {
-  if (DRY) {
-    console.log(JSON.stringify({
-      dryRun: true,
-      method: 'POST',
-      workbench: `${WORKBENCH}/skills/import${overwrite ? '?overwrite=true' : ''}`,
-      multipart: { file },
-    }, null, 2));
-    return { dryRun: true };
-  }
-  if (!fs.existsSync(file)) die(msg(`技能包不存在: ${file}`, `Skill package not found: ${file}`));
-  await login();
-  const form = new FormData();
-  form.append('file', new Blob([fs.readFileSync(file)], { type: 'application/zip' }), file.split('/').at(-1));
-  const response = await fetch(`${WORKBENCH}/skills/import${overwrite ? '?overwrite=true' : ''}`, {
-    method: 'POST',
-    headers: authHeaders(),
-    body: form,
-  }).catch((error) => die(msg(`连不上 Workbench ${WORKBENCH}（${error.message}）`, `Cannot reach Workbench ${WORKBENCH} (${error.message})`)));
-  const text = await response.text();
-  let json;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    die(msg(`/skills/import 返回非 JSON（HTTP ${response.status}）`, `/skills/import returned non-JSON (HTTP ${response.status})`), text.slice(0, 500));
-  }
-  if (!response.ok || json.success === false) die(msg('/skills/import 失败', '/skills/import failed'), json.message || json.error || json);
-  return json;
-}
-
-async function workbenchDownload(backendPath, output) {
-  if (DRY) {
-    console.log(JSON.stringify({
-      dryRun: true,
-      method: 'GET',
-      workbench: WORKBENCH + backendPath,
-      output,
-    }, null, 2));
-    return { dryRun: true };
-  }
-  await login();
-  const response = await fetch(`${WORKBENCH}${backendPath}`, { headers: authHeaders() })
-    .catch((error) => die(msg(`连不上 Workbench ${WORKBENCH}（${error.message}）`, `Cannot reach Workbench ${WORKBENCH} (${error.message})`)));
-  if (!response.ok) die(msg(`${backendPath} 失败（HTTP ${response.status}）`, `${backendPath} failed (HTTP ${response.status})`), await response.text());
-  fs.writeFileSync(output, Buffer.from(await response.arrayBuffer()));
-  return { output, bytes: fs.statSync(output).size };
-}
-
 async function praxisGet(path, domainId = DOMAIN) {
   if (DRY) {
     console.log(JSON.stringify({ dryRun: true, method: 'GET', praxis: PRAXIS + path, domainId }, null, 2));
@@ -414,15 +326,6 @@ const PRAXIS_LEDGER_RELATIONSHIPS = [
   'node_instance_agent_requests',
   'work_item_agent_requests',
 ];
-
-function queryString(params) {
-  const query = new URLSearchParams();
-  for (const [name, value] of Object.entries(params)) {
-    if (value !== undefined && value !== null && value !== '') query.set(name, String(value));
-  }
-  const text = query.toString();
-  return text ? `?${text}` : '';
-}
 
 function requireObject(value, usage) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) die(msg(`${usage} 需要一个 JSON 对象`, `${usage} requires a JSON object`));
@@ -505,79 +408,6 @@ function praxisMultiSourceDefinition(input) {
     classes,
     relationships: Array.isArray(body.relationships) ? body.relationships : [],
   };
-}
-
-async function saveActions(jsonArg) {
-  const input = readJsonArg(jsonArg);
-  if (!input || typeof input !== 'object' || (Array.isArray(input) && input.length === 0)) {
-    die(msg('action-save 需要一个 Action 对象或非空数组', 'action-save requires an Action object or a non-empty array'));
-  }
-  const items = Array.isArray(input) ? input : [input];
-  const results = [];
-  for (const item of items) {
-    const saved = await post('/action/save', item);
-    if (!DRY) {
-      results.push({
-        id: saved.id,
-        name: saved.name,
-        status: saved.status,
-        function: saved.function ? { id: saved.function.id } : undefined,
-        codeHash: saved.codeHash,
-      });
-    }
-  }
-  if (!DRY) {
-    console.log(JSON.stringify(Array.isArray(input) ? results : results[0], null, 2));
-  }
-}
-
-async function trialAction(id, jsonArg) {
-  const body = { id };
-  if (jsonArg !== undefined) {
-    const extra = readJsonArg(jsonArg);
-    if (!extra || typeof extra !== 'object' || Array.isArray(extra)) {
-      die(msg(
-        'action-trial 第二个参数应为 JSON 对象：{"sample"?:{...},"parameters"?:{...}}',
-        'Second argument to action-trial must be a JSON object: {"sample"?:{...},"parameters"?:{...}}',
-      ));
-    }
-    const unknown = Object.keys(extra).filter((key) => key !== 'sample' && key !== 'parameters');
-    if (unknown.length > 0) {
-      die(msg(
-        `action-trial 仅接受 sample 和 parameters 字段，发现多余字段: ${unknown.join(', ')}`,
-        `action-trial only accepts sample and parameters fields; unexpected: ${unknown.join(', ')}`,
-      ));
-    }
-    if (extra.sample !== undefined) body.sample = extra.sample;
-    if (extra.parameters !== undefined) body.parameters = extra.parameters;
-  }
-  const data = await post('/action/trial', body);
-  if (DRY) return;
-  console.log(JSON.stringify(data, null, 2));
-  if (data && data.passed === false) process.exit(1);
-}
-
-async function setStatus(asset, id, status, extra = {}) {
-  const res = await post(`/${asset}/setStatus`, { ids: [id], status, ...extra });
-  if (DRY) return;
-  const item = res?.items?.[0];
-  if (!item || item.outcome !== 'success') {
-    const reason = item?.error?.message || item?.message || item?.code || msg('未知拒绝原因', 'Unknown rejection reason');
-    die(msg(`${asset} ${status} 失败 (${id}): ${reason}`, `${asset} ${status} failed (${id}): ${reason}`), item);
-  }
-  const saved = item.data || {};
-  const out = { id: saved.id || item.id || id, status: saved.status || status };
-  if (saved.codeHash !== undefined) out.codeHash = saved.codeHash;
-  console.log(JSON.stringify(out, null, 2));
-}
-
-// Who may use a MetricView after its first publication: only self (default), the whole domain, or one authorization policy.
-function metricPublicationAccess(value) {
-  if (value === 'self') return { kind: 'self' };
-  if (value === 'domain') return { kind: 'domain' };
-  const policyId = value.startsWith('policy:') ? value.slice('policy:'.length) : '';
-  if (!policyId) die(msg('--access 只接受 self、domain 或 policy:<policyId>', '--access requires self, domain, or policy:<policyId>'));
-  return { kind: 'policy', policyId };
 }
 
 function rowsOf(data) {
@@ -673,168 +503,9 @@ if (cmd === 'login') {
   }
   const runs = await praxisGet('/runs?limit=1', domainId);
   console.log(JSON.stringify({ ok: true, domainId, praxis: PRAXIS, runs: Array.isArray(runs) ? runs.length : undefined }, null, 2));
-} else if (cmd === 'schema-overview') {
-  console.log(JSON.stringify(await get('/ontology/query/overview'), null, 2));
-} else if (cmd === 'object-types') {
-  console.log(JSON.stringify(await get('/ontology/model/object-types'), null, 2));
-} else if (cmd === 'object-type') {
-  const className = requireArg(args, 0, 'object-type <className>');
-  console.log(JSON.stringify(await get(`/ontology/model/object-type${queryString({ className })}`), null, 2));
-} else if (cmd === 'object-type-create') {
-  const body = requireObject(readJsonArg(requireArg(args, 0, 'object-type-create <json>{className,primaryKeyName,showName,classDesc}')), 'object-type-create');
-  console.log(JSON.stringify(await post('/ontology/model/object-type/create', body), null, 2));
-} else if (cmd === 'object-type-update') {
-  const body = requireObject(readJsonArg(requireArg(args, 0, 'object-type-update <json>{className,showName,classDesc}')), 'object-type-update');
-  console.log(JSON.stringify(await post('/ontology/model/object-type/update', body), null, 2));
-} else if (cmd === 'object-type-delete') {
-  const className = requireArg(args, 0, 'object-type-delete <className>');
-  console.log(JSON.stringify(await post('/ontology/model/object-type/delete', { className }), null, 2));
-} else if (cmd === 'attributes') {
-  const className = args[0];
-  console.log(JSON.stringify(await get(`/ontology/model/attributes${queryString({ className })}`), null, 2));
-} else if (cmd === 'attribute-create') {
-  const body = requireObject(readJsonArg(requireArg(args, 0, 'attribute-create <json>{className,name,showName,type,attrDesc,enable,businessKey,primaryKey,options?}')), 'attribute-create');
-  console.log(JSON.stringify(await post('/ontology/model/attribute/create', body), null, 2));
-} else if (cmd === 'attribute-update') {
-  const body = requireObject(readJsonArg(requireArg(args, 0, 'attribute-update <json>{className,name,showName,attrDesc,enable,businessKey,primaryKey?,options?}')), 'attribute-update');
-  if (Object.hasOwn(body, 'type')) {
-    die(msg(
-      'attribute-update 不能直接改 type；新建同义属性并迁移数据，或按平台模型升级流程处理',
-      'attribute-update cannot change type directly; create a new attribute and migrate data, or follow the model upgrade flow',
-    ));
-  }
-  console.log(JSON.stringify(await post('/ontology/model/attribute/update', body), null, 2));
-} else if (cmd === 'attribute-primary-key') {
-  const body = requireObject(readJsonArg(requireArg(args, 0, 'attribute-primary-key <json>{className,name}')), 'attribute-primary-key');
-  console.log(JSON.stringify(await post('/ontology/model/attribute/primary-key', body), null, 2));
-} else if (cmd === 'attribute-delete') {
-  const body = requireObject(readJsonArg(requireArg(args, 0, 'attribute-delete <json>{className,name}')), 'attribute-delete');
-  console.log(JSON.stringify(await post('/ontology/model/attribute/delete', body), null, 2));
-} else if (cmd === 'relationships') {
-  const className = args[0];
-  console.log(JSON.stringify(await get(`/ontology/model/relationships${queryString({ className })}`), null, 2));
-} else if (cmd === 'relationship') {
-  const relationship = requireArg(args, 0, 'relationship <relationship>');
-  console.log(JSON.stringify(await get(`/ontology/model/relationship${queryString({ relationship })}`), null, 2));
-} else if (cmd === 'relationship-create') {
-  const body = requireObject(readJsonArg(requireArg(args, 0, 'relationship-create <json>{relationship,fromclass,toclass,desc,fromField,toField} (join fields only; n:n via ontoplato-model-builder)')), 'relationship-create');
-  console.log(JSON.stringify(await post('/ontology/model/relationship/create', body), null, 2));
-} else if (cmd === 'relationship-update') {
-  const body = requireObject(readJsonArg(requireArg(args, 0, 'relationship-update <json>{relationship,desc,fromField,toField} (does not edit type/linkTable*; n:n via ontoplato-model-builder)')), 'relationship-update');
-  console.log(JSON.stringify(await post('/ontology/model/relationship/update', body), null, 2));
-} else if (cmd === 'relationship-delete') {
-  const relationship = requireArg(args, 0, 'relationship-delete <relationship>');
-  console.log(JSON.stringify(await post('/ontology/model/relationship/delete', { relationship }), null, 2));
-} else if (cmd === 'knowledge-search') {
-  const body = readJsonArg(requireArg(args, 0, 'knowledge-search <json>'));
-  console.log(JSON.stringify(await post('/ontology/query/knowledge/search', body), null, 2));
-} else if (cmd === 'capability-map') {
-  console.log(JSON.stringify(await workbenchRequest('GET', '/platform-ontology/schema'), null, 2));
 } else if (cmd === 'subjects') {
-  console.log(JSON.stringify(await post('/workflow/subjects', {}), null, 2));
-} else if (cmd === 'roles') {
-  const data = await post('/role/getRoleInfoPage', page);
-  console.log(JSON.stringify(rowsOf(data).map((r) => ({ id: r.id, roleName: r.roleName, roleType: r.roleType, roleDesc: r.roleDesc })), null, 2));
-} else if (cmd === 'role-save') {
-  const body = readJsonArg(requireArg(args, 0, 'role-save <json>{id?,roleName,roleDesc,roleType?}'));
-  if (!body.roleDesc) {
-    body.roleDesc = body.roleName ? msg(`${body.roleName}（业务流程角色）`, `${body.roleName} (workflow role)`) : '';
-    console.error(msg(`! 未提供 roleDesc，已补为「${body.roleDesc}」`, `! roleDesc omitted; defaulted to "${body.roleDesc}"`));
-  }
-  const id = await post('/role/saveOrUpdate', body);
-  console.log(JSON.stringify({ roleId: id }, null, 2));
-} else if (cmd === 'role-members') {
-  const roleId = requireArg(args, 0, msg('role-members <roleId> [userIds逗号分隔]', 'role-members <roleId> [comma-separated userIds]'));
-  if (DRY) {
-    console.log(JSON.stringify({
-      dryRun: true,
-      note: msg('实际会先读当前成员再取并集', 'Live runs read current members first and merge as a union'),
-      path: '/role/addRoleUserRlt',
-      body: { roleId, userIds: args[1] ? args[1].split(',').filter(Boolean) : [] },
-    }, null, 2));
-  } else {
-    const current = rowsOf(await post('/role/getRoleUsers', { id: roleId })).map((r) => r.userId).filter(Boolean);
-    if (!args[1]) {
-      console.log(JSON.stringify({ roleId, members: current }, null, 2));
-    } else {
-      const wanted = args[1].split(',').map((s) => s.trim()).filter(Boolean);
-      const merged = [...new Set([...current, ...wanted])];
-      await post('/role/addRoleUserRlt', { roleId, userIds: merged });
-      console.log(JSON.stringify({ roleId, before: current, now: merged, note: msg('replace 语义，已保留原成员', 'Replace semantics; existing members preserved') }, null, 2));
-    }
-  }
-} else if (cmd === 'role-posts') {
-  const roleId = requireArg(args, 0, msg('role-posts <roleId> [postIds逗号分隔]', 'role-posts <roleId> [comma-separated postIds]'));
-  if (DRY) {
-    console.log(JSON.stringify({ dryRun: true, path: '/role/addRolePostRlt', body: { roleId, postIds: args[1] ? args[1].split(',').filter(Boolean) : [] } }, null, 2));
-  } else {
-    const current = rowsOf(await post('/role/getRolePosts', { id: roleId })).map((r) => r.postId).filter(Boolean);
-    if (!args[1]) {
-      console.log(JSON.stringify({ roleId, postIds: current }, null, 2));
-    } else {
-      const wanted = args[1].split(',').map((s) => s.trim()).filter(Boolean);
-      const merged = [...new Set([...current, ...wanted])];
-      await post('/role/addRolePostRlt', { roleId, postIds: merged });
-      console.log(JSON.stringify({ roleId, before: current, now: merged }, null, 2));
-    }
-  }
-} else if (cmd === 'role-posts-set') {
-  const roleId = requireArg(args, 0, msg('role-posts-set <roleId> <postIds逗号分隔>', 'role-posts-set <roleId> <comma-separated postIds>'));
-  const postIds = args[1] ? args[1].split(',').map((s) => s.trim()).filter(Boolean) : [];
-  await post('/role/addRolePostRlt', { roleId, postIds });
-  console.log(JSON.stringify({ roleId, postIds, note: msg('exact replace；不保留旧岗位', 'Exact replace; previous policies not retained') }, null, 2));
-} else if (cmd === 'post-delete') {
-  const id = requireArg(args, 0, 'post-delete <postId>');
-  await post('/post/deleteById', { id });
-  console.log(JSON.stringify({ ok: true, postId: id }, null, 2));
-} else if (cmd === 'users') {
-  const data = await post('/user/getUserInfoPage', page);
-  console.log(JSON.stringify(rowsOf(data), null, 2));
-} else if (cmd === 'user-save') {
-  const body = readJsonArg(requireArg(args, 0, 'user-save <json>{id?,loginCode,userName,loginPasswd?,roles?,permissionAttributes?}'));
-  if (!body.id && !body.loginPasswd) die(msg('新建用户必须提供 loginPasswd', 'New users require loginPasswd'));
-  // Encrypt loginPasswd with the instance SSO RSA public key and retry once on key rotation.
-  const plainPasswd = body.loginPasswd && !body.loginPasswdEncrypted ? body.loginPasswd : null;
-  delete body.loginPasswdEncrypted;
-  if (plainPasswd && !DRY) {
-    await login();
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const publicKeyPem = await fetchSsoPublicKey(`${BASE}/sso`, { language: process.env.ONTOMATO_LANGUAGE || DEFAULT_LANGUAGE });
-      const payload = { ...body, loginPasswd: encryptRsaPkcs1(plainPasswd, publicKeyPem) };
-      const r = await fetch(`${BASE}/user/saveOrUpdate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify(payload),
-      }).catch((e) => die(msg(
-        `连不上后端 ${BASE}（${e.cause ? e.cause.code || e.cause.message : e.message}）`,
-        `Cannot reach backend ${BASE} (${e.cause ? e.cause.code || e.cause.message : e.message})`,
-      )));
-      const text = await r.text();
-      let json;
-      try {
-        json = JSON.parse(text);
-      } catch {
-        die(msg(`/user/saveOrUpdate 返回非 JSON（HTTP ${r.status}）`, `/user/saveOrUpdate returned non-JSON (HTTP ${r.status})`), text.slice(0, 500));
-      }
-      if (json.success === false && json.data === 'AUTH_KEY_EXPIRED' && attempt === 0) continue;
-      if (json.success === false) {
-        die(
-          json.code
-            ? msg(`/user/saveOrUpdate 失败 (${json.code})`, `/user/saveOrUpdate failed (${json.code})`)
-            : msg('/user/saveOrUpdate 失败', '/user/saveOrUpdate failed'),
-          json.message || json,
-        );
-      }
-      console.log(JSON.stringify(json.data !== undefined ? json.data : json, null, 2));
-      break;
-    }
-  } else {
-    console.log(JSON.stringify(await post('/user/saveOrUpdate', body), null, 2));
-  }
-} else if (cmd === 'user-delete') {
-  const ids = requireArg(args, 0, 'user-delete <userId1,userId2>').split(',').map((s) => s.trim()).filter(Boolean);
-  await post('/user/deleteByIds', ids);
-  console.log(JSON.stringify({ ok: true, userIds: ids }, null, 2));
+  const res = await post('/platform/governance/members', {});
+  console.log(JSON.stringify(res?.members || [], null, 2));
 } else if (cmd === 'business-config') {
   console.log(JSON.stringify(await get('/businessConfig/getConfig'), null, 2));
 } else if (cmd === 'datasource-multi') {
@@ -896,148 +567,6 @@ if (cmd === 'login') {
     checks,
   }, null, 2));
   if (!ok) process.exitCode = 2;
-} else if (cmd === 'org-tree') {
-  console.log(JSON.stringify(await get('/organization/snapshot'), null, 2));
-} else if (cmd === 'org-unit-save') {
-  const body = readJsonArg(requireArg(args, 0, 'org-unit-save <json>{id?,parentId?,name,code?,description?,sort?}'));
-  const id = await post('/organization/unit/save', body);
-  console.log(JSON.stringify({ orgId: id, note: msg('每个域只允许一个根；code 缺省时由平台生成 org-<uuid>', 'Each domain allows one root unit; omitted code defaults to org-<uuid>') }, null, 2));
-} else if (cmd === 'org-unit-delete') {
-  const id = requireArg(args, 0, 'org-unit-delete <orgId>');
-  await post('/organization/unit/delete', { id });
-  console.log(JSON.stringify({ ok: true, orgId: id }, null, 2));
-} else if (cmd === 'member-save') {
-  const userId = requireArg(args, 0, 'member-save <userId> <orgId>');
-  const orgId = requireArg(args, 1, 'member-save <userId> <orgId>');
-  await post('/organization/membership/save', { userId, orgId });
-  console.log(JSON.stringify({ ok: true, userId, orgId }, null, 2));
-} else if (cmd === 'member-remove') {
-  const userId = requireArg(args, 0, 'member-remove <userId> <orgId>');
-  const orgId = requireArg(args, 1, 'member-remove <userId> <orgId>');
-  await post('/organization/membership/remove', { userId, orgId });
-  console.log(JSON.stringify({ ok: true, userId, orgId }, null, 2));
-} else if (cmd === 'member-lock') {
-  const userId = requireArg(args, 0, 'member-lock <userId> <orgId> true|false');
-  const orgId = requireArg(args, 1, 'member-lock <userId> <orgId> true|false');
-  const locked = args[2] === 'true';
-  await post('/organization/membership/lock', { userId, orgId, locked });
-  console.log(JSON.stringify({ ok: true, userId, orgId, locked }, null, 2));
-} else if (cmd === 'position-save') {
-  const body = readJsonArg(requireArg(args, 0, 'position-save <json>{id?,orgId,name,description?,assigneeIds:[]}'));
-  if (!Array.isArray(body.assigneeIds)) die(msg('position-save 必须提供 assigneeIds 数组（空数组表示清空）', 'position-save requires an assigneeIds array (use [] to clear)'));
-  const id = await post('/organization/position/state/save', body);
-  console.log(JSON.stringify({ positionId: id }, null, 2));
-} else if (cmd === 'position-delete') {
-  const id = requireArg(args, 0, 'position-delete <positionId>');
-  await post('/organization/position/delete', { id });
-  console.log(JSON.stringify({ ok: true, positionId: id }, null, 2));
-} else if (cmd === 'grant-save') {
-  const body = readJsonArg(requireArg(args, 0, 'grant-save <json>{original?,recipient:{grantType,sourceId},roleIds:[],scopes:[]}'));
-  await post('/organization/grant/save', body);
-  console.log(JSON.stringify({ ok: true, note: msg('grantType: organization|subtree|position；scopeType 另见 SKILL.md', 'grantType: organization|subtree|position; see SKILL.md for scopeType') }, null, 2));
-} else if (cmd === 'grant-delete') {
-  const body = readJsonArg(requireArg(args, 0, 'grant-delete <json>{grantType,sourceId}'));
-  await post('/organization/grant/delete', body);
-  console.log(JSON.stringify({ ok: true }, null, 2));
-} else if (cmd === 'posts') {
-  const data = await post('/post/getPostInfoPage', page);
-  console.log(JSON.stringify(rowsOf(data), null, 2));
-} else if (cmd === 'post-save') {
-  const body = readJsonArg(requireArg(args, 0, 'post-save <json>{id?,postName,postType,fullData,postDesc,sort,parentId}'));
-  const id = await post('/post/saveOrUpdate', body);
-  console.log(JSON.stringify({ postId: id }, null, 2));
-} else if (cmd === 'management-catalog') {
-  console.log(JSON.stringify(await get('/platform/governance/policy-configuration/management-catalog'), null, 2));
-} else if (cmd === 'post-management') {
-  const policyId = requireArg(args, 0, msg('post-management <policyId> [groupId:READ|CHANGE逗号分隔]', 'post-management <policyId> [comma-separated groupId:READ|CHANGE]'));
-  if (args[1] === undefined) {
-    console.log(JSON.stringify(await post('/platform/governance/policy-configuration/management', { policyId }), null, 2));
-  } else {
-    const groups = args[1].split(',').map((s) => s.trim()).filter(Boolean).map((entry) => {
-      const [groupId, access] = entry.split(':', 2).map((part) => part.trim());
-      if (!groupId || (access !== 'READ' && access !== 'CHANGE')) {
-        throw new Error(msg(`无效的功能组授权 "${entry}"，格式应为 groupId:READ 或 groupId:CHANGE`, `Invalid management group grant "${entry}", expected groupId:READ or groupId:CHANGE`));
-      }
-      return { groupId, access };
-    });
-    await post('/platform/governance/policy-configuration/management/replace', { policyId, groups });
-    console.log(JSON.stringify({ ok: true, policyId, groups }, null, 2));
-  }
-} else if (cmd === 'post-objects') {
-  const policyId = requireArg(args, 0, 'post-objects <policyId>');
-  console.log(JSON.stringify(await post('/platform/governance/policy-configuration/objects', { policyId }), null, 2));
-} else if (cmd === 'post-data') {
-  const postId = requireArg(args, 0, 'post-data <postId>');
-  console.log(JSON.stringify(await post('/platform/governance/policy-configuration/data', { policyId: postId }), null, 2));
-} else if (cmd === 'data-permission-save') {
-  const body = readJsonArg(requireArg(args, 0, 'data-permission-save <json>{id?,postId,dataType,className,permission}'));
-  const id = await post('/platform/governance/policy-configuration/data/save', body);
-  console.log(JSON.stringify({ id }, null, 2));
-} else if (cmd === 'data-permission-delete') {
-  const id = requireArg(args, 0, 'data-permission-delete <id>');
-  await post('/platform/governance/policy-configuration/data/delete', { id });
-  console.log(JSON.stringify({ ok: true, id }, null, 2));
-} else if (cmd === 'metric-list') {
-  const body = { status: args[0] || null, className: args[1] || null };
-  console.log(JSON.stringify(await post('/metricView/queryList', body), null, 2));
-} else if (cmd === 'metric-get') {
-  const id = requireArg(args, 0, 'metric-get <metricId>');
-  console.log(JSON.stringify(await post('/metricView/queryById', { id }), null, 2));
-} else if (cmd === 'metric-save') {
-  const body = readJsonArg(requireArg(args, 0, 'metric-save <json|@json>'));
-  console.log(JSON.stringify(await post('/metricView/save', body), null, 2));
-} else if (cmd === 'metric-set-status') {
-  const usage = 'metric-set-status <metricId> <status> [--access self|domain|policy:<policyId>]';
-  const accessIndex = args.indexOf('--access');
-  const extra = {};
-  if (accessIndex >= 0) extra.publicationAccess = metricPublicationAccess(requireArg(args.splice(accessIndex, 2), 1, usage));
-  await setStatus('metricView', requireArg(args, 0, usage), requireArg(args, 1, usage), extra);
-} else if (cmd === 'metric-delete') {
-  const id = requireArg(args, 0, 'metric-delete <metricId>');
-  console.log(JSON.stringify(await post('/metricView/delete', { id }), null, 2));
-} else if (cmd === 'function-list') {
-  const body = { operation: args[0] || null, className: args[1] || null };
-  console.log(JSON.stringify(await post('/function/queryList', body), null, 2));
-} else if (cmd === 'function-get') {
-  const id = requireArg(args, 0, 'function-get <functionId>');
-  console.log(JSON.stringify(await post('/function/queryById', { id }), null, 2));
-} else if (cmd === 'function-save') {
-  const body = readJsonArg(requireArg(args, 0, 'function-save <json|@json>'));
-  console.log(JSON.stringify(await post('/function/save', body), null, 2));
-} else if (cmd === 'function-delete') {
-  const id = requireArg(args, 0, 'function-delete <functionId>');
-  console.log(JSON.stringify(await post('/function/delete', { id }), null, 2));
-} else if (cmd === 'skills') {
-  console.log(JSON.stringify(await workbenchRequest('GET', '/skills'), null, 2));
-} else if (cmd === 'skill-files') {
-  const id = requireArg(args, 0, 'skill-files <skillId>');
-  console.log(JSON.stringify(await workbenchRequest('GET', `/skills/${encodeURIComponent(id)}/files`), null, 2));
-} else if (cmd === 'skill-import') {
-  const file = requireArg(args, 0, 'skill-import <file.zip> [--overwrite]');
-  console.log(JSON.stringify(await workbenchUpload(file, args.includes('--overwrite')), null, 2));
-} else if (cmd === 'skill-export') {
-  const id = requireArg(args, 0, 'skill-export <skillId> <output.zip>');
-  const output = requireArg(args, 1, 'skill-export <skillId> <output.zip>');
-  console.log(JSON.stringify(await workbenchDownload(`/skills/${encodeURIComponent(id)}/export`, output), null, 2));
-} else if (cmd === 'skill-delete') {
-  const id = requireArg(args, 0, 'skill-delete <skillId>');
-  console.log(JSON.stringify(await workbenchRequest('DELETE', `/skills/${encodeURIComponent(id)}`), null, 2));
-} else if (cmd === 'actions') {
-  const data = await post('/action/queryList', { status: args[0] || null });
-  console.log(JSON.stringify(rowsOf(data).map((a) => ({ id: a.id, name: a.name, status: a.status, trialStatus: a.trialStatus, approvalMode: a.approvalMode, operation: a.function && a.function.operation })), null, 2));
-} else if (cmd === 'action-get') {
-  console.log(JSON.stringify(await post('/action/queryById', { id: requireArg(args, 0, 'action-get <actionId>') }), null, 2));
-} else if (cmd === 'action-save') {
-  await saveActions(requireArg(args, 0, 'action-save <json|@json>'));
-} else if (cmd === 'action-trial') {
-  await trialAction(requireArg(args, 0, 'action-trial <actionId> [<json|@json>]'), args[1]);
-} else if (cmd === 'action-reexplain') {
-  const body = readJsonArg(requireArg(args, 0, 'action-reexplain <json>{ids:[...]}'));
-  console.log(JSON.stringify(await post('/action/re-explain', { ...body, missingOnly: body.missingOnly ?? false }), null, 2));
-} else if (cmd === 'action-publish') {
-  await setStatus('action', requireArg(args, 0, 'action-publish <actionId>'), 'PUBLISHED');
-} else if (cmd === 'action-retire') {
-  await setStatus('action', requireArg(args, 0, 'action-retire <actionId>'), 'UNUSED');
 } else if (cmd === 'wf-save') {
   const body = readJsonArg(requireArg(args, 0, 'wf-save <json>{name,definition,steps,runClassName,runContract,temporary,caseFormSchema}'));
   const data = await post('/workflow/save', body);
@@ -1095,12 +624,13 @@ if (cmd === 'login') {
   console.log(JSON.stringify(result, null, 2));
 } else if (cmd === 'verify') {
   const workflowId = requireArg(args, 0, 'verify <workflowId>');
-  const [workflow, subjects, roles, publishedMetrics] = await Promise.all([
+  const [workflow, subjectsRes, roles, publishedMetrics] = await Promise.all([
     post('/workflow/query', { id: workflowId, status: 'ACTIVE' }),
-    post('/workflow/subjects', {}),
+    post('/platform/governance/members', {}),
     post('/role/getRoleInfoPage', page),
     post('/metricView/queryList', { status: 'PUBLISHED' }),
   ]);
+  const subjects = subjectsRes?.members || [];
   const roleIdsByCode = new Map();
   for (const role of rowsOf(roles)) {
     const code = String(role.roleName || '').toUpperCase();
@@ -1136,6 +666,23 @@ if (cmd === 'login') {
       checks.push({ check: `node ${id} capability`, ok: typeof node?.capability === 'string' && node.capability.length > 0, value: node?.capability });
       checks.push({ check: `node ${id} performer`, ok: ['human', 'service', 'agent'].includes(node?.performer), value: node?.performer });
       checks.push({ check: `node ${id} completionPolicy`, ok: completion(node?.completionPolicy), value: node?.completionPolicy });
+      if (node?.timeout !== undefined) {
+        const afterSeconds = Number(node?.timeout?.afterSeconds);
+        checks.push({ check: `node ${id} timeout performer`, ok: node?.performer === 'human', value: node?.performer });
+        checks.push({
+          check: `node ${id} timeout afterSeconds`,
+          ok: Number.isFinite(afterSeconds) && afterSeconds > 0 && afterSeconds <= 365 * 24 * 60 * 60,
+          value: node?.timeout?.afterSeconds,
+        });
+        checks.push({ check: `node ${id} timeout wait conflict`, ok: !node?.wait, value: node?.wait || null });
+        const hasTimedOutTransition = transitions.some((transition) =>
+          String(transition?.from || '') === id && String(transition?.outcome || '') === 'timed_out');
+        checks.push({
+          check: `node ${id} timed_out transition`,
+          ok: hasTimedOutTransition,
+          value: hasTimedOutTransition,
+        });
+      }
       if (node?.performer === 'human') {
         checks.push({ check: `node ${id} actor`, ok: Boolean(node?.actor), value: node?.actor || 'missing' });
         checks.push({ check: `node ${id} executionIdentity`, ok: node?.executionIdentity === 'actor', value: node?.executionIdentity });
@@ -1244,8 +791,7 @@ if (cmd === 'login') {
   ONTOMATO_API_KEY / OA_API_KEY   OntoPlato API Key
   优先级：--token > --api-key > 用户名+密码；也可用 --user/--password/--domain。
 
-环境变量：ONTOMATO_ONTOLOGY_URL 或 OA_BASE / OA_AUTH；PRAXIS_BASE 可覆盖产品 Praxis 入口；
-          ONTOMATO_WORKBENCH_URL 可覆盖平台 /api 入口
+环境变量：ONTOMATO_ONTOLOGY_URL 或 OA_BASE / OA_AUTH；PRAXIS_BASE 可覆盖产品 Praxis 入口
 写命令都支持 --dry-run（纯本地，不登录、不访问服务端、不落库）。
 
 身份与环境
@@ -1256,63 +802,15 @@ if (cmd === 'login') {
   ping                             workflow 接口是否可达
   domains / domain-create <json>   域列表 / 建域（superAdmin）
   domain-praxis-check [domainId]   核对域 ledger 是否已自动开通
+  subjects                         域内主体及有效角色（核对步骤角色成员）
 
-主体与组织
-  subjects                         域内主体及有效角色
-  users                            用户分页
-  user-save <json>                 新建/修改用户（新建必须有 loginPasswd）
-  user-delete <id1,id2>            删除用户
+Praxis 双源账本
   business-config                  当前业务配置
   datasource-multi <json>          配置 multiSource（业务 + 账本）
   praxis-multisource-save <json>   用 business/ledger 双源模板保存 multiSource
   praxis-multisource-check         核对双源、13 个 Praxis ledger 视图与 21 条本体关系
-  org-tree                         组织快照（单位/岗位/成员/授权）
-  org-unit-save <json>             建/改组织单位
-  org-unit-delete <id>             删组织单位
-  member-save <userId> <orgId>     加成员
-  member-remove <userId> <orgId>   移除成员
-  member-lock <userId> <orgId> <true|false>
-  position-save <json>             岗位（assigneeIds 必填）
-  position-delete <id>
-  grant-save <json>                组织授权（recipient + roleIds + scopes）
-  grant-delete <json>              {grantType,sourceId}
 
-角色与权限
-  roles / role-save <json>         角色列表 / 新建或改名
-  role-members <roleId> [ids]      看/合并角色成员
-  role-posts <roleId> [postIds]    看/合并角色岗位
-  role-posts-set <roleId> <postIds> 精确替换角色岗位（不保留旧值）
-  posts / post-save <json>         岗位列表 / 新建或改名
-  post-delete <id>                 删除岗位
-  management-catalog              查看属主声明的接口功能组目录
-  post-management <policyId> [groupId:READ|CHANGE,...] 查看/替换策略接口功能组授权
-  post-objects <policyId>         查看策略的具体入口和对象授权
-  post-data <postId>               看岗位数据权限
-  data-permission-save <json>      建/改数据权限（dataType 1 行 / 2 字段）
-  data-permission-delete <id>      删数据权限
-
-概念组件
-  schema-overview                  本体对象与关系统计
-  capability-map                   平台概念能力图谱
-  object-types / object-type <class> / object-type-create|update|delete
-  attributes [class] / attribute-create|update|delete|primary-key
-  relationships [class] / relationship <name> / relationship-create|update|delete
-  knowledge-search <json>          查业务知识
-  metric-list|get|save|delete
-  metric-set-status <id> <status> [--access self|domain|policy:<policyId>]
-                                   改指标视图状态；首次发布（PUBLISHED）须带 --access，受众由用户决定
-  function-list|get|save|delete
-  skills / skill-files <id>        技能目录 / 包内文件
-  skill-import <zip> [--overwrite] / skill-export <id> <zip> / skill-delete <id>
-
-能力与流程
-  actions [status]                 动作列表
-  action-get <id>                  动作详情
-  action-save <json|@json>         保存动作草稿（新建省略 id，由服务端返回）
-  action-trial <id> [json|@json]   沙箱试跑已保存动作（唯一试跑入口，POST /action/trial）
-  action-reexplain <json>          刷新动作解释
-  action-publish <id>              解读就绪且当前版本试跑通过后置为 PUBLISHED（setStatus）
-  action-retire <id>               把动作置为 UNUSED（退休，不删）（setStatus）
+流程与触发器
   wf-save <json>                   存流程草稿（definition 为 v2 运行图，steps 为授权投影）
   wf-query [id]                    查流程
   wf-activate <id>                 激活：冻结版本 + 落授权
@@ -1324,6 +822,8 @@ if (cmd === 'login') {
   trigger-status <id> <status> <revision> / trigger-delete <id> <revision>
   trigger-run <id> / trigger-history <id> [runId]
   verify <workflowId>              检查激活状态、授权、每步角色成员、runContract
+
+对象建模用 ontoplato-model-builder，动作/指标/函数用 ontoplato-capability-builder，权限治理用 ontoplato-permission。
 `, `OntoPlato Workflow Admin Client
 
 Authentication (choose one; no default account):
@@ -1332,8 +832,7 @@ Authentication (choose one; no default account):
   ONTOMATO_API_KEY / OA_API_KEY   OntoPlato API Key
   Precedence: --token > --api-key > username+password; flags --user/--password/--domain also supported.
 
-Environment: ONTOMATO_ONTOLOGY_URL or OA_BASE / OA_AUTH; PRAXIS_BASE overrides the Praxis API base;
-             ONTOMATO_WORKBENCH_URL overrides the platform /api base.
+Environment: ONTOMATO_ONTOLOGY_URL or OA_BASE / OA_AUTH; PRAXIS_BASE overrides the Praxis API base.
 Write commands support --dry-run (local only; no login, network call, or persistence).
 
 Identity & Environment
@@ -1344,63 +843,15 @@ Identity & Environment
   ping                             Check workflow endpoint reachability
   domains / domain-create <json>   List domains / create domain (superAdmin)
   domain-praxis-check [domainId]   Verify domain Praxis ledger readiness
+  subjects                         Domain subjects and effective roles (check step role members)
 
-Subjects & Organization
-  subjects                         Domain subjects and effective roles
-  users                            List users (paged)
-  user-save <json>                 Create/update user (new user requires loginPasswd)
-  user-delete <id1,id2>            Delete users
+Praxis Multi-Source Ledger
   business-config                  Read current business configuration
   datasource-multi <json>          Configure multiSource (business + ledger)
   praxis-multisource-save <json>   Save multiSource using the business/ledger template
   praxis-multisource-check         Verify multiSource and all 13 Praxis ledger views/classes + 21 relations
-  org-tree                         Organization snapshot (units/positions/members/grants)
-  org-unit-save <json>             Create/update org unit
-  org-unit-delete <id>             Delete org unit
-  member-save <userId> <orgId>     Add org member
-  member-remove <userId> <orgId>   Remove org member
-  member-lock <userId> <orgId> <true|false>
-  position-save <json>             Save position (assigneeIds required)
-  position-delete <id>
-  grant-save <json>                Save org grant (recipient + roleIds + scopes)
-  grant-delete <json>              {grantType,sourceId}
 
-Roles & Policies
-  roles / role-save <json>         List roles / create or rename role
-  role-members <roleId> [ids]      Read/merge role members
-  role-posts <roleId> [postIds]    Read/merge role policies
-  role-posts-set <roleId> <postIds> Exact replace of role policies
-  posts / post-save <json>         List policies / create or rename policy
-  post-delete <id>                 Delete policy
-  management-catalog              List owner-declared interface function groups
-  post-management <policyId> [groupId:READ|CHANGE,...] Read/replace interface function group grants on a policy
-  post-objects <policyId>         List entry and object grants on a policy
-  post-data <postId>               List business data permissions on a policy
-  data-permission-save <json>      Create/update data permission (dataType 1=row, 2=field)
-  data-permission-delete <id>      Delete data permission
-
-Conceptual Components
-  schema-overview                  Ontology object and relationship summary
-  capability-map                   Platform capability map
-  object-types / object-type <class> / object-type-create|update|delete
-  attributes [class] / attribute-create|update|delete|primary-key
-  relationships [class] / relationship <name> / relationship-create|update|delete
-  knowledge-search <json>          Search business knowledge
-  metric-list|get|save|delete
-  metric-set-status <id> <status> [--access self|domain|policy:<policyId>]
-                                   Change MetricView status; first publication (PUBLISHED) requires --access, chosen by the user
-  function-list|get|save|delete
-  skills / skill-files <id>        Skill catalog / files in a skill package
-  skill-import <zip> [--overwrite] / skill-export <id> <zip> / skill-delete <id>
-
-Capabilities & Workflows
-  actions [status]                 List Actions
-  action-get <id>                  Inspect Action detail
-  action-save <json|@json>         Save Action draft (omit id on create)
-  action-trial <id> [json|@json]   Run sandbox trial on saved Action (POST /action/trial)
-  action-reexplain <json>          Refresh Action code explanation
-  action-publish <id>              Publish Action once explained and trial-passed (setStatus)
-  action-retire <id>               Retire Action to UNUSED without deleting (setStatus)
+Workflows & Triggers
   wf-save <json>                   Save draft (definition=v2 runtime graph, steps=grant projection)
   wf-query [id]                    Query workflows
   wf-activate <id>                 Activate: freeze version + apply grants
@@ -1412,5 +863,7 @@ Capabilities & Workflows
   trigger-status <id> <status> <revision> / trigger-delete <id> <revision>
   trigger-run <id> / trigger-history <id> [runId]
   verify <workflowId>              Check activation, grants, role members per step, and runContract
+
+Use ontoplato-model-builder for fact objects, ontoplato-capability-builder for Actions/MetricViews/Functions, and ontoplato-permission for permissions.
 `));
 }

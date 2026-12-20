@@ -12,6 +12,8 @@ This directory is for Agents and implementation engineers using OntoPlato. If yo
 | Create a business model, connect a data source, adjust mappings, or import an ontology | [Model and data](capabilities/model-and-data.md) |
 | Install or develop external data adapter plugins for additional data sources | [Data adapter plugins](capabilities/data-adapter-plugins.md) |
 | Install or develop identity plugins for external password auth, redirect SSO, or directory sync | [Identity plugin development and installation](identity-plugins/development-and-install.md) |
+| Connect a new coding Agent engine: develop and install an execution engine adapter and select it in an agent | [Execution engine adapter development and installation](capabilities/execution-engine-adapters.md) |
+| Pack an application, component package, skill, identity plugin, data adapter, or execution engine adapter as a market package and submit it to a public or private source | [Make and submit market packages](capabilities/market-packages.md) |
 | Inspect ontology structure, ask data questions in natural language, call a published metric, or deliver a dataset | [Query and metrics](capabilities/query-and-metrics.md) |
 | Run a business action, orchestrate a workflow, or schedule automatic task runs | [Actions and workflows](capabilities/actions-and-workflows.md) |
 | Look up members, roles, permission policies, and data permissions, or configure permissions with an Agent | [Identity and access](capabilities/identity-and-access.md) |
@@ -20,6 +22,7 @@ This directory is for Agents and implementation engineers using OntoPlato. If yo
 | Choose how to connect an in-platform or external Agent, and locate interface contracts | [Interfaces](reference/interfaces.md) |
 | Deploy a new instance with Docker Compose and GHCR images, sign in for the first time, and create a business domain | [Install OntoPlato](deployment/install.md) |
 | Configure the access address, initial super administrator, authentication secrets, models, data sources, or optional extensions | [Configure OntoPlato](deployment/configuration.md) |
+| Review the DataGov governance application, deployment, and verification | [DataGov integration](fusion/README.md) |
 | Check the current version, read service logs, back up data, and diagnose faults | [Operations](deployment/operations.md) |
 | Publish a configuration package between domains on the same instance, or restore from a backup | [Domain configuration](deployment/operations.md#publish-back-up-and-restore-domain-configuration) |
 | Update an existing deployment by pulling new images, or configure optional automatic updates | [Update deployment](deployment/operations.md#update-the-deployment) |

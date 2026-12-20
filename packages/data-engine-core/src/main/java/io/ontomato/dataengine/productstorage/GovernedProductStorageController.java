@@ -1,5 +1,7 @@
 package io.ontomato.dataengine.productstorage;
 
+import io.ontomato.dataengine.service.authorization.ObjectSave;
+import io.ontomato.dataengine.service.authorization.ManagementEndpoint;
 import static io.ontomato.dataengine.productstorage.ProductStorageTypes.*;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -11,8 +13,6 @@ import io.ontomato.dataengine.service.authorization.AuthorizationService.Verifie
 import io.ontomato.dataengine.service.authorization.ManagementRequestAccess.Owned;
 import io.ontomato.dataengine.service.identity.SaTokenIdentityService;
 import jakarta.servlet.http.HttpServletRequest;
-import java.time.Instant;
-import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -35,17 +35,14 @@ public class GovernedProductStorageController {
     private final AuthorizationService authorization;
     private final GovernedProductStorageService storage;
     private final GovernedProductGraph graph;
-    private final PresetAgentInitializer presets;
 
     GovernedProductStorageController(WorkbenchServiceAuthentication workbench, SaTokenIdentityService identity,
-            AuthorizationService authorization, GovernedProductStorageService storage, GovernedProductGraph graph,
-            PresetAgentInitializer presets) {
+            AuthorizationService authorization, GovernedProductStorageService storage, GovernedProductGraph graph) {
         this.workbench = workbench;
         this.identity = identity;
         this.authorization = authorization;
         this.storage = storage;
         this.graph = graph;
-        this.presets = presets;
     }
 
     @PostMapping("/get")
@@ -71,32 +68,16 @@ public class GovernedProductStorageController {
     public ListResult list(HttpServletRequest request, @RequestBody ListInput input) {
         workbench.authenticate(request);
         if (!input.allDomains()) requireDomain(input.domainId());
-        if (input.kind() == null || (input.limit() != null && input.limit() < 1)
-                || (input.offset() != null && input.offset() < 0))
-            throw badRequest("A kind and valid pagination values are required.");
+        if (input.kind() == null || (input.limit() != null && input.limit() < 1))
+            throw badRequest("A kind and valid limit are required.");
         var target = input.targetFilter();
         if (target != null && (target.targetKind() == null || target.targetIds() == null
                 || target.targetIds().stream().anyMatch(GovernedProductStorageController::blank)))
             throw badRequest("A target kind and IDs are required.");
-        if (input.cursor() != null) {
-            String key = input.cursor().key();
-            if (key == null || blank(input.cursor().id())) throw badRequest("Invalid cursor.");
-            if (input.allDomains()) {
-                int split = key.indexOf('\n');
-                if (split <= 0) throw badRequest("Invalid cross-domain cursor.");
-                key = key.substring(split + 1);
-            }
-            if (input.sort() != Sort.name) {
-                try {
-                    Instant.parse(key);
-                } catch (DateTimeParseException e) {
-                    throw badRequest("Invalid updated cursor.");
-                }
-            }
-        }
         return storage.list(input);
     }
 
+    @ManagementEndpoint(value = {ObjectSave.PANEL, ObjectSave.PROJECTION, ObjectSave.COMPONENT, ObjectSave.AGENT}, enforced = false)
     @PostMapping("/upsert")
     public UpsertResult upsert(HttpServletRequest request, @RequestBody UpsertInput input) {
         workbench.authenticate(request);
@@ -106,6 +87,7 @@ public class GovernedProductStorageController {
         return storage.upsert(input, subject);
     }
 
+    @ManagementEndpoint(value = {ObjectSave.PANEL, ObjectSave.PROJECTION, ObjectSave.COMPONENT, ObjectSave.AGENT}, enforced = false)
     @PostMapping("/batch-upsert")
     public BatchResult batchUpsert(HttpServletRequest request, @RequestBody BatchInput input) {
         workbench.authenticate(request);
@@ -127,6 +109,12 @@ public class GovernedProductStorageController {
         requireTarget(input.kind(), input.id());
         if (input.expectedRevision() != null && input.expectedRevision() < 1)
             throw badRequest("A positive expected revision is required.");
+        if (input.cascadeAllowedProjectionIds() != null
+                && input.cascadeAllowedProjectionIds().stream().anyMatch(GovernedProductStorageController::blank))
+            throw badRequest("Cascade allowed projection IDs cannot be blank.");
+        if (input.cascadeExcludedProjectionIds() != null
+                && input.cascadeExcludedProjectionIds().stream().anyMatch(GovernedProductStorageController::blank))
+            throw badRequest("Cascade excluded projection IDs cannot be blank.");
         if (input.ignoreReferrers() != null) requireTargets(input.ignoreReferrers());
         return storage.delete(input, input.enforceUserAuthorization() ? actor(request, input.domainId()) : null);
     }
@@ -134,32 +122,33 @@ public class GovernedProductStorageController {
     @PostMapping("/references/used-by")
     public UsedBy usedBy(HttpServletRequest request, @RequestBody UsedByInput input) {
         workbench.authenticate(request);
+        if (input.filterByViewer() && input.allDomains())
+            throw badRequest("Viewer filtering requires a single domain.");
         if (!input.allDomains()) requireDomain(input.domainId());
         if (input.targetKind() == null || blank(input.targetId())) throw badRequest("A reference target is required.");
-        return storage.usedBy(input);
+        return storage.usedBy(input, input.filterByViewer() ? actor(request, input.domainId()) : null);
     }
 
-    @PostMapping("/initialize-preset-agents")
-    public InitializePresetAgentsResult initializePresetAgents(HttpServletRequest request,
-            @RequestBody InitializePresetAgentsInput input) {
+    @PostMapping("/migrate-owner-apps")
+    public MigrateOwnerAppsResult migrateOwnerApps(HttpServletRequest request, @RequestBody MigrateOwnerAppsInput input) {
         workbench.authenticate(request);
-        if (input.domainIds() != null) input.domainIds().forEach(GovernedProductStorageController::requireDomain);
-        return presets.initializeDomains(input.domainIds());
-    }
-
-    @PostMapping("/migrate")
-    public MigrationResult migrate(HttpServletRequest request, @RequestBody MigrationInput input) {
-        workbench.authenticate(request);
+        if (input == null) throw badRequest("A migration payload is required.");
+        requireDomain(input.domainId());
         if (input.items() == null) throw badRequest("An items array is required.");
         for (var item : input.items()) {
-            if (item == null) throw badRequest("A migration item is required.");
-            requireDomain(item.domainId());
-            requireBody(item.kind(), item.id(), item.ownerId(), item.status(), item.definition(), item.references());
-            if (item.revision() < 1 || item.name() == null
-                    || item.createdAt() == null || item.updatedAt() == null)
-                throw badRequest("Migration requires stored metadata and timestamps.");
+            if (item == null || (item.kind() != Kind.PANEL && item.kind() != Kind.PROJECTION)
+                    || blank(item.id()) || blank(item.appId())) {
+                throw badRequest("Each migration item requires kind PANEL or PROJECTION, id, and appId.");
+            }
         }
-        return storage.migrate(input);
+        return storage.migrateOwnerApps(input);
+    }
+
+    @PostMapping("/policy-catalog")
+    public PolicyCatalogResult policyCatalog(HttpServletRequest request, @RequestBody PolicyCatalogInput input) {
+        workbench.authenticate(request);
+        requireDomain(input.domainId());
+        return storage.policyCatalog(input);
     }
 
     @PostMapping("/product-graph")
@@ -194,13 +183,38 @@ public class GovernedProductStorageController {
                 QueryGrantService.limit(request))).withJavaUserId(user.getId());
     }
 
+    public record BatchUpsertItem(String id, Kind kind, String ownerId, String ownerAppId, String name, String status,
+            Integer expectedRevision, JsonNode definition, List<Reference> references, FirstPublication firstPublication,
+            boolean enforceUserAuthorization) {
+        public UpsertInput applicationProduct(String domainId, String appId) {
+            var input = new UpsertInput(domainId, kind, id, ownerId, appId, name, status, expectedRevision,
+                    definition, references, firstPublication, enforceUserAuthorization);
+            requireUpsert(input);
+            return input;
+        }
+    }
+
+    public static void requireApplicationTargets(List<Target> targets) {
+        requireTargets(targets);
+        for (var target : targets) {
+            if (target.kind() != Kind.PANEL && target.kind() != Kind.PROJECTION)
+                throw badRequest("An application may own only panels and projections.");
+        }
+    }
+
     private static boolean needsSubject(UpsertInput input) {
-        return input.enforceUserAuthorization() || GovernedProductStorageService.sharedPublication(input.firstPublication());
+        return input.enforceUserAuthorization() || input.ownerAppId() != null
+                || GovernedProductStorageService.sharedPublication(input.firstPublication());
     }
 
     private static void requireUpsert(UpsertInput input) {
         if (input == null) throw badRequest("A product is required.");
         requireBody(input.kind(), input.id(), input.ownerId(), input.status(), input.definition(), input.references());
+        if (input.ownerAppId() != null) {
+            if (input.ownerAppId().isBlank()) throw badRequest("ownerAppId cannot be blank.");
+            if (input.kind() != Kind.PANEL && input.kind() != Kind.PROJECTION)
+                throw badRequest("ownerAppId is only supported for PANEL and PROJECTION products.");
+        }
         var revision = input.expectedRevision();
         if (revision == null ? input.kind() != Kind.OBJECT_DETAIL : revision < 0)
             throw badRequest("Expected revision is required except for object detail mappings.");
@@ -220,6 +234,9 @@ public class GovernedProductStorageController {
         for (var edge : refs) {
             if (edge == null || edge.targetKind() == null || blank(edge.targetId()) || blank(edge.usage()) || edge.usage().length() > 64)
                 throw badRequest("Invalid product reference.");
+        }
+        if (kind == Kind.SKILL) {
+            SkillPackageValidator.validate(definition);
         }
     }
 

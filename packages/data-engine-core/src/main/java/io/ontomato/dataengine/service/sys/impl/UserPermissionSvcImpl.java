@@ -9,6 +9,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -18,9 +19,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 
+import io.ontomato.dataengine.service.authorization.DomainMemberPolicy;
 import io.ontomato.dataengine.service.authorization.PolicyTypes;
 import io.ontomato.dataengine.core.bean.User;
 import io.ontomato.dataengine.dao.sys.CSysDataPermission;
+import io.ontomato.dataengine.dao.sys.CSysRole;
 import io.ontomato.dataengine.dao.sys.CSysRolePostRlt;
 import io.ontomato.dataengine.dao.sys.CSysRoleUserRlt;
 import io.ontomato.dataengine.dao.sys.SysDataPermission;
@@ -51,6 +54,7 @@ import io.ontomato.dataengine.service.sys.bean.OrganizationShareView;
 import io.ontomato.dataengine.service.sys.bean.EffectivePermissionView;
 import io.ontomato.dataengine.service.sys.bean.permission.FieldPermission;
 import io.ontomato.dataengine.service.sys.bean.permission.UserDataPermission;
+import io.ontomato.dataengine.service.sys.panel.GovernanceRefusals;
 import io.ontomato.dataengine.util.ApiKeyRequest;
 import io.ontomato.dataengine.util.SystemUtils;
 
@@ -60,6 +64,9 @@ import io.ontomato.dataengine.util.SaTokenSession;
 @Service
 @RequiredArgsConstructor
 public class UserPermissionSvcImpl implements UserPermissionSvc {
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private io.ontomato.dataengine.episteme.EpistemeSpaceAccess knowledgeSpaces;
 
     final SysRoleUserRltDao userRoleDao;
 
@@ -96,19 +103,20 @@ public class UserPermissionSvcImpl implements UserPermissionSvc {
 
     @Override
     public Set<String> getRoleOrganizationRoots(String userId, String domainId, String roleId) {
-        RoleResolution roles = resolveRoles(userId, domainId);
-        return roles.organizationAuthorization().rootsForRole(roleId, roles.directRoleIds());
+        return resolveRoles(userId, domainId).rootsForRole(roleId);
     }
 
     @Override
     public UserDataPermission getDataPermission(String userId, String domainId) {
-        return resolveDataPermissions(authorizationContext(userId, domainId)).effectiveDataPermission();
+        var permission = resolveDataPermissions(authorizationContext(userId, domainId)).effectiveDataPermission();
+        if (knowledgeSpaces != null) knowledgeSpaces.constrain(permission, userId, domainId);
+        return permission;
     }
 
     @Override
     public EffectivePermissionView getEffectivePermissionView(String userId, String domainId) {
         AuthorizationContext context = authorizationContext(userId, domainId);
-        SystemUtils.assertTrue(Objects.equals(domainId, context.domainId()), "Viewing the permissions of users in other domains is forbidden!");
+        if (!Objects.equals(domainId, context.domainId())) throw GovernanceRefusals.userCrossDomainPermissionForbidden();
         DataPermissionResolution data = resolveDataPermissions(context);
         List<OrganizationRoleGrantView> grants = context.roles().organizationAuthorization().grants();
         Set<String> orgIds = new LinkedHashSet<>();
@@ -175,6 +183,7 @@ public class UserPermissionSvcImpl implements UserPermissionSvc {
 
     private static final class AuthorizationScope {
         private final Map<Subject, AuthorizationContext> subjects = new HashMap<>();
+        private final Map<String, Optional<SysRole>> domainMemberRoles = new HashMap<>();
     }
 
     private static final String REQUEST_AUTHORIZATION = UserPermissionSvcImpl.class.getName() + ".authorization";
@@ -197,13 +206,16 @@ public class UserPermissionSvcImpl implements UserPermissionSvc {
         RequestAttributes request = RequestContextHolder.getRequestAttributes();
         if (request != null) request.removeAttribute(REQUEST_AUTHORIZATION, RequestAttributes.SCOPE_REQUEST);
         AuthorizationScope background = backgroundAuthorization.get();
-        if (background != null) background.subjects.clear();
+        if (background != null) {
+            background.subjects.clear();
+            background.domainMemberRoles.clear();
+        }
     }
 
     private AuthorizationContext authorizationContext(String userId, String domainId) {
         SystemUtils.assertParamNotEmpty(userId, "userId");
         var context = findAuthorizationContext(userId, domainId);
-        SystemUtils.assertNotEmpty(context, "User does not exist or does not belong to the current domain!");
+        if (context == null) throw GovernanceRefusals.memberNotInDomain();
         return context;
     }
 
@@ -236,11 +248,13 @@ public class UserPermissionSvcImpl implements UserPermissionSvc {
         } else {
             scope = backgroundAuthorization.get();
         }
-        if (scope == null) return loadAuthorizationContext(member.get());
-        return scope.subjects.computeIfAbsent(new Subject(userId, domainId), subject -> loadAuthorizationContext(member.get()));
+        if (scope == null) return loadAuthorizationContext(member.get(), null);
+        AuthorizationScope currentScope = scope;
+        return currentScope.subjects.computeIfAbsent(new Subject(userId, domainId),
+                subject -> loadAuthorizationContext(member.get(), currentScope));
     }
 
-    private AuthorizationContext loadAuthorizationContext(UserDetail user) {
+    private AuthorizationContext loadAuthorizationContext(UserDetail user, AuthorizationScope scope) {
         if (user == null) return null;
 
         String userId = user.getId();
@@ -252,16 +266,45 @@ public class UserPermissionSvcImpl implements UserPermissionSvc {
                 organizationSvc.getUserAuthorization(userId, domainId);
         Set<String> candidateRoleIds = new LinkedHashSet<>(assignedDirectRoleIds);
         candidateRoleIds.addAll(organizationAuthorization.roleIds());
-        List<SysRole> effectiveRoles = roleDao.getByIds(candidateRoleIds).stream()
-                .filter(role -> Objects.equals(domainId, role.getDomainId())).toList();
+        Map<String, SysRole> effectiveById = new LinkedHashMap<>();
+        for (SysRole role : roleDao.getByIds(candidateRoleIds)) {
+            if (Objects.equals(domainId, role.getDomainId())) {
+                effectiveById.put(role.getId(), role);
+            }
+        }
+        Set<String> implicitRoleIds = new LinkedHashSet<>();
+        SysRole domainMemberRole = resolveDomainMemberRole(domainId, scope);
+        if (domainMemberRole != null && domainMemberRole.getId() != null) {
+            effectiveById.putIfAbsent(domainMemberRole.getId(), domainMemberRole);
+            implicitRoleIds.add(domainMemberRole.getId());
+        }
+        List<SysRole> effectiveRoles = List.copyOf(effectiveById.values());
         List<SysRole> directRoles = effectiveRoles.stream()
                 .filter(role -> assignedDirectRoleIds.contains(role.getId())).toList();
         RoleResolution roles = new RoleResolution(
-                effectiveRoles.stream().map(SysRole::getId).collect(Collectors.toSet()),
+                effectiveById.keySet(),
                 directRoles.stream().map(SysRole::getId).collect(Collectors.toSet()),
+                implicitRoleIds,
                 organizationAuthorization,
                 isDomainAdministrator(userId, effectiveRoles));
         return new AuthorizationContext(user, domainId, directRoles, effectiveRoles, roles);
+    }
+
+    private SysRole resolveDomainMemberRole(String domainId, AuthorizationScope scope) {
+        if (domainId == null || domainId.isBlank()) return null;
+        if (scope != null) {
+            return scope.domainMemberRoles.computeIfAbsent(domainId, this::loadDomainMemberRole).orElse(null);
+        }
+        return loadDomainMemberRole(domainId).orElse(null);
+    }
+
+    private Optional<SysRole> loadDomainMemberRole(String domainId) {
+        return roleDao.queryList(CSysRole.builder()
+                        .domainIdEqual(domainId)
+                        .roleType(DomainMemberPolicy.ROLE_TYPE)
+                        .build()).stream()
+                .filter(role -> Objects.equals(domainId, role.getDomainId()) && DomainMemberPolicy.isReservedRole(role))
+                .findFirst();
     }
 
     private static boolean isDomainAdministrator(String userId, List<SysRole> effectiveRoles) {
@@ -333,15 +376,21 @@ public class UserPermissionSvcImpl implements UserPermissionSvc {
             DerivedAttributeReads reads) {
         UserDataPermission result = new UserDataPermission();
         if (SystemUtils.isEmpty(postIds)) return result;
-        boolean allData = postDao.getByIds(postIds).stream().anyMatch(post ->
-                Objects.equals(domainId, post.getDomainId()) && Objects.equals(PolicyTypes.BUSINESS_DATA, post.getPostType())
-                        && Objects.equals(1, post.getFullData()));
-        if (allData) {
+        Set<String> fullDataPostIds = postDao.getByIds(postIds).stream()
+                .filter(post -> Objects.equals(domainId, post.getDomainId())
+                        && PolicyTypes.isFullData(post.getPostType(), post.getFullData()))
+                .map(SysPost::getId)
+                .collect(Collectors.toSet());
+        if (!fullDataPostIds.isEmpty()) {
             result.getFullRowPermissions().add("*");
             result.setFullData(includeFields);
         }
+        Set<String> scopedPostIds = postIds.stream()
+                .filter(id -> !fullDataPostIds.contains(id))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (scopedPostIds.isEmpty()) return result;
         List<SysDataPermission> permissions = dataPermissionDao.queryList(
-                CSysDataPermission.builder().postIds(new LinkedHashSet<>(postIds)).build()).stream()
+                CSysDataPermission.builder().postIds(scopedPostIds).build()).stream()
                 .filter(permission -> classNames.contains(permission.getClassName())).toList();
 
         Map<String, Set<String>> rowPostsByClass = new HashMap<>();

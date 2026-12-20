@@ -145,7 +145,9 @@ class OntologyGenerationContractTest {
         new OntologyGenerationService(
             store,
             runtime,
-            new OntologyAgentDefinitions(runtime, code, models),
+            new OntologyAgentDefinitions(runtime, code, models, new PlatformSkillLibrary(),
+                mock(io.ontomato.dataengine.productstorage.GovernedProductStorageService.class),
+                new io.ontomato.dataengine.productstorage.PresetAgentCatalog(new com.fasterxml.jackson.databind.ObjectMapper())),
             grants,
             sessions,
             operations,
@@ -417,14 +419,14 @@ class OntologyGenerationContractTest {
   void readAccessCannotAllocateOrContinueAWriteSandbox() throws Exception {
     var denied = new io.ontomato.dataengine.service.authorization.ActionAuthorization.Denied(
         "CREATE_FORBIDDEN", "Action create permission is required");
-    doThrow(denied).when(actionAuthorization).requireCreate(any());
+    doThrow(denied).when(actionAuthorization).requireSave(any());
     assertThrows(AgentHttpException.class,
         () -> generation.open("action", UUID.randomUUID().toString(), null, owner, true));
     verifyNoInteractions(sandboxService, python);
-    doNothing().when(actionAuthorization).requireCreate(any());
+    doNothing().when(actionAuthorization).requireSave(any());
     var opened = generation.open("action", UUID.randomUUID().toString(), null, owner, true);
     verifyNoInteractions(sandboxService);
-    doThrow(denied).when(actionAuthorization).requireCreate(any());
+    doThrow(denied).when(actionAuthorization).requireSave(any());
     assertThrows(AgentHttpException.class, () -> operations.test(opened.getString("runId"), owner,
         testBody(source, new JSONArray())));
     verifyNoInteractions(python);

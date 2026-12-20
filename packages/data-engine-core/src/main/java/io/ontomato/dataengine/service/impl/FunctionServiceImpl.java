@@ -1,12 +1,13 @@
 package io.ontomato.dataengine.service.impl;
 
+import io.ontomato.dataengine.service.authorization.ObjectSave;
 import io.ontomato.dataengine.productstorage.CoreAssetProductReferences;
 import io.ontomato.dataengine.productstorage.CoreAssetProductReferences.Asset;
 import io.ontomato.dataengine.service.authorization.CapabilityDefinitions;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.SubjectContext;
 import io.ontomato.dataengine.service.authorization.AuthorizationPolicies;
 import io.ontomato.dataengine.service.authorization.AuthorizationPolicies.Selection;
-import io.ontomato.dataengine.service.authorization.AuthorizationService.Create;
+import io.ontomato.dataengine.service.authorization.AuthorizationTypes.ObjectTarget;
 import io.ontomato.dataengine.service.authorization.AuthorizationTypes.Verb;
 import static io.ontomato.dataengine.service.authorization.CapabilityDefinitions.access;
 import static io.ontomato.dataengine.service.authorization.CapabilityDefinitions.functionKind;
@@ -146,11 +147,13 @@ public class FunctionServiceImpl implements FunctionService {
       return;
     }
     functionDao.delete(function.getId());
+    retireFunction(function);
   }
 
   @Override
     public Function save(Function function, String explanationRef, String lang, Selection publication) {
         requireEditableOperation(function);
+        FunctionForm.requireValidLengths(function, "", lang, langService);
         // Normal saves never trust explanation or lineage fields submitted in the request body.
         FunctionDefinitionWriter.clearExplanation(function);
         if (explanationRef == null || explanationRef.isBlank()) explainBeforePublishing(function, publication, lang);
@@ -168,7 +171,7 @@ public class FunctionServiceImpl implements FunctionService {
                 : stored != null && (stored.isPublished() || publication != null);
         if (!publishes) return;
         var subject = definitions.current();
-        if (stored == null) definitions.require(subject, new Create(functionKind(function.getOperation())));
+        if (stored == null) definitions.require(subject, ObjectSave.request(functionKind(function.getOperation())));
         else requireEditable(function, stored, subject, lang);
         function.setFiles(acceptFiles(function, lang));
         if (!FunctionPackage.isPureDsl(function.getFiles(), function.getParameters())) explanations.ensure(function, lang);
@@ -180,7 +183,7 @@ public class FunctionServiceImpl implements FunctionService {
         boolean firstPublish = false;
         Function stored = null;
         if (function.getId() == null) {
-            definitions.require(subject, new Create(kind));
+            definitions.require(subject, ObjectSave.request(kind));
             function.setCreatedBy(subject.identity().userId());
             function.setOrigin(Function.ORIGIN_USER);
             boolean read = Function.OPERATION_READ.equals(function.getOperation());
@@ -205,8 +208,11 @@ public class FunctionServiceImpl implements FunctionService {
 
     @Override
     public Function insertDomainConfig(Function function, String lang) {
+        if (Function.ORIGIN_SYSTEM.equals(function.getOrigin()) || function.getSourceArtifact() != null)
+            throw new OwnerRefusal("FUNCTION_SYSTEM_OWNED",
+                    "System-owned Functions are managed by their own installer or publication service");
         requireEditableOperation(function);
-        FunctionForm.requireValidParametersForOperation(function, "");
+        FunctionForm.requireValidParametersForOperation(function, "", lang, langService);
         if (functionDao.queryByIds(java.util.Set.of(function.getId())).containsKey(function.getId()))
             throw new IllegalArgumentException("Function ID is already in use");
         Map<String, Object> rule = adminService == null ? null : adminService.getJSONRule(function.getDomainId());
@@ -225,7 +231,7 @@ public class FunctionServiceImpl implements FunctionService {
             throw new OwnerRefusal("FUNCTION_NOT_FOUND", langService.get(lang, "Function.notFound"));
         if (Function.OPERATION_PRODUCT.equals(stored.getOperation()))
             throw new OwnerRefusal("FUNCTION_PRODUCT_IMMUTABLE", langService.get(lang, "PanelForm.readOnly.product"));
-        definitions.require(subject, access(stored, Verb.EDIT));
+        definitions.requireSave(subject, functionKind(stored.getOperation()), access(stored, Verb.EDIT));
         if (Function.ORIGIN_SYSTEM.equals(stored.getOrigin()))
             throw new OwnerRefusal("FUNCTION_SYSTEM", langService.get(lang, "Function.cannotModifySystem"));
         if (!stored.getOperation().equals(function.getOperation()))
@@ -243,7 +249,7 @@ public class FunctionServiceImpl implements FunctionService {
 
     @SuppressWarnings("unchecked")
     private Function saveUserFunction(Function function, Function stored, String explanationRef, Owner owner, String lang) {
-        FunctionForm.requireValidParametersForOperation(function, "");
+        FunctionForm.requireValidParametersForOperation(function, "", lang, langService);
         JSONObject requestedLabels = function.getReturnDef() == null ? null : function.getReturnDef().getColumnLabels();
         List<FunctionFile> files = acceptFiles(function, lang);
         function.setFiles(files);
@@ -383,6 +389,14 @@ public class FunctionServiceImpl implements FunctionService {
 		String productRefusal = productReferences.refusal(definitions.current(), Asset.FUNCTION, id, lang, false);
 		if (productRefusal != null) throw new OwnerRefusal("FUNCTION_REFERENCED", productRefusal);
 		functionDao.delete(id);
+		retireFunction(function);
+	}
+
+	private void retireFunction(Function function) {
+		if (firstPublication == null || function == null || Function.OPERATION_PRODUCT.equals(function.getOperation())) return;
+		if (function.getDomainId() == null || function.getDomainId().isBlank() || function.getId() == null || function.getId().isBlank()) return;
+		firstPublication.retireObject(new ObjectTarget(
+				function.getDomainId(), CapabilityDefinitions.functionKind(function.getOperation()), function.getId()));
 	}
 
   @Override
@@ -441,7 +455,7 @@ public class FunctionServiceImpl implements FunctionService {
 
   private Predicate<Function> visibleTo(SubjectContext subject) {
     return function -> Function.OPERATION_PRODUCT.equals(function.getOperation())
-        || definitions.canRead(subject, access(function, Verb.USE));
+        || definitions.canReadStored(subject, function);
   }
 
   @Override
@@ -467,9 +481,9 @@ public class FunctionServiceImpl implements FunctionService {
     } else if ("draft".equals(kind)) {
       var values = request.getJSONObject("values");
       if (values != null && values.getString("operation") != null) {
-          definitions.require(subject, new Create(functionKind(values.getString("operation"))));
-      } else if (!definitions.allows(subject, new Create(functionKind(Function.OPERATION_WRITE)))) {
-          definitions.require(subject, new Create(functionKind(Function.OPERATION_READ)));
+          definitions.require(subject, ObjectSave.request(functionKind(values.getString("operation"))));
+      } else if (!definitions.allows(subject, ObjectSave.request(functionKind(Function.OPERATION_WRITE)))) {
+          definitions.require(subject, ObjectSave.request(functionKind(Function.OPERATION_READ)));
       }
       function = FunctionForm.defaultValues().to(Function.class);
       function.setDomainId(domainId);
@@ -487,7 +501,7 @@ public class FunctionServiceImpl implements FunctionService {
     } else {
       // Submitted values are laid over the current definition: a field a draft leaves out keeps its value.
       values = PanelFormFields.withDraft(current, values);
-      if (request.get("changedField") == null) errors = FunctionForm.fieldErrors(values);
+      if (request.get("changedField") == null) errors = FunctionForm.fieldErrors(values, lang, langService);
     }
     String readOnlyReason = null;
     if (Function.ORIGIN_SYSTEM.equals(function.getOrigin()))

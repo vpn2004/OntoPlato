@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -19,6 +20,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.ontomato.dataengine.core.bean.User;
 import io.ontomato.dataengine.dao.sys.SysDomainMembership;
 import io.ontomato.dataengine.service.identity.SaTokenIdentityService;
+import io.ontomato.dataengine.service.agent.AgentHttpException;
+import io.ontomato.dataengine.service.agent.AgentRuntimeClient;
 import io.ontomato.dataengine.service.authorization.AuthorizationPolicies;
 import io.ontomato.dataengine.service.authorization.ManagementOperations;
 import io.ontomato.dataengine.service.sys.impl.DomainConfigImportService;
@@ -40,22 +43,22 @@ class DomainConfigControllerTest {
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     private final TransactionTemplate transactions = mock(TransactionTemplate.class);
     private final VectorRebuildService vectors = mock(VectorRebuildService.class);
+    private final AgentRuntimeClient runtime = mock(AgentRuntimeClient.class);
     private final SaTokenIdentityService identity = mock(SaTokenIdentityService.class);
     private final DomainMembershipSvc memberships = mock(DomainMembershipSvc.class);
     private final ObjectMapper json = new ObjectMapper();
+    private final io.ontomato.dataengine.service.authorization.JdbcAuthorizationStore grantStore =
+            mock(io.ontomato.dataengine.service.authorization.JdbcAuthorizationStore.class);
     private final AuthorizationPolicies policyOwner = new AuthorizationPolicies(
-            null,
-            new ManagementOperations(List.of(() -> List.of(
-                    new ManagementOperations.Operation("skills.library.read", "Read skills", ManagementOperations.Access.READ),
-                    new ManagementOperations.Operation("skills.library.change", "Change skills", ManagementOperations.Access.CHANGE),
-                    new ManagementOperations.Operation("records.audit.read", "Read audit", ManagementOperations.Access.READ),
-                    new ManagementOperations.Operation("records.monitoring.read", "Read monitoring", ManagementOperations.Access.READ)))),
-            null, null, null, null, null, null);
-    private final AuthorizationPolicyGovernanceController policies = new AuthorizationPolicyGovernanceController(
-            null, identity, null, policyOwner, null, null, null, null, null, null);
+            grantStore,
+            new ManagementOperations(List.of(new AuditLogController.Operations(), new MaintenanceController.Operations(),
+                    () -> List.of(
+                            new ManagementOperations.Operation("skills.library.read", "Read skills", ManagementOperations.Access.READ),
+                            new ManagementOperations.Operation("skills.library.change", "Change skills", ManagementOperations.Access.CHANGE)))),
+            null, null, null);
     private final DomainConfigImportService imports = new DomainConfigImportService(
-            jdbc, transactions, json, null, null, null, vectors, null, policies, policyOwner,
-            null, null, null, null, null, null, null, null);
+            jdbc, transactions, json, null, null, null, vectors, null, policyOwner,
+            null, null, null, null, null, null, null, null, null, runtime, mock(io.ontomato.dataengine.productstorage.MarketInstallationStore.class));
     private final MockMvc mvc = MockMvcBuilders
             .standaloneSetup(new DomainConfigController(identity, memberships, imports))
             .setMessageConverters(new MappingJackson2HttpMessageConverter(json)).build();
@@ -121,7 +124,7 @@ class DomainConfigControllerTest {
     }
 
     @Test
-    void preflightAcceptsCreateGrantsWithEmptyTargetKeys() throws Exception {
+    void preflightRejectsRemovedCreateGrants() throws Exception {
         administrator();
         var request = releaseRequest();
         var tables = (ObjectNode) request.path("bundle").path("tables");
@@ -133,10 +136,70 @@ class DomainConfigControllerTest {
         try (var sa = mockStatic(StpUtil.class)) {
             sa.when(StpUtil::getTokenValue).thenReturn("session");
             mvc.perform(post("/domain-config/preflight").contentType(MediaType.APPLICATION_JSON)
-                    .content(request.toString())).andExpect(status().isOk()).andExpect(jsonPath("$.success").value(true));
+                    .content(request.toString())).andExpect(status().isBadRequest());
         }
-        verify(transactions).executeWithoutResult(any());
-        verifyNoInteractions(jdbc);
+        verifyNoInteractions(transactions, jdbc);
+    }
+
+    @Test
+    void preflightAndImportRejectWrongFunctionDirectionBeforeWriting() throws Exception {
+        administrator();
+        var request = releaseRequest();
+        var tables = (ObjectNode) request.path("bundle").path("tables");
+        tables.withArray("sys_post").addObject().put("id", "policy").put("domain_id", "source").put("post_type", 3);
+        var grant = tables.withArray("object_policy_grant").addObject().put("domain_id", "source")
+                .put("policy_id", "policy").put("target_key", "function-id").putNull("scope");
+        var function = tables.withArray("function").addObject().put("id", "function-id").put("domain_id", "source");
+        try (var sa = mockStatic(StpUtil.class)) {
+            sa.when(StpUtil::getTokenValue).thenReturn("session");
+            function.put("operation", "READ");
+            grant.put("target_kind", "WRITE_FUNCTION").put("verb", "EDIT");
+            for (String entrypoint : List.of("preflight", "import")) {
+                mvc.perform(post("/domain-config/" + entrypoint).contentType(MediaType.APPLICATION_JSON)
+                        .content(request.toString())).andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.message").value("object_policy_grant row 1: no matching package definition for WRITE_FUNCTION, key function-id"));
+            }
+            function.put("operation", "WRITE");
+            grant.put("target_kind", "READ_FUNCTION").put("verb", "USE");
+            mvc.perform(post("/domain-config/preflight").contentType(MediaType.APPLICATION_JSON)
+                    .content(request.toString())).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value("object_policy_grant row 1: no matching package definition for READ_FUNCTION, key function-id"));
+        }
+        verifyNoInteractions(transactions);
+    }
+
+    @Test
+    void privateApplicationWildcardCanBeRestoredOnlyInTheOriginalDomain() throws Exception {
+        administrator();
+        var request = releaseRequest();
+        var bundle = (ObjectNode) request.path("bundle");
+        var tables = (ObjectNode) bundle.path("tables");
+        var policy = tables.withArray("sys_post").addObject().put("id", "policy").put("domain_id", "source").put("post_type", 3);
+        var grant = tables.withArray("object_policy_grant").addObject().put("domain_id", "source")
+                .put("policy_id", "policy").put("target_kind", "ENTRY").put("target_key", "app-private/*")
+                .put("verb", "ENTER").putNull("scope");
+        var target = new io.ontomato.dataengine.service.authorization.AuthorizationTypes.ObjectTarget("target",
+                io.ontomato.dataengine.service.authorization.AuthorizationTypes.Kind.APPLICATION, "app-private");
+        when(grantStore.registeredTarget(target)).thenReturn(true);
+        when(jdbc.queryForObject(org.mockito.ArgumentMatchers.contains("FROM sys_application WHERE domain_id IS NULL"), eq(Boolean.class), eq("app-private")))
+                .thenReturn(false);
+        try (var sa = mockStatic(StpUtil.class)) {
+            sa.when(StpUtil::getTokenValue).thenReturn("session");
+            mvc.perform(post("/domain-config/preflight").contentType(MediaType.APPLICATION_JSON)
+                    .content(request.toString())).andExpect(status().isBadRequest());
+
+            grant.put("target_key", "*");
+            mvc.perform(post("/domain-config/preflight").contentType(MediaType.APPLICATION_JSON)
+                    .content(request.toString())).andExpect(status().isOk());
+
+            bundle.put("kind", "backup");
+            ((ObjectNode) bundle.path("domain")).put("id", "target");
+            ((ObjectNode) tables.path("sys_role").path(0)).put("domain_id", "target");
+            policy.put("domain_id", "target");
+            grant.put("domain_id", "target").put("target_key", "app-private/*");
+            mvc.perform(post("/domain-config/preflight").contentType(MediaType.APPLICATION_JSON)
+                    .content(request.toString())).andExpect(status().isOk());
+        }
     }
 
     @Test
@@ -179,6 +242,15 @@ class DomainConfigControllerTest {
             grant.put("domain_id", "target");
             mvc.perform(post("/domain-config/preflight").contentType(MediaType.APPLICATION_JSON)
                     .content(request.toString())).andExpect(status().isOk());
+            grant.put("target_kind", "ACTION").put("target_key", "system-action").put("verb", "EXECUTE")
+                    .set("scope", json.createObjectNode().put("kind", "all"));
+            mvc.perform(post("/domain-config/preflight").contentType(MediaType.APPLICATION_JSON)
+                    .content(request.toString())).andExpect(status().isOk());
+            grant.put("target_kind", "ENTRY").put("target_key", "episteme/episteme").put("verb", "ENTER").putNull("scope");
+            mvc.perform(post("/domain-config/preflight").contentType(MediaType.APPLICATION_JSON)
+                    .content(request.toString())).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value("object_policy_grant row 1: invalid retained asset target ENTRY/episteme/episteme"));
+            grant.put("target_kind", "METRIC").put("target_key", "removed-metric").put("verb", "USE").putNull("scope");
             var functions = tables.withArray("function");
             functions.addObject().put("id", "package-function").put("domain_id", "target").put("operation", "READ");
             grant.put("target_kind", "READ_FUNCTION").put("target_key", "package-function");
@@ -194,7 +266,7 @@ class DomainConfigControllerTest {
                     .content(request.toString())).andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.message").value("sys_org_unit row 2: unknown column unknown"));
         }
-        verify(transactions).executeWithoutResult(any());
+        verify(transactions, times(2)).executeWithoutResult(any());
         verifyNoInteractions(jdbc);
     }
 
@@ -205,6 +277,10 @@ class DomainConfigControllerTest {
                 {"format":"ontomato-domain-config","formatVersion":4,"kind":"release",
                   "tables":{"metric_view_binding":[{"id":"preset"}]}}
                 """);
+        when(runtime.json(eq("target"), anyString(), eq("/v1/egress/policy"), eq("GET"), eq(null), eq(null)))
+                .thenReturn(com.alibaba.fastjson2.JSONObject.parseObject("""
+                        {"domain":{"defaultAction":"ask","rules":[{"domain":"api.example.com","action":"allow"}]}}
+                        """));
         var vectorStatus = new VectorRebuildStatus();
         vectorStatus.setState(VectorRebuildStatus.State.RUNNING);
         when(vectors.status("target")).thenReturn(vectorStatus);
@@ -212,7 +288,40 @@ class DomainConfigControllerTest {
                 .andExpect(jsonPath("$.message").value("Source vectors are not ready; finish the vector rebuild before exporting a release"));
         vectorStatus.setState(VectorRebuildStatus.State.READY);
         mvc.perform(get("/domain-config/snapshot").param("kind", "release")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.formatVersion").value(4));
+                .andExpect(jsonPath("$.data.formatVersion").value(4))
+                .andExpect(jsonPath("$.data.sandboxEgressPolicy.rules[0].domain").value("api.example.com"));
+    }
+
+    @Test
+    void preflightValidatesSandboxEgressPolicyThroughRuntime() throws Exception {
+        administrator();
+        var request = releaseRequest();
+        var bundle = (ObjectNode) request.path("bundle");
+        bundle.putObject("sandboxEgressPolicy").put("defaultAction", "ask")
+                .putArray("rules").addObject().put("domain", "*").put("action", "allow");
+        when(runtime.json(eq("target"), eq("domain-config-validate"), eq("/v1/egress/policy/validate"), eq("POST"), any(), eq(null)))
+                .thenThrow(new AgentHttpException(400, "INVALID_EGRESS_POLICY", "rules.0.domain: wildcard invalid"));
+        try (var sa = mockStatic(StpUtil.class)) {
+            sa.when(StpUtil::getTokenValue).thenReturn("session");
+            mvc.perform(post("/domain-config/preflight").contentType(MediaType.APPLICATION_JSON)
+                    .content(request.toString())).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value("sandboxEgressPolicy: rules.0.domain: wildcard invalid"));
+        }
+        verifyNoInteractions(transactions, jdbc);
+    }
+
+    @Test
+    void preflightRejectsExplicitNullSandboxEgressPolicy() throws Exception {
+        administrator();
+        var request = releaseRequest();
+        ((ObjectNode) request.path("bundle")).putNull("sandboxEgressPolicy");
+        try (var sa = mockStatic(StpUtil.class)) {
+            sa.when(StpUtil::getTokenValue).thenReturn("session");
+            mvc.perform(post("/domain-config/preflight").contentType(MediaType.APPLICATION_JSON)
+                    .content(request.toString())).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value("Invalid sandboxEgressPolicy"));
+        }
+        verifyNoInteractions(transactions, jdbc, runtime);
     }
 
     @Test
@@ -224,6 +333,8 @@ class DomainConfigControllerTest {
                   "excluded":{"metric_view":0,"function":0,"product_function":0,"object_policy_grant":20,
                     "object_policy_grant_details":[{"reasonCode":"non_migrated_object_type","count":20,"kinds":{"AGENT":20}}]}}
                 """);
+        when(runtime.json(eq("target"), anyString(), eq("/v1/egress/policy"), eq("GET"), eq(null), eq(null)))
+                .thenReturn(com.alibaba.fastjson2.JSONObject.parseObject("{\"domain\":{\"defaultAction\":\"ask\",\"rules\":[]}}"));
         mvc.perform(get("/domain-config/snapshot").param("kind", "release"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.excluded.object_policy_grant").value(20))
@@ -246,6 +357,7 @@ class DomainConfigControllerTest {
     void preflightRejectsLegacyManagementPolicyOperationPackagesInSupportedLocales() throws Exception {
         administrator();
         var request = releaseRequest();
+        ((ObjectNode) request.path("bundle")).put("formatVersion", 4);
         var tables = (ObjectNode) request.path("bundle").path("tables");
         tables.remove("management_policy_group");
         tables.putArray("management_policy_operation");
@@ -273,14 +385,14 @@ class DomainConfigControllerTest {
     private ObjectNode releaseRequest() {
         var request = json.createObjectNode().put("targetDomainId", "target");
         var bundle = request.putObject("bundle").put("format", "ontomato-domain-config")
-                .put("formatVersion", 4).put("kind", "release").put("sourceProductVersion", "5.0.0");
+                .put("formatVersion", 5).put("kind", "release").put("sourceProductVersion", "5.0.0");
         bundle.putObject("domain").put("id", "source");
         bundle.putArray("users").addObject().put("id", "source-admin").put("loginCode", "source-admin").put("isAdmin", 1);
         var tables = bundle.putObject("tables");
         for (String table : List.of("json_rule", "function", "action", "metric_view", "metric_view_binding", "knowledgeindex", "sys_post",
                 "sys_role", "sys_org_unit", "sys_org_membership", "sys_org_position", "sys_org_position_assignment",
                 "sys_org_role_grant", "sys_org_grant_scope", "sys_user_permission_attr", "sys_permission_attr_source", "sys_data_permission",
-                "management_policy_group", "object_policy_grant", "sys_role_post_rlt", "sys_role_user_rlt")) {
+                "management_policy_operation", "object_policy_grant", "sys_role_post_rlt", "sys_role_user_rlt", "domain_rail_default")) {
             tables.putArray(table);
         }
         request.set("expectedTables", tables.deepCopy());

@@ -34,7 +34,10 @@ const customerQueryParams = { search: "keyword", page: "page", size: "size", fil
 
 const customerQuery = { source: "type", parameterMode: "fixed", params: customerQueryParams, result: sdkResults.panelRecordQuery } as const;
 
-const modelListByClass = { source: "type", parameterMode: "fixed", params: { className: "className" }, result: sdkResults.panelRecordList } as const;
+const modelLayerParams = { modelLayer: "modelLayer" } as const;
+const modelList = { ...metadataList.list, params: modelLayerParams } as const;
+const modelCount = { ...countRead, params: modelLayerParams } as const;
+const modelListByClass = { source: "type", parameterMode: "fixed", params: { className: "className", ...modelLayerParams }, result: sdkResults.panelRecordList } as const;
 
 const ontologyGraphCountsShape = {
   id: "platform:OntologyGraph/Counts", schema: platformOntologyCountsResponseSchema, replaces: ["panelGraphCounts"],
@@ -70,8 +73,15 @@ export const ontologyModelTypes: Readonly<Record<string, OwnerObjectDeclaration>
   [OBJECT_TYPE]: {
     ...describeType("objectType", "fact"),
     reads: {
-      ...modelReads, ...metadataList, ...referenceReads, count: countRead,
-      browsable: metadataList.list,
+      ...modelReads, ...referenceReads, list: modelList, count: modelCount,
+      options: { ...referenceReads.options, params: modelLayerParams },
+      resolve: { ...referenceReads.resolve, params: { ...referenceReads.resolve.params, ...modelLayerParams } },
+      browsable: { ...metadataList.list, params: modelLayerParams },
+      instanceType: {
+        source: "type", parameterMode: "fixed", params: { className: "className" }, requiredParams: ["className"],
+        result: sdkResults.panelRecord,
+        outputs: { className: { kind: "scalar", type: "string" }, modelLayer: { kind: "scalar", type: "string" } },
+      },
       instances: {
         ...customerQuery, params: { className: "className", ...customerQueryParams }, requiredParams: ["className"],
         outputs: { detailPath: ontologyInstanceDetailPath },
@@ -92,17 +102,17 @@ export const ontologyModelTypes: Readonly<Record<string, OwnerObjectDeclaration>
           limit: "neighborsLimit", offset: "nonNegativeInt" },
         requiredParams: ["node"], result: ontologyGraphNeighborsShape,
       },
-      instanceGraphOverview: { source: "type", parameterMode: "fixed", params: {}, result: ontologyGraphOverviewShape },
+      instanceGraphOverview: { source: "type", parameterMode: "fixed", params: modelLayerParams, result: ontologyGraphOverviewShape },
       instanceGraphConnections: {
-        source: "type", parameterMode: "fixed", params: { version: "keyword", sampleToken: "keyword" },
+        source: "type", parameterMode: "fixed", params: { version: "keyword", sampleToken: "keyword", ...modelLayerParams },
         meaning: "Read instanceGraphOverview first through the same projection selection. From its READY value, copy version to runtimeParams.version and sampleToken, when present, to runtimeParams.sampleToken on the read request. version is required. Without a token the owner uses its cached sample for that version and reader scope; for an expired or changed sample, read the overview again.",
         requiredParams: ["version"], result: ontologyGraphConnectionsShape,
       },
-      instanceGraphStatistics: { source: "type", parameterMode: "fixed", params: {}, result: ontologyGraphCountsShape },
-      instanceGraphClasses: { source: "type", parameterMode: "fixed", params: {}, result: sdkResults.panelRecordList },
+      instanceGraphStatistics: { source: "type", parameterMode: "fixed", params: modelLayerParams, result: ontologyGraphCountsShape },
+      instanceGraphClasses: { source: "type", parameterMode: "fixed", params: modelLayerParams, result: sdkResults.panelRecordList },
       instanceGraphSearch: {
         source: "type", parameterMode: "fixed",
-        params: { search: "keyword", className: "className", version: "keyword" }, result: sdkResults.panelRecordQuery,
+        params: { search: "keyword", className: "className", version: "keyword", ...modelLayerParams }, result: sdkResults.panelRecordQuery,
       },
       detailPanel: {
         ...modelReads.record,
@@ -120,6 +130,7 @@ export const ontologyModelTypes: Readonly<Record<string, OwnerObjectDeclaration>
         ...modelReads.record,
         outputs: {
           modelingPath: modelingPathOutput,
+          modelLayer: { kind: "scalar", type: "string" },
           className: { kind: "scalar", type: "string" },
           primaryKeyStatus: { kind: "scalar", type: "string" },
           primaryKeyName: { kind: "scalar", type: "string" },
@@ -136,7 +147,7 @@ export const ontologyModelTypes: Readonly<Record<string, OwnerObjectDeclaration>
   [ATTRIBUTE]: {
     ...describeType("attribute", "fact"),
     reads: {
-      ...modelReads, list: modelListByClass, count: countRead,
+      ...modelReads, list: modelListByClass, count: modelCount,
       browsable: { ...modelListByClass, requiredParams: ["className"] },
       inlineForm: modelReads.form,
       record: {
@@ -152,8 +163,8 @@ export const ontologyModelTypes: Readonly<Record<string, OwnerObjectDeclaration>
   [RELATIONSHIP]: {
     ...describeType("relationship", "fact"),
     reads: {
-      ...modelReads, list: modelListByClass, count: countRead,
-      record: { ...modelReads.record, outputs: { modelingPath: modelingPathOutput } },
+      ...modelReads, list: modelListByClass, count: modelCount,
+      record: { ...modelReads.record, outputs: { modelingPath: modelingPathOutput, modelLayer: { kind: "scalar", type: "string" } } },
     },
     operations: [`${RELATIONSHIP}.save`, DELETE_RELATIONSHIP],
   },
@@ -212,13 +223,14 @@ export const ontologyCatalogueTypes: Readonly<Record<string, OwnerObjectDeclarat
 };
 
 export const customerObjectReadContributions: Readonly<Record<string, OwnerReadDeclaration>> = {
-  query: customerQuery,
-  record: { source: "object", parameterMode: "fixed", params: {}, result: sdkResults.panelRecord },
+  query: { ...customerQuery, shareable: true },
+  record: { shareable: true, source: "object", parameterMode: "fixed", params: {}, result: sdkResults.panelRecord },
   form: { source: "object", parameterMode: "fixed", params: definitionFormParams, result: sdkResults.panelFormDescription },
   createForm: { source: "type", parameterMode: "fixed", params: definitionFormParams, result: sdkResults.panelFormDescription },
 };
 export const customerRelationReadContributions: Readonly<Record<string, OwnerReadDeclaration>> = {
   neighbors: {
+    shareable: true,
     source: "type", parameterMode: "fixed", params: { node: "graphNode", relationKinds: "relationKinds", limit: "neighborsLimit", offset: "nonNegativeInt" },
     requiredParams: ["node"], result: relationshipNeighborsShape,
   },

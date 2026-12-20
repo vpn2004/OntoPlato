@@ -11,17 +11,16 @@ import { backendPost } from "../../utils/backend-client";
 import { HttpError } from "../../utils/errors";
 import { productDefinitionOwnerHeaders } from "./service-authentication";
 
-export type ObjectKind = "AGENT" | "PANEL" | "PROJECTION" | "COMPONENT" | "METRIC" | "READ_FUNCTION" | "WRITE_FUNCTION" | "TRIGGER" | "SKILL";
+export type ObjectKind = "AGENT" | "PANEL" | "PROJECTION" | "COMPONENT" | "METRIC" | "READ_FUNCTION" | "WRITE_FUNCTION" | "TRIGGER" | "SKILL" | "APPLICATION";
 export type ObjectVerb = "USE" | "VIEW" | "EDIT";
 export interface ObjectDefinition {
   target: { domainId: string; kind: ObjectKind; id: string };
-  ownerFacts: { ownerId: string | null; state: "DRAFT" | "PUBLISHED" };
+  ownerFacts: { ownerId: string | null; state: "DRAFT" | "PUBLISHED"; coauthorIds?: string[] };
 }
-export type ObjectDecisionRequest = (ObjectDefinition & { verb: ObjectVerb }) | { create: ObjectKind };
+export type ObjectDecisionRequest = (ObjectDefinition & { verb: ObjectVerb }) | { save: ObjectKind };
 
-type CatalogueObjectKind = Extract<ObjectKind, "PANEL" | "PROJECTION" | "AGENT">;
+type CatalogueObjectKind = Extract<ObjectKind, "PANEL" | "PROJECTION" | "COMPONENT" | "AGENT">;
 export const objectVisibilityRangeSchema = z.object({
-  fixed: z.boolean(),
   authorId: z.string().nullable(),
   objectIds: z.array(z.string()),
   all: z.boolean(),
@@ -113,7 +112,6 @@ export interface ObjectPermissionSummaryTargetInput {
   id: string;
   name?: string;
   ownerFacts?: { ownerId: string | null; state: "DRAFT" | "PUBLISHED"; coauthorIds?: string[] };
-  fixedDistribution?: boolean;
 }
 
 export async function readObjectPermissionSummaries(

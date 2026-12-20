@@ -5,6 +5,7 @@ import static io.ontomato.dataengine.service.authorization.AuthorizationTypes.*;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import io.ontomato.dataengine.applications.ApplicationCatalog;
 import io.ontomato.dataengine.bean.action.Action;
 import io.ontomato.dataengine.bean.workflow.GrantScope;
 import io.ontomato.dataengine.bean.workflow.Workflow;
@@ -30,7 +31,7 @@ import org.springframework.web.server.ResponseStatusException;
 public class AuthorizationAccessInspector {
     public record InspectRequest(String subjectId, String entryId, String targetPolicyId,
                                  List<InspectItem> items, List<ActionTargetInput> optionalActionTargets) {}
-    public record InspectItem(Kind kind, String id, Verb verb, OwnerFacts ownerFacts, boolean fixedProduct) {}
+    public record InspectItem(Kind kind, String id, Verb verb, OwnerFacts ownerFacts) {}
     public record ActionTargetInput(String actionId, String className, String objectId, Map<String, Object> fields) {}
 
     public record InspectResult(String subjectId, String entryId, String targetPolicyId, ItemResult entry, List<ItemResult> items,
@@ -51,22 +52,22 @@ public class AuthorizationAccessInspector {
     public record Source(String type, String ownerId, String rule, String policyId,
                          @JsonProperty("roleIds") List<String> hitRoleIds, GrantScope scope,
                          String workflowId, String workflowName, Integer version, Integer stepNo,
-                         String label) {
+                         String label, String wildcardKey) {
         static Source ownership(String ownerId, String label) {
-            return new Source("ownership", ownerId, null, null, null, null, null, null, null, null, label);
+            return new Source("ownership", ownerId, null, null, null, null, null, null, null, null, label, null);
         }
 
         static Source distribution(String entitlement, String label) {
-            return new Source("distribution", null, entitlement, null, null, null, null, null, null, null, label);
+            return new Source("distribution", null, entitlement, null, null, null, null, null, null, null, label, null);
         }
 
-        static Source policy(String policyId, List<String> hitRoleIds, GrantScope scope, String label) {
-            return new Source("policy", null, null, policyId, hitRoleIds, scope, null, null, null, null, label);
+        static Source policy(String policyId, List<String> hitRoleIds, GrantScope scope, String label, String wildcardKey) {
+            return new Source("policy", null, null, policyId, hitRoleIds, scope, null, null, null, null, label, wildcardKey);
         }
 
         static Source workflowStep(WorkflowStepAction step, String label) {
             return new Source("workflow_step", null, null, null, null, null,
-                    step.workflowId(), step.workflowName(), step.version(), step.stepNo(), label);
+                    step.workflowId(), step.workflowName(), step.version(), step.stepNo(), label, null);
         }
     }
 
@@ -76,16 +77,18 @@ public class AuthorizationAccessInspector {
     private final WorkflowDao workflows;
     private final MemberCapabilityGrantLookup capabilityGrants;
     private final ActionDao actions;
+    private final ApplicationCatalog applications;
 
     public AuthorizationAccessInspector(AuthorizationService authorization, JdbcAuthorizationStore store,
             AuthorizationPolicies policies, WorkflowDao workflows,
-            MemberCapabilityGrantLookup capabilityGrants, ActionDao actions) {
+            MemberCapabilityGrantLookup capabilityGrants, ActionDao actions, ApplicationCatalog applications) {
         this.authorization = authorization;
         this.store = store;
         this.policies = policies;
         this.workflows = workflows;
         this.capabilityGrants = capabilityGrants;
         this.actions = actions;
+        this.applications = applications;
     }
 
     public InspectResult inspectAccess(SubjectContext caller, InspectRequest request, GovernancePanelCopy copy) {
@@ -96,12 +99,10 @@ public class AuthorizationAccessInspector {
 
         var domainId = caller.identity().domainId();
         var items = request.items() == null ? List.<InspectItem>of() : request.items();
-        var objectRequests = new ArrayList<Request>();
         var actionIds = new LinkedHashSet<String>();
         for (var item : items) {
             validateItem(item, copy);
             if (isActionExecution(item)) actionIds.add(item.id());
-            else objectRequests.add(objectRequest(domainId, item));
         }
         var targetChecks = actionTargets(request.optionalActionTargets(), actionIds, copy);
 
@@ -113,7 +114,6 @@ public class AuthorizationAccessInspector {
                 store.domainRoleNames(domainId),
                 copy);
         var entry = inspectEntry(subject, new ObjectTarget(domainId, Kind.ENTRY, request.entryId()), labelCtx);
-        var decisions = authorization.decideBatch(subject, objectRequests).iterator();
         var steps = actionIds.isEmpty() ? Map.<String, List<ActiveStep>>of() :
                 activeSteps(domainId).stream().filter(step -> actionIds.contains(step.action().actionId()))
                         .collect(Collectors.groupingBy(step -> step.action().actionId()));
@@ -125,7 +125,7 @@ public class AuthorizationAccessInspector {
                 results.add(actionResults.computeIfAbsent(item.id(), id -> inspectAction(subject, item,
                         steps.getOrDefault(id, List.of()), targetChecks.getOrDefault(id, List.of()), workflowAdmissions, labelCtx)));
             } else {
-                results.add(inspectObject(subject, item, decisions.next(), labelCtx));
+                results.add(inspectObject(subject, item, labelCtx));
             }
         }
         var policyId = blank(request.targetPolicyId()) ? null : request.targetPolicyId();
@@ -158,22 +158,27 @@ public class AuthorizationAccessInspector {
     }
 
     private ItemResult inspectEntry(SubjectContext subject, ObjectTarget target, InspectionLabels labels) {
-        var decision = authorization.decide(subject, new Entry(target));
+        var owner = applications.entryOwnerFacts(target.domainId(), target.id());
+        var decision = authorization.decide(subject, new Entry(target, owner));
         var sources = new ArrayList<Source>();
         if (decision.allowed()) {
+            addOwnership(sources, subject, target, Verb.ENTER, owner, labels);
             sources.addAll(policySources(subject, target, Verb.ENTER, labels));
+            if (target.id().indexOf('/') > 0) {
+                var open = applications.admitRegisteredEntry(target.id(), subject);
+                if (!open.allowed()) decision = Decision.denied(open.code(), open.reason());
+            }
         }
-        return itemResult(new InspectItem(Kind.ENTRY, target.id(), Verb.ENTER, null, false), decision, sources, null, null, labels.copy());
+        return itemResult(new InspectItem(Kind.ENTRY, target.id(), Verb.ENTER, owner), decision, sources, null, null, labels.copy());
     }
 
-    private ItemResult inspectObject(SubjectContext subject, InspectItem item, Decision decision, InspectionLabels labels) {
+    private ItemResult inspectObject(SubjectContext subject, InspectItem item, InspectionLabels labels) {
+        var target = objectTarget(subject.identity().domainId(), item);
+        var answer = authorization.inspectObjectAccess(subject, new ObjectAccess(target, item.verb(), item.ownerFacts()));
+        var decision = answer.decision();
         var sources = new ArrayList<Source>();
-        if (item.fixedProduct()) {
-            if (decision.allowed()) sources.add(Source.distribution("object_entitlement",
-                    labels.copy().get("objectPerm.platformBuiltin")));
-        } else if (decision.allowed()) {
-            var target = objectTarget(subject.identity().domainId(), item);
-            addOwnership(sources, subject, target, item.verb(), item.ownerFacts(), labels);
+        if (decision.allowed()) {
+            addOwnership(sources, subject, target, item.verb(), answer.ownerFacts(), labels);
             sources.addAll(policySources(subject, target, item.verb(), labels));
         }
         return itemResult(item, decision, sources, null, null, labels.copy());
@@ -194,7 +199,7 @@ public class AuthorizationAccessInspector {
                         ? DefinitionState.DRAFT : DefinitionState.PUBLISHED, action.getCoauthorIds());
         var standalone = authorization.decideAction(subject,
                 new AuthorizationService.Action(target, new Standalone(), ExecutionTarget.LIVE, owner));
-        if ("PRIVATE_DRAFT".equals(standalone.decision().code())) {
+        if ("PRIVATE_DRAFT".equals(standalone.decision().code()) || "ACTION_NOT_EXECUTABLE".equals(standalone.decision().code())) {
             return itemResult(item, standalone.decision(), List.of(), null,
                     actionTargetResults(targets, standalone.decision(), Admission.DENIED), labels.copy());
         }
@@ -267,19 +272,15 @@ public class AuthorizationAccessInspector {
 
     private List<Source> policySources(SubjectContext subject, ObjectTarget target, Verb verb, InspectionLabels labels) {
         var sources = new ArrayList<Source>();
-        var satisfying = ObjectPermissionVocabulary.satisfyingStoredVerbs(target.kind(), verb);
-        var grants = satisfying.size() == 1
-                ? store.objectGrants(target, satisfying.iterator().next(), subject.objectPolicyIds())
-                : store.objectGrantsForVerbs(target, satisfying, subject.objectPolicyIds());
-        for (var grant : grants) {
+        for (var grant : authorization.effectivePolicySources(subject, target, verb)) {
             var roles = subject.policyRefsByRole().entrySet().stream()
                     .filter(edge -> edge.getValue().stream().anyMatch(ref -> ref.kind() == PolicyKind.OBJECT
                             && ref.policyId().equals(grant.policyId())))
                     .map(Map.Entry::getKey)
-                    .filter(role -> verb != Verb.EXECUTE || grant.scope().kind() == GrantScope.Kind.all
+                    .filter(role -> grant.verb() != Verb.EXECUTE || grant.scope().kind() == GrantScope.Kind.all
                             || !authorization.standaloneScopeValues(subject, target, grant.scope(), role).isEmpty())
                     .sorted().toList();
-            if (verb != Verb.EXECUTE || !roles.isEmpty()) {
+            if (grant.verb() != Verb.EXECUTE || !roles.isEmpty()) {
                 String sourceLabel;
                 if (labels.domainPolicyId() != null && labels.domainPolicyId().equals(grant.policyId())) {
                     sourceLabel = labels.copy().get("objectPerm.domainWide");
@@ -293,7 +294,10 @@ public class AuthorizationAccessInspector {
                 if (grant.scope() != null) {
                     sourceLabel = sourceLabel + " · " + ObjectPermissionVocabulary.scopeLabel(grant.scope(), labels.copy());
                 }
-                sources.add(Source.policy(grant.policyId(), roles, grant.scope(), sourceLabel));
+                String key = grant.target().id();
+                boolean wildcard = AuthorizationWildcards.isWildcardKey(target.kind(), key);
+                if (wildcard) sourceLabel += " · " + labels.copy().get("policy.wildcard.source");
+                sources.add(Source.policy(grant.policyId(), roles, grant.scope(), sourceLabel, wildcard ? key : null));
             }
         }
         return sources;
@@ -319,22 +323,14 @@ public class AuthorizationAccessInspector {
         return byAction;
     }
 
-    private static Request objectRequest(String domainId, InspectItem item) {
-        if (item.fixedProduct()) return new FixedProductRead(item.kind(), item.verb());
-        return item.verb() == Verb.CREATE ? new Create(item.kind()) :
-                new ObjectAccess(objectTarget(domainId, item), item.verb(), item.ownerFacts());
-    }
-
     private static ObjectTarget objectTarget(String domainId, InspectItem item) {
-        return new ObjectTarget(domainId, item.kind(), item.verb() == Verb.CREATE ? "" : item.id());
+        return new ObjectTarget(domainId, item.kind(), item.id());
     }
 
     private static void validateItem(InspectItem item, GovernancePanelCopy copy) {
-        if (item == null || item.kind() == null || item.kind() == Kind.ENTRY || item.verb() == null
-                || item.verb() != Verb.CREATE && blank(item.id()))
+        if (item == null || item.kind() == null || item.kind() == Kind.ENTRY || item.verb() == null || blank(item.id()))
             throw badRequest(copy.get("panels.governance.policy.error.inspectObjectInvalid"));
-        if (item.verb() == Verb.CREATE) AuthorizationPolicies.requireCreateDecision(item.kind());
-        else if (!isActionExecution(item)) {
+        if (!isActionExecution(item)) {
             if (isDerivedReadVerb(item.kind(), item.verb())) throw badRequest(copy.get("panels.governance.policy.error.inspectVerbInvalid"));
             AuthorizationPolicies.requireObjectDecision(item.kind(), item.id(), item.verb());
         }
@@ -350,7 +346,7 @@ public class AuthorizationAccessInspector {
         String levelLabel = ObjectPermissionVocabulary.grantLevelLabel(item.kind(), Set.of(item.verb()), scopes, copy);
         List<String> scopeLabels = scopes == null ? null
                 : scopes.stream().map(s -> ObjectPermissionVocabulary.scopeLabel(s, copy)).toList();
-        return new ItemResult(item.kind(), item.verb() == Verb.CREATE ? "" : item.id(), item.verb(),
+        return new ItemResult(item.kind(), item.id(), item.verb(),
                 kindLabel, levelLabel,
                 decision.allowed(), decision.code(), decision.reason(), sources, scopes, scopeLabels, targets);
     }

@@ -45,10 +45,12 @@ public abstract class SandboxDataAdapter implements DataAdapter {
             String namespace, List<Map<String, Object>> classes, UserDataPermission permission) {
         var rows = new UserDataPermission();
         rows.setFullData(permission.isFullData() || permission.getFullRowPermissions().contains("*"));
-        if (rows.isFullData()) return rows;
         for (var definition : classes) {
             String name = (String) definition.get("className");
             String physical = sandboxClassName(namespace, name);
+            if (permission.getRequiredRowPermissions().containsKey(name))
+                rows.getRequiredRowPermissions().put(physical, permission.getRequiredRowPermissions().get(name));
+            if (rows.isFullData()) continue;
             if (permission.getFullRowPermissions().contains(name)) {
                 rows.getFullRowPermissions().add(physical);
                 continue;

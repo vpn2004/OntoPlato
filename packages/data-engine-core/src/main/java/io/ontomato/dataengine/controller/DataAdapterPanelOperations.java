@@ -12,6 +12,7 @@ import io.ontomato.dataengine.dataAdapter.DataAdapterConnectionField;
 import io.ontomato.dataengine.dataAdapter.DataAdapterProvider;
 import io.ontomato.dataengine.dataAdapter.DataAdapterRegistry;
 import io.ontomato.dataengine.episteme.EpistemeSchema;
+import io.ontomato.dataengine.paneloperations.PanelOperationBundles;
 import io.ontomato.dataengine.paneloperations.PanelOperationCatalog.Declaration;
 import io.ontomato.dataengine.paneloperations.PanelOperationCatalog.LabelSource;
 import io.ontomato.dataengine.paneloperations.PanelOperationSchemas;
@@ -48,16 +49,15 @@ final class DataAdapterPanelOperations {
                 "id", "dataAdapters.checkSandboxPermission", "objectType", OBJECT_TYPE,
                 "labelKey", COPY + "operations.checkSandboxPermission", "kind", "action", "effect", "write", "batch", false,
                 "target", JSONObject.of("source", "input", "input", "config"), "targetKey", target,
-                "targetLabelKey", COPY + "sandbox.title", "permission", BusinessConfigController.CONNECTIONS_PROBE,
+                "targetLabelKey", COPY + "sandbox.title", "requiredManagement", BusinessConfigController.CONNECTIONS_PROBE,
                 "inputSchema", schema(new JSONObject(), List.of()), "resultSchema", sandboxResultSchema(),
-                "request", JSONObject.of("path", PROBE_PATH, "body", "input", "failureCode", "SANDBOX_CHECK_FAILED",
-                        "failureKey", BusinessConfigController.SANDBOX_CHECK_FAILURE),
+                "request", JSONObject.of("path", PROBE_PATH, "body", "input", "response", "ownerReceipt"),
                 "result", JSONObject.of("objects", List.of(), "objectTypes", AFFECTED_TYPES));
         var test = JSONObject.of(
                 "id", "dataAdapters.testConnection", "objectType", OBJECT_TYPE,
                 "labelKey", COPY + "operations.testConnection", "kind", "action", "effect", "read", "batch", false,
                 "target", JSONObject.of("source", "draft"), "targetKey", target, "readTarget", "optionalObject",
-                "permission", List.of(BusinessConfigController.CONNECTIONS_READ, BusinessConfigController.CONNECTIONS_TEST),
+                "requiredManagement", List.of(BusinessConfigController.CONNECTIONS_READ, BusinessConfigController.CONNECTIONS_TEST),
                 "inputSchema", schema(JSONObject.of(
                         "draft", PanelOperationSchemas.runtimeObject("#/properties/draft/additionalProperties"),
                         "parameters", JSONObject.of("$ref", "#/properties/draft"),
@@ -65,7 +65,7 @@ final class DataAdapterPanelOperations {
                 "resultSchema", JSON.parseObject(DataAdapterPanelOperations.class.getResource("/paneloperations/data-adapter-test-result.json")),
                 "resultSections", List.of(JSONObject.of("id", "summary", "kind", "fields", "labelKey", COPY + "record.summary"),
                         JSONObject.of("id", "objects", "kind", "records", "labelKey", COPY + "test.colName")),
-                "request", JSONObject.of("path", TEST_PATH, "body", "input", "response", "readResult", "httpErrors", "ownerCode"));
+                "request", JSONObject.of("path", TEST_PATH, "body", "input", "response", "ownerReceipt"));
         return List.of(saveDeclaration("save", SAVE_PATH, target, List.of(
                         BusinessConfigController.CONNECTIONS_READ, BusinessConfigController.CONNECTIONS_CHANGE)),
                 saveDeclaration("saveRouting", ROUTING_PATH, target, List.of(BusinessConfigController.CONNECTIONS_READ,
@@ -77,7 +77,7 @@ final class DataAdapterPanelOperations {
         return new Declaration(JSONObject.of(
                 "id", OBJECT_TYPE + "." + name, "objectType", OBJECT_TYPE, "labelKey", COPY + "operations." + name,
                 "kind", "form.save", "effect", "write", "batch", false, "target", JSONObject.of("source", "draft"),
-                "targetKey", target, "permission", permission, "inputSchema", PanelOperationSchemas.formSaveInput(),
+                "targetKey", target, "requiredManagement", permission, "inputSchema", PanelOperationSchemas.formSaveInput(),
                 "resultSchema", schema(JSONObject.of("sandboxCapability", sandboxCapabilitySchema(),
                         "adapterMode", JSONObject.of("type", "string")), List.of("adapterMode")),
                 "request", JSONObject.of("path", path, "body", "input", "response", "ownerReceipt", "authErrors", "forbiddenHttpError"),
@@ -113,24 +113,24 @@ final class DataAdapterPanelOperations {
 
     DataAdapterPanelOperations(DataAdapterRegistry registry) {
         this.registry = registry;
-        Locale locale = LocaleContextHolder.getLocale();
-        if ("zh".equals(locale.getLanguage())) {
-            locale = "Hant".equals(locale.getScript()) || List.of("TW", "HK", "MO").contains(locale.getCountry())
-                    ? Locale.TAIWAN : Locale.SIMPLIFIED_CHINESE;
-        }
-        copy = ResourceBundle.getBundle(BUNDLE, locale,
-                ResourceBundle.Control.getNoFallbackControl(ResourceBundle.Control.FORMAT_PROPERTIES));
+        copy = PanelOperationBundles.bundle(BUNDLE, LocaleContextHolder.getLocale());
     }
 
-    record Prepared(String mode, JSONObject payload, JSONObject refusal, JSONArray rows, List<String> classes,
-            List<String> relationships) {}
+    static String text(Locale locale, String key) {
+        return PanelOperationBundles.text(BUNDLE, locale, COPY + key);
+    }
+
+    record TestOutcome(int status, JSONObject receipt) {}
+
+    record Prepared(String mode, JSONObject payload, JSONObject refusal, TestOutcome testError, JSONArray rows,
+            List<String> classes, List<String> relationships) {}
 
     private static Prepared rejected(String code, JSONArray errors) {
         return rejected(code, errors.getJSONObject(0).getString("message"), errors);
     }
 
     private static Prepared rejected(String code, String message, JSONArray errors) {
-        return new Prepared(null, null, refusal(code, message, errors), null, List.of(), List.of());
+        return new Prepared(null, null, refusal(code, message, errors), null, null, List.of(), List.of());
     }
 
     private static JSONObject refusal(String code, String message, JSONArray errors) {
@@ -252,8 +252,10 @@ final class DataAdapterPanelOperations {
     Prepared prepareSave(BusinessConfig stored, JSONObject values, List<String> submitted) {
         String current = Objects.requireNonNullElse(stored.getDataAdapter(), "");
         String mode = string(merge(JSONObject.of("adapterMode", current), values, submitted), "adapterMode").trim();
-        if (!registry.isInstalled(mode)) {
-            return rejected("INVALID_DATA_ADAPTER", JSONArray.of(fieldError("/adapterMode", "invalid_option", adapterUnavailable(mode))));
+        if (!registry.isAvailableForConfiguration(mode)) {
+            String message = registry.isPendingRemoval(mode)
+                    ? registry.pendingRemovalMessage(mode) : adapterUnavailable(mode);
+            return rejected("INVALID_DATA_ADAPTER", JSONArray.of(fieldError("/adapterMode", "invalid_option", message)));
         }
         var multi = stored.getMultiDataSource();
         var errors = new JSONArray();
@@ -263,7 +265,7 @@ final class DataAdapterPanelOperations {
             JSONObject connection = connection(registry.provider(mode), object(merged, "connection"), previous,
                     "/connection", errors, submitted == null);
             if (!errors.isEmpty()) return rejected("INVALID_DATA_ADAPTER", errors);
-            return new Prepared(mode, JSONObject.of("type", mode, "properties", connection), null, null, List.of(), List.of());
+            return new Prepared(mode, JSONObject.of("type", mode, "properties", connection), null, null, null, List.of(), List.of());
         }
 
         var storedSources = sources(multi);
@@ -290,8 +292,10 @@ final class DataAdapterPanelOperations {
 
             JSONObject adapter = adapterDraft(row);
             String type = string(adapter, "adapterType");
-            if (MULTI.equals(type) || !registry.isInstalled(type)) {
-                errors.add(fieldError(path + "/adapter/adapterType", "invalid_option", adapterUnavailable(type)));
+            if (MULTI.equals(type) || !registry.isAvailableForConfiguration(type)) {
+                String message = registry.isPendingRemoval(type)
+                        ? registry.pendingRemovalMessage(type) : adapterUnavailable(type);
+                errors.add(fieldError(path + "/adapter/adapterType", "invalid_option", message));
                 continue;
             }
             JSONObject connection = connection(registry.provider(type), object(adapter, "connection"),
@@ -308,7 +312,7 @@ final class DataAdapterPanelOperations {
         var definition = JSONObject.of("dataSources", result,
                 "classes", routes(routeValues(classRows, "className", "sourceId"), "sourceId"),
                 "relationships", routes(routeValues(relationshipRows, "relationship", "realEdge"), "realEdge"));
-        return new Prepared(MULTI, definition, null, rows, List.of(), List.of());
+        return new Prepared(MULTI, definition, null, null, rows, List.of(), List.of());
     }
 
     private static DataAdapterConnection storedSourceConnection(MultiDataSourceDefinition multi, String id, String type) {
@@ -341,13 +345,13 @@ final class DataAdapterPanelOperations {
         if (submitted != null && !submitted.contains("/relationshipRoutes")) oldRelationships.forEach(relationships::putIfAbsent);
         var definition = JSONObject.of("dataSources", storedSources,
                 "classes", routes(classes, "sourceId"), "relationships", routes(relationships, "realEdge"));
-        return new Prepared(MULTI, definition, null, editableRows(storedSources), classNames, relationshipNames);
+        return new Prepared(MULTI, definition, null, null, editableRows(storedSources), classNames, relationshipNames);
     }
 
 
     Prepared prepareTest(BusinessConfig stored, JSONObject draft, Object sourceParameter) {
         if (sourceParameter != null && !(sourceParameter instanceof String)) {
-            return new Prepared(null, null, testFailure(400, "INVALID_REQUEST", text("test.selectSource")),
+            return new Prepared(null, null, null, testOutcome(400, "refusal", "INVALID_REQUEST", text("test.selectSource")),
                     null, List.of(), List.of());
         }
         String mode = string(draft, "adapterMode").trim();
@@ -386,25 +390,25 @@ final class DataAdapterPanelOperations {
         if (!errors.isEmpty()) return testRejected("INVALID_DATA_ADAPTER", errors.getJSONObject(0).getString("message"));
         var payload = JSONObject.of("type", mode, "properties", properties);
         if (!sourceId.isEmpty()) payload.put("sourceId", sourceId);
-        return new Prepared(mode, payload, null, null, List.of(), List.of());
+        return new Prepared(mode, payload, null, null, null, List.of(), List.of());
     }
 
     private static Prepared testRejected(String code, String message) {
-        return new Prepared(null, null, testFailure(422, code, message), null, List.of(), List.of());
+        return new Prepared(null, null, null, testOutcome(422, "refusal", code, message), null, List.of(), List.of());
     }
 
-    private static JSONObject testFailure(int status, String code, String message) {
-        return JSONObject.of("success", false, "status", status, "code", code, "message", message);
+    private static TestOutcome testOutcome(int status, String kind, String code, String message) {
+        return new TestOutcome(status, JSONObject.of("kind", kind, "code", code, "message", message));
     }
 
-    JSONObject testReceipt(JSONObject envelope) {
+    TestOutcome testReceipt(JSONObject envelope) {
         if (!envelope.getBooleanValue("success")) {
-            return testFailure(422, "DATA_ADAPTER_TEST_FAILED", envelope.getString("message") == null
+            return testOutcome(422, "refusal", "DATA_ADAPTER_TEST_FAILED", envelope.getString("message") == null
                     ? text("test.failed") : envelope.getString("message"));
         }
         var report = envelope.getJSONObject("data");
         String kind = report.getString("kind");
-        if (!validReport(report, kind)) return testFailure(502, "INVALID_TEST_REPORT", text("test.invalidReport"));
+        if (!validReport(report, kind)) return testOutcome(502, "failure", "INVALID_TEST_REPORT", text("test.invalidReport"));
         boolean catalog = "catalog".equals(kind);
         var summary = new JSONArray();
         summary.add(item("test.duration", report.getString("elapsedMs") + " ms"));
@@ -426,13 +430,13 @@ final class DataAdapterPanelOperations {
             if (report.get("clusterName") != null) summary.add(item("test.cluster", report.getString("clusterName")));
             for (Object name : report.getJSONArray("indices")) rows.add(JSONObject.of("name", name));
         }
-        return JSONObject.of("success", true, "data", JSONObject.of("kind", "sections",
+        return new TestOutcome(200, JSONObject.of("kind", "success", "data", JSONObject.of("kind", "sections",
                 "banner", JSONObject.of("tone", "success", "title", text("test.succeeded")),
                 "sections", JSONArray.of(
                         JSONObject.of("id", "summary", "label", text("record.summary"), "kind", "fields", "items", summary),
                         JSONObject.of("id", "objects", "kind", "records", "columns", columns, "rows", rows,
                                 "label", text(catalog ? "test.tablesHeading" : "test.indicesHeading", "count", Integer.toString(rows.size())),
-                                "emptyText", text(catalog ? "test.noTables" : "test.noIndices")))));
+                                "emptyText", text(catalog ? "test.noTables" : "test.noIndices"))))));
     }
 
     private JSONObject item(String key, String value) {
@@ -460,7 +464,20 @@ final class DataAdapterPanelOperations {
         if (envelope.getBooleanValue("success")) {
             var data = envelope.getJSONObject("data");
             data.put("adapterMode", prepared.mode());
-            return JSONObject.of("kind", "success", "data", data);
+            var receipt = JSONObject.of("kind", "success", "data", data);
+            var capability = data.getJSONObject("sandboxCapability");
+            String status = capability == null ? null : capability.getString("status");
+            if ("failed".equals(status)) {
+                String reason = Objects.requireNonNullElse(capability.getString("reason"), "").trim();
+                receipt.put("tone", "warning");
+                receipt.put("message", text("sandbox.savedFailed", "reason", reason).trim());
+            } else if ("unsupported".equals(status)) {
+                receipt.put("tone", "info");
+                receipt.put("message", text("sandbox.savedUnsupported"));
+            } else {
+                receipt.put("message", text("saved"));
+            }
+            return receipt;
         }
         var data = envelope.getJSONObject("data");
         if (data != null && !data.getJSONArray("problems").isEmpty()) {

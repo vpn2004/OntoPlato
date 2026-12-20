@@ -193,20 +193,21 @@ watch(moreOpen, (open, _previous, onCleanup) => {
             <MoreHorizontal :size="16" aria-hidden="true" />
           </button>
           <div v-if="moreOpen" class="page-more-menu" role="menu">
-            <button
-              v-for="action in partitionedActions.moreRegular"
-              :key="action.id"
-              type="button"
-              role="menuitem"
-              class="page-more-item"
-              :disabled="action.disabled || action.loading"
-              :aria-busy="action.loading || undefined"
-              @click="pick(action)"
-            >
-              <LoaderCircle v-if="action.loading" class="action-spinner" :size="16" aria-hidden="true" />
-              <component :is="action.icon" v-else-if="action.icon" :size="16" aria-hidden="true" />
-              <span>{{ action.label }}</span>
-            </button>
+            <template v-for="(action, index) in partitionedActions.moreRegular" :key="action.id">
+              <div v-if="index > 0 && action.dividerBefore" role="separator" class="page-more-divider" />
+              <button
+                type="button"
+                role="menuitem"
+                class="page-more-item"
+                :disabled="action.disabled || action.loading"
+                :aria-busy="action.loading || undefined"
+                @click="pick(action)"
+              >
+                <LoaderCircle v-if="action.loading" class="action-spinner" :size="16" aria-hidden="true" />
+                <component :is="action.icon" v-else-if="action.icon" :size="16" aria-hidden="true" />
+                <span>{{ action.label }}</span>
+              </button>
+            </template>
             <div
               v-if="partitionedActions.moreRegular.length && partitionedActions.moreDanger.length"
               role="separator"
@@ -364,6 +365,9 @@ watch(moreOpen, (open, _previous, onCleanup) => {
 .page-back:focus-visible {
   color: var(--el-color-primary);
 }
+.page-back > svg:dir(rtl) {
+  transform: scaleX(-1);
+}
 .page-back-divider {
   align-self: center;
   flex-shrink: 0;
@@ -432,14 +436,19 @@ watch(moreOpen, (open, _previous, onCleanup) => {
   background: var(--el-color-primary-dark-2);
 }
 .action.danger {
-  border: 1px solid color-mix(in srgb, var(--el-color-danger) 42%, transparent);
-  background: color-mix(in srgb, var(--el-color-danger) 8%, transparent);
-  color: var(--el-color-danger);
+  border: 1px solid var(--el-color-danger-light-5);
+  background: var(--el-color-danger-light-9);
+  color: var(--el-color-danger-text);
 }
 .action.danger:not(:disabled):hover {
   border-color: var(--el-color-danger);
-  background: var(--el-color-danger);
-  color: var(--on-primary, #fff);
+  background: var(--el-color-danger-light-8);
+  color: var(--el-color-danger-text);
+}
+.action.danger:not(:disabled):active {
+  border-color: var(--el-color-danger-text);
+  background: var(--el-color-danger-light-8);
+  color: var(--el-color-danger-text);
 }
 .action:disabled {
   cursor: not-allowed;

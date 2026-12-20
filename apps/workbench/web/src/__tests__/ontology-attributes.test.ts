@@ -1,3 +1,4 @@
+import { productProjectionSchema } from "@ontomato/contracts/product-panels";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineComponent, h, nextTick } from "vue";
 import { provideUnsavedChanges } from "@ontomato/platform-shell";
@@ -79,7 +80,7 @@ const members = Object.fromEntries(
       typeTable: { objectTypes },
       components: catalogue,
     });
-    projections.set(definition.id!, {
+    projections.set(definition.id!, productProjectionSchema.parse({
       ...projection,
       id: definition.id!,
       name,
@@ -91,7 +92,7 @@ const members = Object.fromEntries(
       revision: 1,
       createdAt: "2026-11-23T00:00:00Z",
       updatedAt: "2026-11-23T00:00:00Z",
-    });
+    }));
     return [name, { ...placement, target: { projectionId: definition.id! } }];
   }),
 );
@@ -1031,7 +1032,7 @@ describe("ontology-attributes builtin panel", () => {
       attributes: [
         { primaryKey: "Order.amount", className: "Order", classNameLabel: "Sales Order", name: "amount", label: "Amount", type: "number", primaryKeyFlag: false, businessKey: false, enable: true },
       ],
-      onFormRead: () => Response.json({ status: "error", message: "Ontology service timed out" }),
+      onFormRead: () => Response.json({ status: "error", error: { code: "PANEL_READ_FAILED", message: "Ontology service timed out" } }),
     });
     const firstFailMounted = await firstFailRoute.open();
     try {
@@ -1065,7 +1066,7 @@ describe("ontology-attributes builtin panel", () => {
       attributes: fixture,
       onFormRead: (_key, defaultResponse) => {
         if (failNextFormRead) {
-          return Response.json({ status: "error", message: "Temporary gateway 502" });
+          return Response.json({ status: "error", error: { code: "PANEL_READ_FAILED", message: "Temporary gateway 502" } });
         }
         return defaultResponse();
       },
@@ -1168,10 +1169,10 @@ describe("ontology-attributes builtin panel", () => {
     ];
 
     const rowFormProjection = projections.get("builtin-product-83e60864-e754-4960-aaf4-c1be3208e597");
-    expect(rowFormProjection?.operations?.save?.operation).toEqual({
+    expect(rowFormProjection?.operations?.save).toMatchObject({ operation: {
       kind: "PlatformOperation",
       id: `${ATTRIBUTE}.save`,
-    });
+    } });
 
     const saveCalls: Array<{ operationId: string; targetKey: string; values: Record<string, unknown> }> = [];
     const route = mountAttributesRoute({

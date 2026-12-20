@@ -21,25 +21,25 @@ public interface ActionService {
     default PythonExecuteResult execute(String id, JSONObject param, String lang, User user, UserDataPermission permission,
             int timeoutMinutes, ExecutionTarget target,
             io.ontomato.dataengine.service.authorization.AuthorizationService.ActionPath path) throws Exception {
-        return execute(id, param, lang, user, permission, timeoutMinutes, target, path, null);
+        return execute(id, param, lang, user, permission, timeoutMinutes, target, path, ActionCallerCredential.none());
     }
 
     /**
-     * Execute with the signed-in caller's platform token exposed to the Action runtime as a
-     * separate secret. The token never becomes a business parameter.
+     * Execute with the verified caller credential exposed to the Action runtime as a separate
+     * secret. The credential never becomes a business parameter.
      */
     PythonExecuteResult execute(String id, JSONObject param, String lang, User user, UserDataPermission permission,
             int timeoutMinutes, ExecutionTarget target,
             io.ontomato.dataengine.service.authorization.AuthorizationService.ActionPath path,
-            String callerToken) throws Exception;
+            ActionCallerCredential callerCredential) throws Exception;
 
     /** Execute with validated uploaded files injected into the isolated runtime workspace under {@code _uploads/}. */
     default PythonExecuteResult execute(String id, JSONObject param, String lang, User user, UserDataPermission permission,
             int timeoutMinutes, ExecutionTarget target,
             io.ontomato.dataengine.service.authorization.AuthorizationService.ActionPath path,
-            String callerToken, List<ActionExecutionFiles.UploadedFile> uploadedFiles) throws Exception {
+            ActionCallerCredential callerCredential, List<ActionExecutionFiles.UploadedFile> uploadedFiles) throws Exception {
         if (uploadedFiles == null || uploadedFiles.isEmpty()) {
-            return execute(id, param, lang, user, permission, timeoutMinutes, target, path, callerToken);
+            return execute(id, param, lang, user, permission, timeoutMinutes, target, path, callerCredential);
         }
         throw new UnsupportedOperationException("execute with uploadedFiles must be implemented");
     }
@@ -47,14 +47,12 @@ public interface ActionService {
     default PythonExecuteResult execute(String id, JSONObject param, String lang, User user,
             UserDataPermission permission, int timeoutMinutes, ExecutionTarget target) throws Exception {
         return execute(id, param, lang, user, permission, timeoutMinutes, target,
-                new io.ontomato.dataengine.service.authorization.AuthorizationService.Standalone(), null);
+                new io.ontomato.dataengine.service.authorization.AuthorizationService.Standalone(),
+                ActionCallerCredential.none());
     }
 
 	
 	public Action generateFromNatureLanguage(String question, String lang, String domainId, boolean persistence) throws Exception;
-
-	/** Short business-style examples for the action creation dialog. */
-	public List<String> exampleRequests(String lang, String domainId) throws Exception;
 
 	/** Generates an action with an optional structured intent produced by the creation wizard. */
 	default Action generateFromNatureLanguage(

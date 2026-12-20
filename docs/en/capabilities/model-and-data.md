@@ -6,6 +6,15 @@ Read this page to map business objects, connect an ontology to an existing data 
 
 Sign in with a domain account that has permission to manage models and data sources, then open **Ontology manager → Facts → Ontology graph** in the target domain. First inspect which classes, attributes, and relationships already exist so you do not create duplicate classes or break existing mappings.
 
+Ontology graph, Object types, Attributes, Relation types, and Visual modeling support **Model layer**:
+
+- **Business model**: the default view shows business objects such as people, organizations, and equipment, with their relationships.
+- **Knowledge model**: shows Episteme's built-in knowledge types, including documents, versions, passages, mentions, and assertions.
+
+Ontology graph places its model switch at the top of the canvas. Visual modeling uses a model dropdown in the page header, leaving the canvas editing toolbar unobstructed.
+
+Opening the graph or switching model layers fits and centers every node, including isolated nodes; dragging a node preserves the current view. Graph nodes, relationships, path choices, and header counts change together with the layer; other catalogs filter their rows and choices to the selected layer. Existing object-detail links select the layer published by the target record. Layers organize browsing without moving data or granting additional permissions. New business classes, including business classes created through knowledge processing, remain in the business model even if their storage belongs to the knowledge base. The selected page layer does not restrict Agent retrieval: Agents can still combine business data and knowledge within their existing permissions and knowledge scope.
+
 When modeling and connecting data, align these five things:
 
 | What to confirm or create | Facts to establish |
@@ -30,9 +39,11 @@ Keep the following boundaries in mind when modeling:
 1. **Check or configure the data source connection**: open **System settings → Connections → Data adapters** to review existing data sources, configure connection fields, or test connectivity with the current draft (testing neither saves nor switches the active configuration).
    - **Built-in adapters**: PostgreSQL, MySQL, SQL Server, GaussDB, ClickHouse, DuckDB, MongoDB, ArangoDB, Neo4j, Elasticsearch, OpenSearch, and M3.
    - **Multi-data-source mode**: a single domain can configure multiple data sources and route each object type to a specific data source. Note: M3 cannot be one of multiple data sources; a relationship can be read or written only when both endpoint object types route to the same data source; tables with the same name from two data sources cannot both become ontology classes.
-2. **Connect and model**: to create a data source connection, import an ontology, or adjust physical mappings, follow `skills/en/ontoplato-model-builder/SKILL.md` in this repository.
+2. **Connect and model**: to create a data source connection, import an ontology, or adjust physical mappings, follow `skills/en/ontoplato-model-builder/SKILL.md` in this repository. Inside a platform-hosted session, this skill maintains ontology definitions and outputs schema proposals and SQL for operators to run on the database side; it does not connect directly to the business database.
 3. **Verify the model and the data path**: after the import, check class, attribute, and relationship definitions under **Ontology manager → Facts**, then spot-check sample records in **Object browser** (`/browser/data`) using table mode (with pagination, multi-condition filtering, sorting, and current-page CSV export) and instance graph mode (proportional overview sampled by instance count, with search and step-by-step neighborhood expansion). To confirm that an Agent can also read the data, run [Quickstart](../quickstart.md) with the target identity.
 4. **Vector resource attachments**: files or text can be attached to object instances as vector attributes for similarity search, and viewed or downloaded by file entry on the object detail page.
+
+Object browser supports **Business objects**, **Knowledge objects**, and **All** scopes. It starts with business objects and remembers your last choice. In instance graph mode, switch scope at the top of the canvas; in table mode, use the dropdown before the object type selector. Scope filters object types, search, overview samples, and statistics together. Existing links to a knowledge object type select the knowledge scope. Neighborhood expansion can still follow relationships across model layers within your permissions.
 
 ## Troubleshoot and extend
 

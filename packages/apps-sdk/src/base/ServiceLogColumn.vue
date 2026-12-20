@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineComponent, ref, watch } from "vue";
+import { computed, defineComponent, onScopeDispose, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ElButton } from "element-plus/es/components/button/index";
 import { ElInput, type InputEmits } from "element-plus/es/components/input/index";
@@ -33,7 +33,13 @@ const panel = usePanelContext();
 const sourceParam = useMemberParam("source");
 const levelParam = useMemberParam("level");
 const keywordParam = useMemberParam("keyword");
-watch(() => props.source, value => sourceParam.set(value || null), { immediate: true });
+let appliedSource: string | null = null;
+watch(() => props.source, (value) => {
+  const next = value || null;
+  if (appliedSource !== null && next !== appliedSource) clearShown();
+  appliedSource = next;
+  sourceParam.set(next);
+}, { immediate: true });
 
 const connected = ref(false);
 const endMessage = ref("");
@@ -42,6 +48,9 @@ const filterLevel = ref("");
 const filterKeyword = ref("");
 const container = ref<HTMLElement | null>(null);
 const { lines: logs, enqueue, clear: clearShown } = useAppendLogBuffer<ParsedLogRecord>({ container });
+let appliedLevel: string | null = null;
+let appliedKeyword: string | null = null;
+let keywordTimer: ReturnType<typeof setTimeout> | null = null;
 
 const levelOptions = computed(() => [
   { label: t("common.all"), value: "" },
@@ -52,10 +61,53 @@ const levelOptions = computed(() => [
 ]);
 const iconComponent = computed(() => appIcon(props.icon));
 
-watch(filterLevel, value => levelParam.set(value || null), { immediate: true });
+watch(filterLevel, (value) => {
+  const next = value || null;
+  if (next !== appliedLevel) {
+    appliedLevel = next;
+    clearShown();
+  }
+  levelParam.set(next);
+}, { immediate: true });
+
+function syncKeywordParam(value: string) {
+  if (keywordTimer) {
+    clearTimeout(keywordTimer);
+    keywordTimer = null;
+  }
+  const next = value.trim() || null;
+  if (next !== appliedKeyword) {
+    appliedKeyword = next;
+    clearShown();
+  }
+  keywordParam.set(next);
+}
+
+watch(filterKeyword, (value) => {
+  if (keywordTimer) {
+    clearTimeout(keywordTimer);
+    keywordTimer = null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    syncKeywordParam("");
+    return;
+  }
+  keywordTimer = setTimeout(() => {
+    keywordTimer = null;
+    syncKeywordParam(trimmed);
+  }, 250);
+});
+
+onScopeDispose(() => {
+  if (keywordTimer) {
+    clearTimeout(keywordTimer);
+    keywordTimer = null;
+  }
+});
 
 function applyKeyword(value: string) {
-  keywordParam.set(value || null);
+  syncKeywordParam(value);
 }
 
 function applyKeywordOnEnter(event: Parameters<InputEmits["keydown"]>[0]) {
@@ -67,13 +119,17 @@ const LogObservation = defineComponent({
   setup() {
     observeMemberData("lines", (items) => {
       if (paused.value) return;
-      for (const item of items) enqueue(item as unknown as ParsedLogRecord);
+      for (const raw of items) {
+        enqueue(raw as unknown as ParsedLogRecord);
+      }
     }, {
       onEnd: (state) => {
         connected.value = false;
-        if (state.status === "forbidden") clearShown();
+        if (state.status === "forbidden") {
+          clearShown();
+        }
         endMessage.value = state.status === "error"
-          ? state.message
+          ? (state.error.message || t("platform.errorGenericFallback"))
           : state.status === "forbidden"
             ? (state.reason ?? state.status)
             : state.status;
@@ -138,6 +194,7 @@ function formatLogLine(entry: LogEntry): string {
         clearable
         class="keyword-input"
         @change="applyKeyword"
+        @clear="applyKeyword('')"
         @keydown.enter="applyKeywordOnEnter"
       />
       <span class="panel-spacer" />

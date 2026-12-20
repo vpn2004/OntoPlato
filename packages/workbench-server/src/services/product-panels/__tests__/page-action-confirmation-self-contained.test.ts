@@ -1,8 +1,12 @@
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import express from "express";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   APPLICATION, APPLICATION_PUBLISH_BUILDER_SOURCE, APPLICATION_RESTORE_SOURCE_COMMIT, APPLICATION_SYNC_BUILDER_SOURCE,
 } from "@ontomato/contracts/platform-object-types";
 import type { PanelOperationIntent } from "@ontomato/contracts/panel-agent";
+import { AGENT_EXECUTION_HEADER } from "@ontomato/contracts/agent-runtime-business-callbacks";
 import { PREVIEW_WRITE_FORBIDDEN } from "@ontomato/contracts/execution-context";
 import type { RuntimeRun } from "@ontomato/contracts/agent-runtime";
 import { HttpError } from "../../../utils/errors";
@@ -105,6 +109,7 @@ vi.mock("../../app-builder/project-service", async (importOriginal) => ({
 }));
 
 const operationsModule = await import("../operations");
+const { panelOperationsRouter } = await import("../../../api/routes/product-panels");
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const owner = { domainId: "d", userId: "U" };
@@ -455,26 +460,129 @@ describe("self-contained agent page action confirmations", () => {
     expect(mocks.publishBuilderSource).toHaveBeenCalledWith(owner, credentials, "app-demo", { icon: "box", commit: commitFrozen });
   });
 
-  it("does not freeze or publish a preview run even when a live caller confirms it", async () => {
+  it("requires human confirmation for an App Builder preview run, freezes HEAD, and publishes through the same operation once confirmed", async () => {
     currentRun.channel!.authority.executionKind = "preview";
     mocks.confirmBeforeExecute = false;
-    const liveProject = await vi.importActual<typeof import("../../app-builder/project-service")>("../../app-builder/project-service");
-    mocks.publishBuilderSource.mockImplementationOnce(liveProject.publishApplicationBuilderSource);
     const prepared = await operationsModule.prepareHumanPanelOperation(
       owner, credentials, publishRequest("app-demo", { name: "Preview app", icon: "box" }, "tc-preview-publish"),
     );
-    expect(prepared.questionId).toBeTruthy();
-    expect(mocks.getBuilderProjectStatus).not.toHaveBeenCalled();
+    expect(prepared).toMatchObject({ autoMode: false, questionId: expect.any(String) });
+    expect(mocks.getBuilderProjectStatus).toHaveBeenCalledWith(owner, { ...credentials, executionKind: "preview" }, "app-demo", { localWrite: true });
     expect(mocks.publishBuilderSource).not.toHaveBeenCalled();
-    expect(intents.get(prepared.intentId)).toMatchObject({ source: { executionKind: "preview" } });
+    expect(intents.get(prepared.intentId)).toMatchObject({
+      source: { executionKind: "preview" },
+      call: { input: { values: { name: "Preview app", icon: "box", commit: commitFrozen } } },
+    });
+    const questionCall = mocks.request.mock.calls.find(([path]) => path === "/v1/channel/user-questions");
+    expect(questionCall).toBeDefined();
+    const promptBody = questionCall![2] as { message: string };
+    expect(promptBody.message).toContain("Preview app");
+    expect(promptBody.message).toContain(commitFrozen.slice(0, 7));
+
+    mocks.getBuilderProjectStatus.mockResolvedValue({ materialized: true, headCommit: commitLater });
+    const agentCaller = { ...credentials, headers: { [AGENT_EXECUTION_HEADER]: runId } };
+    await expect(
+      operationsModule.dispatchPendingAgentPageQuestion(owner, agentCaller, prepared.questionId!),
+    ).rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
+    await expect(
+      operationsModule.dispatchHumanPanelOperation(owner, agentCaller, prepared.intentId),
+    ).rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
+    expect(mocks.publishBuilderSource).not.toHaveBeenCalled();
+    expect(intents.get(prepared.intentId)?.dispatched).toBe(false);
 
     expect(await operationsModule.dispatchPendingAgentPageQuestion(owner, credentials, prepared.questionId!)).toMatchObject({
       kind: "dispatched",
-      response: { outcome: { kind: "refusal", code: PREVIEW_WRITE_FORBIDDEN } },
+      response: { outcome: { kind: "success", data: { appId: "app-demo", releaseId, commit: commitFrozen } } },
     });
     expect(mocks.publishBuilderSource).toHaveBeenCalledWith(
-      owner, { ...credentials, executionKind: "preview" }, "app-demo", { name: "Preview app", icon: "box" },
+      owner, { ...credentials, executionKind: "preview" }, "app-demo", { name: "Preview app", icon: "box", commit: commitFrozen },
     );
+  });
+
+  it("refuses agent callback HTTP requests to question and intent dispatch routes while allowing human confirmation", async () => {
+    currentRun.channel!.authority.executionKind = "preview";
+    mocks.confirmBeforeExecute = false;
+    const prepared = await operationsModule.prepareHumanPanelOperation(
+      owner, credentials, publishRequest("app-demo", { name: "Preview app", icon: "box" }, "tc-http-confirm"),
+    );
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      Object.assign(req, { userId: owner.userId, domainId: owner.domainId, token: credentials.token, apiKey: "", locale: credentials.locale });
+      next();
+    });
+    app.use("/api", panelOperationsRouter);
+    let server: Server | undefined;
+    try {
+      await new Promise<void>((resolve) => { server = app.listen(0, "127.0.0.1", resolve); });
+      const base = `http://127.0.0.1:${(server!.address() as AddressInfo).port}/api`;
+      const post = (path: string, extraHeaders: Record<string, string> = {}) => fetch(`${base}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...extraHeaders },
+        body: JSON.stringify({}),
+      });
+
+      const agentQuestion = await post(`/panel-operations/questions/${prepared.questionId}/dispatch`, {
+        [AGENT_EXECUTION_HEADER]: runId,
+      });
+      expect(agentQuestion.status).toBe(403);
+      expect(await agentQuestion.json()).toMatchObject({ error: { code: "FORBIDDEN" } });
+
+      const agentIntent = await post(`/panel-operations/intents/${prepared.intentId}/dispatch`, {
+        [AGENT_EXECUTION_HEADER]: runId,
+      });
+      expect(agentIntent.status).toBe(403);
+      expect(await agentIntent.json()).toMatchObject({ error: { code: "FORBIDDEN" } });
+      expect(mocks.publishBuilderSource).not.toHaveBeenCalled();
+
+      mocks.getBuilderProjectStatus.mockResolvedValue({ materialized: true, headCommit: commitLater });
+      const humanQuestion = await post(`/panel-operations/questions/${prepared.questionId}/dispatch`);
+      expect(humanQuestion.status).toBe(200);
+      expect(await humanQuestion.json()).toMatchObject({
+        kind: "dispatched",
+        response: { outcome: { kind: "success", data: { appId: "app-demo", releaseId, commit: commitFrozen } } },
+      });
+      expect(mocks.publishBuilderSource).toHaveBeenCalledWith(
+        owner, expect.objectContaining({ ...credentials, executionKind: "preview" }), "app-demo", { name: "Preview app", icon: "box", commit: commitFrozen },
+      );
+    } finally {
+      server?.closeAllConnections();
+      if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+  });
+
+  it("refuses a preview agent callback attempting to publish via a forged human panel intent", async () => {
+    const liveProject = await vi.importActual<typeof import("../../app-builder/project-service")>("../../app-builder/project-service");
+    mocks.publishBuilderSource.mockImplementationOnce(liveProject.publishApplicationBuilderSource);
+    const previewAgentCaller = {
+      ...credentials,
+      executionKind: "preview" as const,
+      headers: { [AGENT_EXECUTION_HEADER]: runId },
+    };
+    const prepared = await operationsModule.prepareHumanPanelOperation(owner, previewAgentCaller, {
+      applicationId: "app-builder",
+      useId: use.id,
+      operationId: "publishForm.save",
+      call: { target: { kind: "draft" }, input: { values: { appId: "app-demo", icon: "box" } } },
+    });
+    expect(await operationsModule.dispatchHumanPanelOperation(owner, previewAgentCaller, prepared.intentId)).toMatchObject({
+      kind: "dispatched",
+      outcome: { kind: "refusal", code: PREVIEW_WRITE_FORBIDDEN },
+    });
+  });
+
+  it("still refuses preview runs without a direct user session with PREVIEW_WRITE_FORBIDDEN", async () => {
+    currentRun.channel!.authority.executionKind = "preview";
+    currentRun.channel!.requestedBy = {
+      session: { providerId: "workbench", sessionId: "22222222-2222-4222-8222-222222222222" },
+      runId: "33333333-3333-4333-8333-333333333333",
+    };
+    await expect(
+      operationsModule.prepareHumanPanelOperation(
+        owner, credentials, publishRequest("app-demo", { name: "Preview app", icon: "box" }, "tc-delegated-preview"),
+      ),
+    ).rejects.toMatchObject({ status: 422, code: PREVIEW_WRITE_FORBIDDEN });
+    expect(mocks.publishBuilderSource).not.toHaveBeenCalled();
   });
 
   it.each([

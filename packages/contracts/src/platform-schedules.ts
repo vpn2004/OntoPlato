@@ -189,6 +189,11 @@ export const platformEventIngressSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("http"),
     ...ingressCommon,
+    /** `public` admits events without sign-in, as the trigger executor, within `maxPerMinute`. */
+    access: z.enum(["member", "public"]).optional(),
+    maxPerMinute: z.number().int().positive().safe().optional(),
+    /** Optional public HTTP payload limit, in KiB. The Trigger owner validates it. */
+    maxEventKiB: z.number().int().positive().safe().optional(),
   }).strict(),
   z.object({
     kind: z.literal("kafka"),
@@ -449,12 +454,15 @@ export const platformTaskSchema = triggerDefinition({
   status: platformTaskStatusSchema,
   version: revision,
   reviewedBy: nonempty.nullable(),
+  /** Display labels supplied by owner panel reads; plain task endpoints may omit them. */
+  reviewedByName: nonempty.nullable().optional(),
   executorId: nonempty,
-  /** Display label supplied by owner panel reads; plain task endpoints may omit it. */
   executorName: nonempty.optional(),
   coauthorIds: z.array(nonempty),
+  coauthorNames: z.array(nonempty).optional(),
   lastFiredAt: runtimeTimestampSchema.nullable(),
   creatorId: nonempty,
+  creatorName: nonempty.optional(),
   summary,
   enabled: z.boolean(),
   pause: platformSchedulePauseSchema.nullable(),

@@ -4,6 +4,8 @@ import { ensureBusinessDefinitionsSchema } from "./20261119-business-definitions
 import { ensureProductPanelsSchema } from "./20261118-product-panels/schema";
 import { ensureAppBuilderProjectsSchema } from "./20261125-app-builder-projects/schema";
 import { ensureApplicationAssetsSchema } from "./20261130-application-assets/schema";
+import { ensureApplicationFilesSchema } from "./20261215-application-files/schema";
+import { ensureAgentSessionStatesSchema } from "./20261218-agent-session-states/schema";
 import { ensureWorkspacesSchema } from "./20261109-workspaces/schema";
 import { ensurePlatformHomeSchema } from "./20261111-platform-home/schema";
 import {
@@ -93,6 +95,24 @@ type MigrationRegistration = {
 export const POSTGRES_MIGRATION_REGISTRY: MigrationRegistration[] = [
   { directory: "20261118-panel-operations", ensureSchema: ensurePanelOperationsSchema },
   { directory: "20261122-panel-operation-uploads", ensureSchema: ensurePanelOperationUploadsSchema },
+  {
+    directory: "20261218-panel-operation-uploads-disk",
+    ensureSchema: () => Promise.resolve(),
+    migration: {
+      version: "20261218_panel_operation_uploads_disk_v1",
+      name: "move panel operation uploads payload from bytea to disk and widen size to bigint",
+      run: async (client, migration) => {
+        if (await isMigrationApplied(client, migration.version)) return;
+        await inMigrationTransaction(client, async () => {
+          const table = qualifiedTable("panel_operation_uploads");
+          await client.query(`ALTER TABLE ${table} ALTER COLUMN size TYPE bigint`);
+          await client.query(`ALTER TABLE ${table} ALTER COLUMN bytes DROP NOT NULL`);
+          await client.query(`DELETE FROM ${table} WHERE bytes IS NOT NULL`);
+          await recordMigration(client, migration.version, migration.name);
+        });
+      },
+    },
+  },
   { directory: "20261119-business-definitions", ensureSchema: ensureBusinessDefinitionsSchema },
   {
     directory: "20261125-retired-product-subscriptions",
@@ -115,6 +135,8 @@ export const POSTGRES_MIGRATION_REGISTRY: MigrationRegistration[] = [
   { directory: "20261109-workspaces", ensureSchema: ensureWorkspacesSchema },
   { directory: "20261125-app-builder-projects", ensureSchema: ensureAppBuilderProjectsSchema },
   { directory: "20261130-application-assets", ensureSchema: ensureApplicationAssetsSchema },
+  { directory: "20261215-application-files", ensureSchema: ensureApplicationFilesSchema },
+  { directory: "20261218-agent-session-states", ensureSchema: ensureAgentSessionStatesSchema },
   { directory: "20261111-platform-home", ensureSchema: ensurePlatformHomeSchema },
   {
     directory: "20261125-platform-home-favorites",
@@ -129,7 +151,7 @@ export const POSTGRES_MIGRATION_REGISTRY: MigrationRegistration[] = [
           await recordMigration(client, migration.version, migration.name);
           return migrated;
         });
-        logger.info("Platform home favorites migrated", { version: migration.version, migrated: result.migrated });
+        logger.info(`Platform home favorites migrated version=${migration.version} migrated=${result.migrated}`);
       },
     },
   },
@@ -146,7 +168,7 @@ export const POSTGRES_MIGRATION_REGISTRY: MigrationRegistration[] = [
           await recordMigration(client, migration.version, migration.name);
           return migrated;
         });
-        logger.info("Platform home workspace favorites V2 migrated", { version: migration.version, migrated: result.migrated });
+        logger.info(`Platform home workspace favorites V2 migrated version=${migration.version} migrated=${result.migrated}`);
       },
     },
   },
@@ -274,9 +296,7 @@ async function runBusiness(
     migration.version,
   );
   if (businessStorageApplied) {
-    logger.debug(tApp("foundation.log.migrate.businessSkip"), {
-      version: migration.version,
-    });
+    logger.debug(`${tApp("foundation.log.migrate.businessSkip")} version=${migration.version}`);
   } else {
     const copied = await inMigrationTransaction(client, async () => {
       const result = await migrateBusinessStorageV1(client);
@@ -288,10 +308,9 @@ async function runBusiness(
       );
       return result;
     });
-    logger.info(tApp("foundation.log.migrate.businessDone"), {
-      version: migration.version,
-      ...copied,
-    });
+    logger.info(
+      `${tApp("foundation.log.migrate.businessDone")} ${formatMigrationStats(migration.version, copied)}`,
+    );
   }
 
   if (
@@ -308,14 +327,13 @@ async function runBusiness(
       );
       return { syncedThreadSequences, analysisTaskArtifacts };
     });
-    logger.info(tApp("foundation.log.migrate.artifactSyncDone"), {
-      version: BUSINESS_STORAGE_ARTIFACT_SYNC_VERSION,
-      ...synced,
-    });
+    logger.info(
+      `${tApp("foundation.log.migrate.artifactSyncDone")} ${formatMigrationStats(BUSINESS_STORAGE_ARTIFACT_SYNC_VERSION, synced)}`,
+    );
   } else {
-    logger.debug(tApp("foundation.log.migrate.artifactSyncSkip"), {
-      version: BUSINESS_STORAGE_ARTIFACT_SYNC_VERSION,
-    });
+    logger.debug(
+      `${tApp("foundation.log.migrate.artifactSyncSkip")} version=${BUSINESS_STORAGE_ARTIFACT_SYNC_VERSION}`,
+    );
   }
 }
 
@@ -330,9 +348,13 @@ async function runAbc(
     return result;
   });
   if (migrated.terminalSkips.length > 0) {
-    logger.warn(tApp("foundation.log.migrate.abcTerminalSkip"), migrated);
+    logger.warn(
+      `${tApp("foundation.log.migrate.abcTerminalSkip")} ${formatMigrationStats(migration.version, migrated)}`,
+    );
   } else {
-    logger.info(tApp("foundation.log.migrate.abcDone"), migrated);
+    logger.info(
+      `${tApp("foundation.log.migrate.abcDone")} ${formatMigrationStats(migration.version, migrated)}`,
+    );
   }
 }
 
@@ -346,10 +368,9 @@ async function runReportSplit(
     await recordMigration(client, migration.version, migration.name);
     return result;
   });
-  logger.info(tApp("foundation.log.migrate.reportSplitDone"), {
-    version: migration.version,
-    ...split,
-  });
+  logger.info(
+    `${tApp("foundation.log.migrate.reportSplitDone")} ${formatMigrationStats(migration.version, split)}`,
+  );
 }
 
 async function runQueryFact(
@@ -362,10 +383,9 @@ async function runQueryFact(
     await recordMigration(client, migration.version, migration.name);
     return result;
   });
-  logger.info(tApp("foundation.log.migrate.queryFactDone"), {
-    version: migration.version,
-    ...template,
-  });
+  logger.info(
+    `${tApp("foundation.log.migrate.queryFactDone")} ${formatMigrationStats(migration.version, template)}`,
+  );
 }
 
 async function runChatRetirement(
@@ -379,15 +399,13 @@ async function runChatRetirement(
     return result;
   });
   if (retired.unrecoverableSnapshots.length > 0) {
-    logger.warn(tApp("foundation.log.migrate.chatRetireDegraded"), {
-      version: migration.version,
-      ...retired,
-    });
+    logger.warn(
+      `${tApp("foundation.log.migrate.chatRetireDegraded")} ${formatMigrationStats(migration.version, retired)}`,
+    );
   } else {
-    logger.info(tApp("foundation.log.migrate.chatRetireDone"), {
-      version: migration.version,
-      ...retired,
-    });
+    logger.info(
+      `${tApp("foundation.log.migrate.chatRetireDone")} ${formatMigrationStats(migration.version, retired)}`,
+    );
   }
 }
 
@@ -402,8 +420,13 @@ async function runPresentation(
     return migrated;
   });
   if (result.terminalSkips.length)
-    logger.warn(tApp("foundation.log.migrate.presentationDegraded"), result);
-  else logger.info(tApp("foundation.log.migrate.presentationDone"), result);
+    logger.warn(
+      `${tApp("foundation.log.migrate.presentationDegraded")} ${formatMigrationStats(migration.version, result)}`,
+    );
+  else
+    logger.info(
+      `${tApp("foundation.log.migrate.presentationDone")} ${formatMigrationStats(migration.version, result)}`,
+    );
 }
 
 async function runAnalysisConversationTurns(
@@ -427,10 +450,21 @@ async function runQueryRunBackendSessions(
     await recordMigration(client, migration.version, migration.name);
     return result;
   });
-  logger.info(tApp("foundation.log.migrate.backendSessionsDone"), {
-    version: migration.version,
-    ...migrated,
-  });
+  logger.info(
+    `${tApp("foundation.log.migrate.backendSessionsDone")} ${formatMigrationStats(migration.version, migrated)}`,
+  );
+}
+
+function formatMigrationStats(version: string, stats: object): string {
+  const parts = [`version=${version}`];
+  for (const [key, value] of Object.entries(stats as Record<string, unknown>)) {
+    if (typeof value === "number" || typeof value === "boolean") {
+      parts.push(`${key}=${value}`);
+    } else if (Array.isArray(value)) {
+      parts.push(`${key}Count=${value.length}`);
+    }
+  }
+  return parts.join(" ");
 }
 
 async function ensureMigrationTable(client: QueryableClient): Promise<void> {

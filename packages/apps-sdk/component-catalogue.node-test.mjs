@@ -106,7 +106,10 @@ const DECLARED_DATA = {
   ObjectTree: { files: ["panelRecordList", "panelRecordQuery"], rows: ["panelRecordList", "panelRecordQuery"] },
   ObjectTextReader: { sources: ["panelRecordList"], page: ["panelRecordQuery"], record: ["panelRecord"] },
   AnnotatedCode: { content: ["platform:Action/AnnotatedCode"] },
-  ObjectPermissions: { detail: ["platform:PermissionPolicy/ObjectPermissions"] },
+  ObjectPermissions: {
+    detail: ["platform:PermissionPolicy/ObjectPermissions"],
+    members: ["panelOptionList"],
+  },
 };
 
 test("the built SDK's components.json is the catalogue its contract declares", (t) => {
@@ -122,9 +125,24 @@ test("the built SDK's components.json is the catalogue its contract declares", (
   const written = JSON.parse(readFileSync(join(out, version, "components.json"), "utf8"));
   // The release's own Node modules are where the platform reads this shape from; the check module carries the schema.
   return import(pathToFileURL(join(out, version, "node/panel-check.mjs")).href).then(async ({
-    applicationIconKeys, appsSdkComponentCatalogSchema, appsSdkReleaseManifestSchema, panelModuleImports,
-    panelComponentAcceptsResult, panelComponentResultsSchema,
+    applicationIconKeys, directReadDeclaration, appsSdkComponentCatalogSchema, appsSdkReleaseManifestSchema, panelModuleImports,
+    panelComponentAcceptsResult, panelComponentResultsSchema, checkAuthoringTemplate,
   }) => {
+    await t.test("template checks resolve registered components before a scoped slot can render", () => {
+      const html = [
+        '<svg><path d="M0 0"/></svg><page-header/><sdk-button/><projection slot="chart"/>',
+        '<domain-chart/><row-tools/><component :is="icon"/>',
+        '<missing-source><template #default="{ data }">{{ data }}</template></missing-source>',
+        '<component :is="\'missing-source\'"/>',
+      ].join("\n");
+      const errors = checkAuthoringTemplate(html, "panel.html", {
+        components: { DomainChart: "domain-component:chart" },
+        module: "const other = { components: { MissingSource } }; const components = { RowTools }; await mountPanel({ components });",
+      });
+      assert.deepEqual(errors.map(({ line, found }) => [line, found]), [[3, "missing-source"], [4, "missing-source"]]);
+      assert.equal(errors[0].kind, "unknown-sdk-tag");
+    });
+
     await t.test("the release uses runtime prop names for configuration", (configTest) => {
       for (const component of written.components) {
         for (const prop of component.config ?? []) {
@@ -162,7 +180,7 @@ test("the built SDK's components.json is the catalogue its contract declares", (
         },
         resultSchemas: { panelRecordQuery: { type: "object" } },
       }));
-      const cli = join(HERE, "../../skills/en/ontoplato-app-builder/scripts/ontomato.mjs");
+      const cli = join(HERE, "../../skills/en/ontoplato-panel-builder/scripts/ontomato.mjs");
       const args = [cli, "panel", "check", workspace, "--sdk-dir", sdk, "--type-table", typeTable];
       const check = () => execFileSync(process.execPath, args, { encoding: "utf8", stdio: "pipe" });
 
@@ -253,7 +271,7 @@ test("the built SDK's components.json is the catalogue its contract declares", (
         import { defineComponentMeta } from "@ontomato/sdk/panel";
         export const components = [defineComponentMeta({
           componentId: "Badge", module: ${JSON.stringify(pkg)}, exportName: "Badge",
-          role: "presentation", meaning: "Shows one caption.",
+          role: "presentation", group: "Badges", meaning: "Shows one caption.",
           data: { rows: { results: ["metricOutput"], required: true } },
         })];
       `);
@@ -263,6 +281,7 @@ test("the built SDK's components.json is the catalogue its contract declares", (
       exec([generator, ".", "--catalogue", "src/catalogue.ts", "--tsconfig", "tsconfig.json", "--source", pkg + "=src/entry.ts"]);
       const [badge] = JSON.parse(readFileSync(join(author, "components.json"), "utf8"));
       assert.equal(badge.componentId, pkg + ":Badge");
+      assert.equal(badge.group, "Badges");
       assert.ok(badge.ports.props.some(prop => prop.name === "caption" && prop.required && prop.type === "string"));
 
       json("panel/registration.json", {
@@ -281,7 +300,7 @@ test("the built SDK's components.json is the catalogue its contract declares", (
       json("types.json", { objectTypes: {}, resultSchemas: {
         "platform:MetricView/Output": { type: "object", "x-ontomato-replaces": ["metricOutput"] },
       } });
-      const cli = join(HERE, "../../skills/en/ontoplato-app-builder/scripts/ontomato.mjs");
+      const cli = join(HERE, "../../skills/en/ontoplato-panel-builder/scripts/ontomato.mjs");
       const checkArgs = [cli, "panel", "check", "panel", "--sdk-dir", sdk, "--component-package", author, "--type-table", "types.json"];
       assert.throws(() => exec(checkArgs), (error) => {
         assert.match(error.stderr, /data\.rows\.results entry 'metricOutput'.*platform:MetricView\/Output/u);
@@ -314,7 +333,7 @@ test("the built SDK's components.json is the catalogue its contract declares", (
           members: { metricEditor: editor, preview: trial },
         },
       };
-      const cli = join(HERE, "../../skills/en/ontoplato-app-builder/scripts/ontomato.mjs");
+      const cli = join(HERE, "../../skills/en/ontoplato-panel-builder/scripts/ontomato.mjs");
       const check = () => execFileSync(process.execPath, [
         cli, "panel", "check", workspace, "--builtin", "--sdk-dir", join(out, version),
       ], { encoding: "utf8", stdio: "pipe" });
@@ -335,6 +354,35 @@ test("the built SDK's components.json is the catalogue its contract declares", (
     await panelModuleImports('import { ref } from "vue"');
     await assert.rejects(panelModuleImports('import { ElButton } from "element-plus"'), /imports element-plus/);
     const catalogue = appsSdkComponentCatalogSchema.parse(written);
+    await t.test("every shipped panel material registers against this version's component catalogue", async () => {
+      const materials = {
+        "schedules-trial P/Q": join(HERE, "examples/panels/schedules-trial/definitions.mjs"),
+        "agent-settings": join(HERE, "examples/panels/agent-settings/projections.mjs"),
+      };
+      const components = new Map(catalogue.components.map((component) => {
+        const packageName = component.module.split("/", component.module.startsWith("@") ? 2 : 1).join("/");
+        return [`${packageName}:${component.componentId}`, component];
+      }));
+
+      for (const [name, file] of Object.entries(materials)) {
+        const module = await import(pathToFileURL(file).href);
+        for (const { id, input } of module.projections ?? module.default) {
+          const component = components.get(input.componentId);
+          assert.ok(component, `${name}: ${id} uses ${input.componentId}, which this SDK version declares`);
+          assert.notEqual(component.data, undefined, `${name}: ${id}'s component declares projection data`);
+          for (const [datum, { required }] of Object.entries(component.data))
+            assert.ok(!required || Object.hasOwn(input.data ?? {}, datum), `${name}: ${id} declares the required datum '${datum}'`);
+          for (const [datum, read] of Object.entries(input.data ?? {})) {
+            assert.ok(Object.hasOwn(component.data, datum), `${name}: ${id}'s component declares the datum '${datum}'`);
+            // The owner's own declaration says what the read returns; the component says which results its datum holds.
+            const { result } = directReadDeclaration(input, read) ?? {};
+            assert.ok(result, `${name}: ${id}.${datum} reads '${read.read}' from an owner that registers it`);
+            assert.ok(panelComponentAcceptsResult(component.data[datum].results, result),
+              `${name}: ${id}.${datum} returns '${result}'; ${component.componentId} accepts ${component.data[datum].results === "fromBinding" ? "the actual binding result" : component.data[datum].results.join(", ")}`);
+          }
+        }
+      }
+    });
     const declared = new Map(catalogue.components.map((component) => [component.componentId.replace("@ontomato/sdk:", ""), component]));
     for (const [name, data] of Object.entries(DECLARED_DATA)) {
       const component = declared.get(name);
@@ -453,8 +501,8 @@ test("the built SDK's components.json is the catalogue its contract declares", (
       assert.match(prop?.type ?? "", /boolean/, `ObjectRelations.${propName} is boolean`);
       assert.equal(prop?.default, "false", `ObjectRelations.${propName} defaults to false`);
     }
-    // The upload control runs its operation through the platform's upload contract without baking in domain-specific overwrite flows.
-    assert.equal(declared.get("FileUploadControl").config.find(prop => prop.name === "operation")?.required, true);
+    // The upload control runs its bound operation, or stages files for a sibling upload placement when `operation` is omitted.
+    assert.equal(declared.get("FileUploadControl").config.find(prop => prop.name === "operation")?.required, false);
     assert.equal(declared.get("FileUploadControl").config.find(prop => prop.name === "overwriteOn"), undefined);
     // Configuration is the props a projection sets, kept apart from the running inputs a placement supplies.
     const listLayout = declared.get("ObjectList").config.find(prop => prop.name === "layout");
@@ -673,6 +721,15 @@ test("the built SDK's components.json is the catalogue its contract declares", (
     for (const removed of ["DashboardMetricPreview", "ScheduledTaskAppFilterBar", "ScheduledTaskRunDetail", "DataAdapterTestReport"]) {
       assert.equal(catalogue.components.find((c) => c.componentId === removed), undefined, `${removed} must be removed from the SDK catalogue`);
     }
+    const readOnlyOmitted = catalogue.components
+      .filter((c) => c.omitInReadOnlyHost === true)
+      .map((c) => c.componentId)
+      .sort();
+    assert.deepEqual(
+      readOnlyOmitted,
+      ["AgentChat", "ConversationEntry", "FileUploadControl", "OperationButton"],
+      "exactly the four action/conversation controls declare omitInReadOnlyHost: true",
+    );
     const chat = declared.get("AgentChat");
     assert.equal(chat.data.reply.delivery, "append");
     assert.equal(chat.data.taskSnapshot.delivery, "value");
@@ -705,7 +762,7 @@ test("the built SDK's components.json is the catalogue its contract declares", (
     assert.deepEqual(declared.get("AgentArtifactPreview").outputs, {
       artifact: { kind: "json" },
     });
-    assert.deepEqual((declared.get("AgentArtifactPreview").config ?? []).map((prop) => prop.name), ["showHeader", "inline", "artifactRenderers", "continueConversation"]);
+    assert.deepEqual((declared.get("AgentArtifactPreview").config ?? []).map((prop) => prop.name), ["showHeader", "inline", "artifactRenderers", "continueConversation", "createPpt"]);
     const recordGraph = declared.get("RecordGraph");
     const recordGraphConfigNames = (recordGraph.config ?? []).map((prop) => prop.name);
     for (const reclaimedGraphProp of ["nodeSize", "labelSize", "highlightBanner", "showFocusButton", "exportBackground", "exportFilename"]) {
@@ -959,7 +1016,7 @@ test("the built SDK's components.json is the catalogue its contract declares", (
 test("the @ontomato/sdk/ui entry exports every SDK_UI_COMPONENTS primitive and directive while keeping component names intact", async () => {
   const { SDK_UI_COMPONENTS, SDK_UI_DIRECTIVES } = await import("../contracts/src/sdk-ui-map.ts");
   const uiSource = readFileSync(join(HERE, "src/entries/ui.ts"), "utf8");
-  const sdkWrappedPrimitives = new Set(["SdkButton", "SdkDialog", "SdkDrawer"]);
+  const sdkWrappedPrimitives = new Set(["SdkButton", "SdkDialog", "SdkDrawer", "SdkFormItem"]);
   for (const entry of SDK_UI_COMPONENTS) {
     if (sdkWrappedPrimitives.has(entry.sdkExport)) {
       assert.match(

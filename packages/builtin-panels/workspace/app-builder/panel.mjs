@@ -88,6 +88,12 @@ await mountPanel({
     const selectedCommit = computed(() => (typeof values.value.commit === "string" && values.value.commit ? values.value.commit : null));
     const diffMode = computed(() => (typeof values.value.diffMode === "string" && values.value.diffMode ? values.value.diffMode : "latest"));
 
+    function onAssetUploaded(response) {
+      const uploadedPath = response.outcome.data.path;
+      instance.state.set("file", uploadedPath);
+      refreshWorkspaceViews();
+      previewReloadKey.value += 1;
+    }
     const createDialogOpen = computed({
       get: () => values.value.createDialogOpen === true,
       set: (value) => {
@@ -215,9 +221,15 @@ await mountPanel({
     }, { flush: "sync" });
 
     // ---- Project outputs ----
+    // Name comes from the project read once available (retained through transient reloads of the same app);
+    // before the first project read succeeds or when that first read fails, fall back to the selected row's
+    // label from the projects list rather than degrading to the internal application id.
     const currentAppName = computed(() => {
       const name = projectOutputs.value.name;
-      return typeof name === "string" && name ? name : (currentAppId.value ?? "");
+      if (typeof name === "string" && name) return name;
+      const selectedLabel = projectsOutputs.value.selectedLabel;
+      if (typeof selectedLabel === "string" && selectedLabel) return selectedLabel;
+      return currentAppId.value ?? "";
     });
     const currentAppIcon = computed(() => {
       const icon = projectOutputs.value.icon;
@@ -540,6 +552,7 @@ await mountPanel({
 
     return {
       t,
+      onAssetUploaded,
       projectsRef,
       projectRef,
       sourceFilesRef,

@@ -38,6 +38,7 @@ vi.mock("../../../i18n", async (importOriginal) => {
   };
 });
 
+import { allowManagementRead } from "./registered-operations-fixture";
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
   backendGet: vi.fn(),
@@ -89,7 +90,7 @@ vi.mock("../../product-governance/authorization", async original => ({
   decideObjects: async (requests: ObjectDecisionRequest[]) => requests.map((request) => {
     if (!("target" in request)) throw new Error("Unexpected create decision");
     const row = products.get(`${request.target.kind.toLowerCase()}:${request.target.id}`);
-    expect(request).toMatchObject({ ownerFacts: { ownerId: row?.ownerId, state: "PUBLISHED" } });
+    expect(request).toMatchObject({ ownerFacts: { ownerId: row?.ownerId ?? null, state: "PUBLISHED" } });
     return request.verb === "USE" ? { allowed: true } : { allowed: false, code: "FORBIDDEN", reason: "Read only" };
   }),
 }));
@@ -449,7 +450,7 @@ describe("list row-scoped operations, batch availability, and server-pinned inje
       { status: "ready", payload: [] },
       { status: "ready", payload: {
         inspection: { allowed: true }, caseSets: { allowed: true },
-      }, visibility: { AGENT: { USE: { fixed: false, all: true, authorId: null, objectIds: [] } } } },
+      }, visibility: { AGENT: { USE: { all: true, authorId: null, objectIds: [] } } } },
     ] }));
 
     const res = await readPanelData(owner, credentials, {
@@ -499,13 +500,13 @@ describe("list row-scoped operations, batch availability, and server-pinned inje
     setProduct(makePanel("P", { state: {}, members: { members: { target: { projectionId: "members-list" } } } }));
     const rows = Array.from({ length: size }, (_, i) => ({ primaryKey: `member-${i}`, label: `Member ${i}`, fields: {} }));
     const memberReads: unknown[][] = [];
-    mocks.javaRead.mockImplementation(async (_viewer: unknown, reads: readonly unknown[]) => {
+    mocks.javaRead.mockImplementation(async (_viewer: unknown, reads: readonly { call?: Parameters<typeof allowManagementRead>[0] }[]) => {
       memberReads.push([...reads]);
       const operations = [REMOVE_USER, REVOKE_USER_API_KEY];
       return { viewer: owner, results: [{ status: "ready", payload: { rows, total: size }, rowOperations: {
         [USER]: Object.fromEntries(rows.map(row => [row.primaryKey,
           Object.fromEntries(operations.map(operation => [operation, { available: true }]))])),
-      } }] };
+      } }, allowManagementRead(reads[1]?.call)] };
     });
 
     const res = await readPanelData(owner, credentials, {
@@ -519,7 +520,11 @@ describe("list row-scoped operations, batch availability, and server-pinned inje
     // The owner answers both operations' row conclusions in the same admitted Java batch, independent of page size.
     expect(mocks.javaRead).toHaveBeenCalledTimes(1);
     expect(memberReads).toHaveLength(1);
-    expect(memberReads[0]).toHaveLength(1);
+    expect(memberReads[0]).toHaveLength(2);
+    expect(memberReads[0]![1]).toMatchObject({ call: {
+      type: "internal:ManagementOperation", name: "availability",
+      parameters: { operationIds: ["members.api-keys.revoke", "members.remove"] },
+    } });
     expect(memberReads[0]![0]).toMatchObject({
       source: { kind: "registered", applicationId: "A", useId: "tasks" },
       call: {
@@ -1010,7 +1015,7 @@ describe("list row-scoped operations, batch availability, and server-pinned inje
       },
     }));
 
-    const panelRange = { fixed: false, all: true, authorId: null, objectIds: [] };
+    const panelRange = { all: true, authorId: null, objectIds: [] };
     mocks.javaRead.mockImplementation(async () => ({ viewer: owner, results: [
       { status: "ready", payload: { panelIds: rows.map(row => row.primaryKey) }, visibility: {
         PANEL: { VIEW: panelRange },

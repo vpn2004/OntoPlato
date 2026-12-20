@@ -23,6 +23,16 @@ public class UserDataPermission {
 
     private boolean fullData;
 
+    private java.util.Map<String, JSONObject> requiredRowPermissions = new java.util.LinkedHashMap<>();
+    private List<String> knowledgeSpaceIds;
+
+    public UserDataPermission(boolean fullData, List<FieldPermission> fields, List<RowPermission> rows, Set<String> fullRows) {
+        this.fullData = fullData;
+        this.fieldPermissions = fields;
+        this.rowPermissions = rows;
+        this.fullRowPermissions = fullRows;
+    }
+
     List<FieldPermission> fieldPermissions = new ArrayList<>();
 
     List<RowPermission> rowPermissions = new ArrayList<>();
@@ -41,12 +51,15 @@ public class UserDataPermission {
     }
 
     public JSONObject getRowPermissionMQLByClassName(String className) {
-        if (fullData || fullRowPermissions.contains("*") || fullRowPermissions.contains(className)) { return null; }
+        JSONObject required = requiredRowPermissions.get(className);
+        if (fullData || fullRowPermissions.contains("*") || fullRowPermissions.contains(className)) { return required; }
 
         LogicQuery or = LogicQuery.or();
         getRowPermissionByClassName(className).stream()//
                 .map(RowPermission::toLogicQuery).forEach(or::add);
-        return or.isEmpty() ? null : or.toJSONObject();
+        JSONObject ordinary = or.isEmpty() ? null : or.toJSONObject();
+        return required == null ? ordinary : ordinary == null ? required
+            : JSONObject.of("operator", "logic", "and", List.of(ordinary, required));
     }
 
 

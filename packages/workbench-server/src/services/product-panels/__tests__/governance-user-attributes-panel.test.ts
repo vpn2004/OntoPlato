@@ -36,7 +36,7 @@ vi.mock(
 describe("governance-user-attributes built-in panel contract & packaging", () => {
   it("passes the built-in panel check and loader, and sits after Members in both governance entries", async () => {
     const { checkBuiltinPanelSource } = await import(
-      resolve(repoRoot, "skills/en/ontoplato-app-builder/scripts/panel-check.mjs")
+      resolve(repoRoot, "skills/en/ontoplato-panel-builder/scripts/panel-check.mjs")
     );
     const { platformTypeEntries } = await import(
       resolve(repoRoot, "packages/workbench-server/src/services/product-panels/type-table.ts")

@@ -230,7 +230,7 @@ function javaOwner(app: express.Express) {
 const type = (id: string, read: string, params = {}) => ({ source: { type: { kind: "PlatformObjectType", id } }, read, params });
 /** An owner's operation the projection names, under its own local name, acting on the object one of its inputs holds. */
 const operation = (id: string, input?: string) => ({ operation: { kind: "PlatformOperation", id }, ...(input && { target: { input } }) });
-const projections: Record<string, object> = {
+const projections = {
   types: { componentId: "@ontomato/sdk:ObjectList", data: { rows: type(OBJECT_TYPE, "list") } },
   attributes: { componentId: "@ontomato/sdk:ObjectList", data: { rows: type(ATTRIBUTE, "list", { className: { literal: "warehouse" } }) } },
   attributeLookup: { componentId: "@ontomato/sdk:PanelData", data: { rows: type(ATTRIBUTE, "list") } },
@@ -285,8 +285,11 @@ beforeAll(async () => {
     ? [{ entryId: `${use.applicationId}/${use.useId}`, roots: { panelIds: [panelId], agentIds: [] } }] : [] });
   mountCurrentProductDecisions(app, {
     token: "fixture-service", domain: "model",
+    kinds: ["PANEL", "PROJECTION", "COMPONENT"],
     allow: (request, caller) => caller === "model-reader" &&
-      (request.ownerFacts.ownerId === "reader" || (request.verb === "USE" && request.ownerFacts.ownerId === null)),
+      (request.target.kind === "COMPONENT"
+        ? request.verb === "USE" && Object.values(projections).some(({ componentId }) => componentId === request.target.id)
+        : request.ownerFacts.ownerId === "reader" || (request.verb === "USE" && request.ownerFacts.ownerId === null)),
   });
   app.post("/product-governance/register", (req, res) => { resourceIds.add(req.body.id); res.json({ success: true }); });
   app.post("/product-governance/check", (req, res) => res.json({ allowed: resourceIds.has(req.body.id) }));
@@ -462,7 +465,7 @@ it("rejects form value keys written as pointers before requesting the model owne
     source: use, memberPath: [{ member: "create" }], dataName: "form", inputs: {},
     runtimeParams: { values, changedField: null },
   });
-  expect(await form.json()).toMatchObject({ status: "error", message: expect.stringContaining('values key "/className"') });
+  expect(await form.json()).toMatchObject({ status: "error", error: { message: expect.stringContaining('values key "/className"') } });
   const save = await request("POST", "panel-operations/intents", {
     applicationId: use.applicationId, useId: use.useId, operationId: "create.save",
     call: { target: { kind: "draft" }, input: { values } },

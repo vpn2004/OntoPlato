@@ -42,13 +42,13 @@ Reading the same source twice with different parameters counts as two separate d
 | Events | Click actions: set state, invoke operation, open panel (inline, drawer, dialog, or navigate) |
 | Assistant recipes | Step-by-step common tasks in plain language for `recipes.md` |
 
-### Business logic moving to the capability layer
+### Business logic moving to capability and governance layers
 
-One row for every calculation, validation, mutation, or permission check currently in page code.
+One row for every "how to calculate, how to change, or who may act" rule currently in page code. Calculations, mutations, and workflows belong to the capability layer; who may act or view belongs to governance.
 
-| Current UI logic | Target capability | Notes |
+| Current UI logic | Target | Notes |
 | --- | --- | --- |
-| | MetricView / Function / Action / Permission policy | Inputs, outputs, affected objects |
+| | Capability: MetricView / Function / Action / Workflow; Governance: operation grant / row & column permissions | For capability: inputs, outputs, affected objects; for governance: which roles receive the grant |
 
 ### Custom UI components (last resort only)
 

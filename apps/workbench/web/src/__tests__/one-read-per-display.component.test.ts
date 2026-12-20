@@ -165,7 +165,7 @@ describe("one display reads a member once", () => {
 
   it("ObjectHeader draws the record its parent handed it, and reads nothing for a title, a status or an error", () => {
     const { member, reads } = fakeMember({
-      data: { record: { status: "error", message: "The owner refused the read" } },
+      data: { record: { status: "error", error: { code: "PANEL_READ_FAILED", message: "The owner refused the read" } } },
     });
 
     const wrapper = mountIn(member, ObjectHeader, { record, subtitleField: "status" });
@@ -182,7 +182,7 @@ describe("one display reads a member once", () => {
 
   it("ObjectHeader publishes the handed record's own state, not a second read's failure", () => {
     const { member } = fakeMember({
-      data: { record: { status: "error", message: "The owner refused the read" } },
+      data: { record: { status: "error", error: { code: "PANEL_READ_FAILED", message: "The owner refused the read" } } },
     });
     const outputs: Record<string, unknown> = {};
 
@@ -204,7 +204,7 @@ describe("one display reads a member once", () => {
       data: {
         record: { status: "ready", value: { fields: { directRoles: ["Analyst"] } } },
         orgShares: { status: "empty" },
-        managementGroups: { status: "empty" },
+        managementOperations: { status: "empty" },
         subjectData: { status: "empty" },
         managedData: { status: "empty" },
         effectiveData: { status: "empty" },
@@ -213,13 +213,13 @@ describe("one display reads a member once", () => {
 
     const wrapper = mountIn(member, EffectivePermissionsView, { record: { fields: { directRoles: ["Analyst"] } } });
     expect(wrapper.text()).toContain("Analyst");
-    expect(reads).toEqual(["orgShares", "managementGroups", "subjectData", "managedData", "effectiveData"]);
+    expect(reads).toEqual(["orgShares", "managementOperations", "subjectData", "managedData", "effectiveData"]);
 
     reads.length = 0;
     mountIn(member, EffectivePermissionsView, {
       record: { fields: { directRoles: ["Analyst"] } },
       orgShares: [],
-      managementGroups: [],
+      managementOperations: [],
       subjectData: [],
       managedData: [],
       effectiveData: [],

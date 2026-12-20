@@ -17,7 +17,8 @@ import { listBuiltinProducts } from "../../infrastructure/builtin-product-regist
 import { getPostgresPool, qualifiedTable as table } from "../../infrastructure/postgres";
 import { findCurrentProduct, listCurrentProductRows, type CurrentProductKind } from "../../infrastructure/product-current";
 import { listStoredProducts } from "../../infrastructure/product-storage-client";
-import { isBuiltinProductId, isDomainComponentId } from "@ontomato/contracts/product-record-id";
+import { isBuiltinProductId } from "@ontomato/contracts/product-record-id";
+import { isDomainOwnedComponent } from "@ontomato/contracts/component-reference";
 import type { AssistantCredentials } from "../../platform/agent-runtime/runtime";
 import { HttpError } from "../../utils/errors";
 import type { ProductOwner } from "../product-governance/service-authentication";
@@ -450,7 +451,7 @@ async function incompatiblePort(
 ): Promise<PortMismatchIssue | undefined> {
   const target = ports(definition);
   let component;
-  if ("data" in definition && isDomainComponentId(definition.componentId)) {
+  if ("data" in definition && isDomainOwnedComponent(definition.componentId)) {
     component = await readProjectionComponent(definition.componentId, readCatalogue, scope);
     if (!component) return { code: "componentUnavailable", params: { componentId: definition.componentId } };
   }
@@ -522,7 +523,7 @@ async function requireProjection(
 ) {
   const pending = pendingProjections?.get(id);
   if (pending) return pending;
-  const row = await findCurrentProduct(domainId, "projection", id, client);
+  const row = await findCurrentProduct(domainId, "projection", id);
   if (!row) throw new HttpError(404, "Current projection definition not found", "PRODUCT_UNAVAILABLE");
   return projectionDefinition(id, row.definition);
 }
@@ -625,10 +626,10 @@ export async function validateCurrentProductReferences(
       const pendingProjection = target.kind === "projection" ? pendingOverrides?.projections?.get(target.id) : undefined;
       const stored = known ?? (target.kind === "panel"
         ? (pendingPanel ?? panels.get(target.id))
-        : (pendingProjection ?? (await findCurrentProduct(owner.domainId, "projection", target.id, client))?.definition));
+        : (pendingProjection ?? (await findCurrentProduct(owner.domainId, "projection", target.id))?.definition));
       if (!stored) rejectUnavailable(reference);
       if (!reference.fromObjectDetail && !authorized.has(target.id) && !pendingPanel && !pendingProjection) {
-        const row = await findCurrentProduct(owner.domainId, target.kind, target.id, client);
+        const row = await findCurrentProduct(owner.domainId, target.kind, target.id);
         if (!row) return rejectUnavailable(reference);
         await requireCurrentDefinitionUse(target.kind, row, owner.domainId, credentials);
         authorized.add(target.id);
@@ -704,7 +705,7 @@ export async function validatePersonalPlacement(
   const [{ panels, invalidIds }, details] = await Promise.all([loadPanels(owner.domainId), loadDetails(owner.domainId)]);
   const unavailable = () => new HttpError(404, "Selected member does not exist", "PRODUCT_UNAVAILABLE");
   if (target.kind === "panel" && invalidIds.has(target.id)) throw unavailable();
-  const row = await findCurrentProduct(owner.domainId, target.kind, target.id, client);
+  const row = await findCurrentProduct(owner.domainId, target.kind, target.id);
   if (!row) throw unavailable();
   await requireCurrentDefinitionUse(target.kind, row, owner.domainId, viewer);
   const definition = target.kind === "panel" ? panels.get(target.id) : await requireProjection(owner.domainId, target.id, client);

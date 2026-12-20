@@ -9,6 +9,11 @@ import {
 const NODE_WIDTH = 136;
 const COLUMN_GAP = 20;
 const LEVEL_GAP = 92;
+const PERFORMER_MESSAGE_KEYS = new Map([
+  ["human", "node.performerValue.human"],
+  ["service", "node.performerValue.service"],
+  ["agent", "node.performerValue.agent"],
+]);
 
 function presetLayout(nodes, transitions, startNode = null) {
   if (!nodes.length) return [];
@@ -204,10 +209,15 @@ function valueText(value) {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
+function performerText(t, performer) {
+  const key = PERFORMER_MESSAGE_KEYS.get(performer);
+  return key ? t(key) : valueText(performer);
+}
+
 await mountPanel({
   setup() {
     const panel = usePanelContext();
-    const { instance, notify, t } = panel;
+    const { instance, t } = panel;
     const state = instance.state.values;
 
     const viewing = computed(() => state.value.viewing ?? null);
@@ -294,11 +304,14 @@ await mountPanel({
     function readableGraphError(answer) {
       if (!answer) return t("graph.loadFailed");
       if (answer.status === "forbidden") return t("graph.forbidden");
-      if (answer.code === "WORKFLOW_NOT_FOUND") return t("graph.notFound");
-      if (answer.code === "PANEL_READ_OWNER_RESPONSE_INVALID" || answer.code === "PANEL_READ_INPUT_INVALID") {
+      const code = answer.status === "error" ? answer.error?.code : undefined;
+      if (code === "WORKFLOW_NOT_FOUND") return t("graph.notFound");
+      if (code === "PANEL_READ_OWNER_RESPONSE_INVALID" || code === "PANEL_READ_INPUT_INVALID") {
         return t("graph.invalidDefinition");
       }
-      const raw = typeof answer.message === "string" ? answer.message.trim() : "";
+      const raw = answer.status === "error" && typeof answer.error?.message === "string"
+        ? answer.error.message.trim()
+        : "";
       if (!raw) return t("graph.loadFailed");
       if (looksLikeStructuredValidationError(raw)) return t("graph.invalidDefinition");
       return raw;
@@ -371,7 +384,6 @@ await mountPanel({
     function onDraftPublished(outcome) {
       if (outcome?.kind !== "success") return;
       closeView();
-      notify({ kind: "success", text: t("notify.published") });
     }
 
     const hasReadableGraph = computed(() => isReadableV2Graph(workflowGraph.value));
@@ -405,7 +417,7 @@ await mountPanel({
         { label: t("node.name"), value: nodeTitle(node) },
         { label: t("node.id"), value: String(node.id ?? "—") },
         { label: t("node.kind"), value: valueText(node.kind) },
-        { label: t("node.performer"), value: valueText(node.performer) },
+        { label: t("node.performer"), value: performerText(t, node.performer) },
         { label: t("node.capability"), value: valueText(node.capability) },
         { label: t("node.completion"), value: valueText(node.completionPolicy) },
         { label: t("node.invocation"), value: valueText(node.invocationMode ?? node.startPolicy) },
@@ -547,6 +559,7 @@ await mountPanel({
       selectedNodeInput,
       nodeDialogOpen,
       nodeLabel: nodeTitle,
+      performerText: performer => performerText(t, performer),
       selectGraphNode,
       selectedEdge,
       selectedEdgeFields,

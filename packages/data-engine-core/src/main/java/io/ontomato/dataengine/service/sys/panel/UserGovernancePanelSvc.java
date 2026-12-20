@@ -21,13 +21,13 @@ import static io.ontomato.dataengine.service.sys.panel.GovernancePanelFormHelper
 import static io.ontomato.dataengine.service.sys.panel.GovernancePanelFormHelper.selectControl;
 import static io.ontomato.dataengine.service.sys.panel.GovernancePanelFormHelper.stringList;
 import static io.ontomato.dataengine.service.sys.panel.GovernancePanelFormHelper.textControl;
+import static io.ontomato.dataengine.service.sys.panel.GovernancePanelFormHelper.textField;
 import static io.ontomato.dataengine.service.sys.panel.GovernancePanelFormHelper.validationMessage;
 
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.ontomato.dataengine.core.bean.Page;
-import io.ontomato.dataengine.core.exception.ServiceException;
 import io.ontomato.dataengine.core.utils.UserEncryptUtil;
 import io.ontomato.dataengine.dao.sys.CSysDomainMembership;
 import io.ontomato.dataengine.dao.sys.CSysRole;
@@ -37,6 +37,7 @@ import io.ontomato.dataengine.dao.sys.SysDomainDao;
 import io.ontomato.dataengine.dao.sys.SysDomainMembership;
 import io.ontomato.dataengine.dao.sys.SysDomainMembershipDao;
 import io.ontomato.dataengine.dao.sys.SysRole;
+import io.ontomato.dataengine.service.authorization.AuthorizationWildcards;
 import io.ontomato.dataengine.service.authorization.DomainMemberPolicy;
 import io.ontomato.dataengine.dao.sys.SysRoleDao;
 import io.ontomato.dataengine.dao.sys.SysUser;
@@ -91,17 +92,14 @@ public class UserGovernancePanelSvc {
     private static final Pattern SPECIAL = Pattern.compile("[^A-Za-z0-9]");
 
     public enum MemberOperation {
-        REMOVE("users.remove", true, false),
-        REVOKE_API_KEY("users.revokeApiKey", true, true),
-        ISSUE_API_KEY_BATCH("users.issueApiKeyBatch", false, true);
+        REMOVE("users.remove", false),
+        REVOKE_API_KEY("users.revokeApiKey", true);
 
         private final String id;
-        private final boolean rowOperation;
         private final boolean apiKeyInspection;
 
-        MemberOperation(String id, boolean rowOperation, boolean apiKeyInspection) {
+        MemberOperation(String id, boolean apiKeyInspection) {
             this.id = id;
-            this.rowOperation = rowOperation;
             this.apiKeyInspection = apiKeyInspection;
         }
 
@@ -128,7 +126,7 @@ public class UserGovernancePanelSvc {
 
         public static boolean supportsRowOperation(String operation) {
             var definition = find(operation);
-            return definition != null && definition.rowOperation;
+            return definition != null;
         }
     }
 
@@ -205,13 +203,12 @@ public class UserGovernancePanelSvc {
 
     public record QueryWithOperationReasons(JSONObject value, Map<String, Map<String, String>> operationReasons) {}
 
-    public QueryWithOperationReasons queryWithOperationReasons(MemberPage page, Map<String, String> authorizationRefusals,
-            List<String> operations, GovernancePanelCopy copy) {
+    public QueryWithOperationReasons queryWithOperationReasons(MemberPage page, List<String> operations, GovernancePanelCopy copy) {
         Map<String, Map<String, String>> reasons = new LinkedHashMap<>();
         for (UserInfo info : page.members()) {
             Map<String, String> byOperation = new LinkedHashMap<>();
             for (String operation : operations) {
-                byOperation.put(operation, operationRefusal(operation, authorizationRefusals, copy,
+                byOperation.put(operation, operationRefusal(operation, copy,
                         () -> new MemberOperationFacts(info.getIsAdmin(), info.isHasApiKey())));
             }
             reasons.put(info.getId(), byOperation);
@@ -219,32 +216,22 @@ public class UserGovernancePanelSvc {
         return new QueryWithOperationReasons(queryResult(page, copy), reasons);
     }
 
-    public record OperationInspection(String name, String operation, List<String> ids) {}
-
-    public JSONObject inspectOperations(String domainId, Map<String, String> authorizationRefusals,
-            List<OperationInspection> inspections, GovernancePanelCopy copy) {
-        var ids = inspections.stream()
-                .filter(item -> item.ids() != null && authorizationRefusals.get(item.operation()) == null)
-                .flatMap(item -> item.ids().stream()).collect(Collectors.toSet());
-        var memberships = membershipsById(domainId, ids);
-        var keyHolders = ids.isEmpty() ? Set.<String>of() : userSvc.apiKeyHolders(domainId, ids);
-        JSONObject result = new JSONObject();
-        for (var item : inspections) {
-            if (MemberOperation.ISSUE_API_KEY_BATCH.id().equals(item.operation())) {
-                result.put(item.name(), java.util.Collections.singletonList(
-                        authorizationRefusals.get(item.operation())));
-                continue;
+    public List<String> inspectOperation(String domainId, String operation, List<String> ids, GovernancePanelCopy copy) {
+        var uniqueIds = new LinkedHashSet<>(ids);
+        var memberships = membershipsById(domainId, uniqueIds);
+        var keyHolders = uniqueIds.isEmpty() || !inspectsApiKeys(operation)
+                ? Set.<String>of() : userSvc.apiKeyHolders(domainId, uniqueIds);
+        var result = new ArrayList<String>(ids.size());
+        for (String id : ids) {
+            var member = memberships.get(id);
+            if (member == null) {
+                result.add(copy.get("user.error.notFound"));
+            } else {
+                result.add(operationRefusal(operation, copy,
+                        () -> new MemberOperationFacts(member.getIsAdmin(), keyHolders.contains(id))));
             }
-            result.put(item.name(), item.ids().stream().map(id -> operationRefusal(item.operation(), authorizationRefusals, copy, () -> {
-                var member = requireMembership(memberships.get(id), copy);
-                return new MemberOperationFacts(member.getIsAdmin(), keyHolders.contains(id));
-            })).toList());
         }
         return result;
-    }
-
-    public static boolean inspectsApiKeys(OperationInspection inspection) {
-        return inspectsApiKeys(inspection.operation());
     }
 
     public static boolean inspectsApiKeys(String operation) {
@@ -282,51 +269,37 @@ public class UserGovernancePanelSvc {
                 section("domainAccess", copy.get("user.section.domain.title"), copy.get("user.section.domain.hint")));
 
         JSONArray fields = new JSONArray();
-        fields.add(field(
-                "/loginCode", copy.get("user.field.loginCode"), textControl(false, 100),
-                PanelFormFields.schema("string"), true, builtInAdmin,
+        fields.add(textField(
+                "/loginCode", copy.get("user.field.loginCode"), false, 100, null,
+                true, builtInAdmin,
                 builtInAdmin ? copy.get("user.readonly.builtinLoginCode") : null,
-                null, null, null, "account", false));
-        fields.add(field(
-                "/userName", copy.get("user.field.userName"), textControl(false, 100),
-                PanelFormFields.schema("string"), true, false, null,
-                null, null, null, "account", false));
+                null, "account"));
+        fields.add(textField(
+                "/userName", copy.get("user.field.userName"), false, 100, null,
+                true, false, null, null, "account"));
         if (creating) {
             fields.add(field(
                     "/loginPasswd", copy.get("user.field.loginPasswd"), JSONObject.of("kind", "text", "secret", true),
                     passwordSchema(), true, false, null,
                     copy.get("user.field.loginPasswd.help"), null, null, "account", false));
         }
-        fields.add(field(
-                "/mobileNumber", copy.get("user.field.mobileNumber"), textControl(false, 50),
-                PanelFormFields.schema("string"), false, false, null,
-                null, null, null, "account", false));
-        fields.add(field(
-                "/email", copy.get("user.field.email"), textControl(false, 120),
-                PanelFormFields.schema("string"), false, false, null,
-                null, null, null, "account", false));
-        fields.add(field(
-                "/imsAdress", copy.get("user.field.imsAdress"), textControl(false, 120),
-                PanelFormFields.schema("string"), false, false, null,
-                null, null, null, "account", false));
-        fields.add(field(
-                "/notes", copy.get("user.field.notes"), textControl(true, 500),
-                PanelFormFields.schema("string"), false, false, null,
-                null, null, null, "account", false));
+        fields.add(textField("/mobileNumber", copy.get("user.field.mobileNumber"), false, 50, null, false, false, null, null, "account"));
+        fields.add(textField("/email", copy.get("user.field.email"), false, 120, null, false, false, null, null, "account"));
+        fields.add(textField("/imsAdress", copy.get("user.field.imsAdress"), false, 120, null, false, false, null, null, "account"));
+        fields.add(textField("/notes", copy.get("user.field.notes"), true, 500, null, false, false, null, null, "account"));
         fields.add(field(
                 "/roleIds", copy.get("user.field.roleIds"), selectControl(roleOptions, true),
                 PanelFormFields.arraySchema(PanelFormFields.schema("string")), false, false, null,
                 null, null, null, "domainAccess", false));
 
         JSONArray attrItemFields = JSONArray.of(
-                field("/name", copy.get("user.field.permissionAttributes.name"), textControl(false, 100),
-                        PanelFormFields.schema("string"), true, false, null, null, null, null, null, false),
+                textField("/name", copy.get("user.field.permissionAttributes.name"), false, 100, null, true, false, null, null, null),
                 field("/values", copy.get("user.field.permissionAttributes.values"), selectControl(new JSONArray(), true, true),
                         PanelFormFields.arraySchema(PanelFormFields.schema("string")), false, false, null, null, null, null, null, false));
         JSONObject attrItemSchema = JSONObject.of(
                 "type", "object",
                 "properties", JSONObject.of(
-                        "name", PanelFormFields.schema("string"),
+                        "name", PanelFormFields.stringSchema(100),
                         "values", PanelFormFields.arraySchema(PanelFormFields.schema("string"))),
                 "required", JSONArray.of("name"));
         JSONObject attrControl = inlineObjectArrayControl(
@@ -405,19 +378,7 @@ public class UserGovernancePanelSvc {
         toSave.setRoles(roles);
         toSave.setPermissionAttributes(parsePermissionAttributesMap(merged.get("permissionAttributes")));
 
-        String savedId;
-        try {
-            savedId = transactions.execute(status -> userSvc.saveOrUpdate(toSave));
-        } catch (ServiceException e) {
-            if (e.getMessage() != null && e.getMessage().contains("Account already exists")) {
-                String msg = copy.get("user.error.loginCodeExists");
-                throw new GovernancePanelRefusal(
-                        "USER_INVALID_INPUT",
-                        msg,
-                        List.of(fieldError("/loginCode", "already_exists", msg)));
-            }
-            throw e;
-        }
+        String savedId = transactions.execute(status -> userSvc.saveOrUpdate(toSave));
         // The roles the user joined or left: their member counts and members change with the save.
         return JSONObject.of("id", savedId, "changedRoleIds",
                 changedIds(stringList(baseValues.get("roleIds")), roles.stream().map(SysRole::getId).toList()));
@@ -513,14 +474,14 @@ public class UserGovernancePanelSvc {
         UserInfo member = requireMemberInfo(domainId, userId, copy);
         EffectivePermissionView view = userPermissionSvc.getEffectivePermissionView(userId, domainId);
         var grants = authorizationPolicies.subjectPolicyGrants(domainId, userId);
-        var entries = grants.objectGrants().stream().filter(grant -> grant.target().kind() == Kind.ENTRY)
-                .map(grant -> grant.target().id()).distinct().sorted().toList();
-        var objects = grants.objectGrants().stream().filter(grant -> grant.target().kind() != Kind.ENTRY)
-                .map(grant -> {
-                    String label = ObjectPermissionVocabulary.kindLabel(grant.target().kind(), copy)
-                            + " · " + ObjectPermissionVocabulary.verbLabel(grant.verb(), copy);
-                    if (!grant.target().id().isEmpty()) label += " · " + grant.target().id();
-                    if (grant.scope() != null) label += " · " + ObjectPermissionVocabulary.scopeLabel(grant.scope(), copy);
+        var entries = rolePanelSvc.effectiveEntryIds(domainId, userId, grants.objectGrants());
+        var objects = rolePanelSvc.effectiveObjectHits(domainId, userId, grants.objectGrants()).stream()
+                .map(hit -> {
+                    String label = ObjectPermissionVocabulary.kindLabel(hit.target().kind(), copy)
+                            + " · " + ObjectPermissionVocabulary.verbLabel(hit.verb(), copy) + " · " + hit.target().id();
+                    if (hit.source().scope() != null) {
+                        label += " · " + ObjectPermissionVocabulary.scopeLabel(hit.source().scope(), copy);
+                    }
                     return label;
                 })
                 .distinct().sorted().toList();
@@ -541,7 +502,9 @@ public class UserGovernancePanelSvc {
         fields.put("orgRoleGrantCount", view.organizationRoleGrants().size());
         fields.put("effectiveRoleCount", view.effectiveRoles().size());
         fields.put("entryPermissionCount", entries.size());
-        fields.put("managementGroupCount", grants.managementGroups().size());
+        fields.put("managementOperationCount", grants.managementOperations().size());
+        fields.put("allManagementOperations", grants.allManagementOperations());
+        fields.put("wildcardObjectGrants", jsonField(AuthorizationWildcards.summarize(grants.objectGrants())));
         fields.put("orgShareCount", view.organizationShares().size());
         fields.put("subjectDataFullAccess", view.subjectDataPermission().isFullData());
         fields.put("managedOrgDataFullAccess", view.managedOrganizationDataPermission().isFullData());
@@ -652,8 +615,7 @@ public class UserGovernancePanelSvc {
     }
 
     /**
-     * The roles that reach this member: the ones the view counts, plus every role a policy arrives through — the
-     * member role carries the domain's default policy and is not part of the view's own role list.
+     * The roles that reach this member, including the implicit domain-member role resolved into the effective role set.
      */
     private Map<String, SysRole> rolesById(String domainId, EffectivePermissionView view, SubjectAttribution attribution) {
         Set<String> roleIds = new LinkedHashSet<>();
@@ -669,24 +631,12 @@ public class UserGovernancePanelSvc {
 
     public List<JSONObject> effectiveManagementGroups(String domainId, String userId, GovernancePanelCopy copy) {
         requireMemberInfo(domainId, userId, copy);
-        var groupsById = authorizationPolicies.managementGroups().stream()
-                .collect(Collectors.toMap(
-                        io.ontomato.dataengine.service.authorization.ManagementOperations.Group::groupId,
-                        group -> group));
-        return authorizationPolicies.subjectPolicyGrants(domainId, userId).managementGroups().stream()
-                .filter(grant -> groupsById.containsKey(grant.groupId()))
-                .map(grant -> {
-                    var group = groupsById.get(grant.groupId());
-                    String name = PermissionPolicyObjectForm.managementGroupLabel(group.groupId(), copy);
-                    String access = PermissionPolicyObjectForm.managementGroupAccessLabel(group, grant.access(), copy);
-                    return effectiveRecord(group.groupId(), null, name, group.groupId(),
-                            JSONObject.of(
-                                    "id", group.groupId(),
-                                    "name", name,
-                                    "access", access,
-                                    "operationCount", group.operationCount()),
-                            copy);
-                })
+        var granted = Set.copyOf(authorizationPolicies.subjectPolicyGrants(domainId, userId).managementOperations());
+        return authorizationPolicies.managementOperationCatalog(copy).groups().stream()
+                .flatMap(group -> group.operations().stream().filter(operation -> granted.contains(operation.id()))
+                        .map(operation -> effectiveRecord(operation.id(), null, operation.label(), group.label(),
+                                JSONObject.of("id", operation.id(), "name", operation.label(),
+                                        "access", operation.accessLabel(), "group", group.label()), copy)))
                 .toList();
     }
 
@@ -735,7 +685,11 @@ public class UserGovernancePanelSvc {
     private static JSONObject effectiveRecord(String key, String type, String label, String subtitle,
             JSONObject fields, GovernancePanelCopy copy) {
         Map<String, String> labels = new LinkedHashMap<>();
-        fields.keySet().forEach(field -> labels.put(field, copy.get("user.effective.field." + field)));
+        fields.keySet().forEach(field -> labels.put(field, copy.get(switch (field) {
+            case "allManagementOperations" -> "policy.wildcard.management";
+            case "wildcardObjectGrants" -> "policy.wildcard.source";
+            default -> "user.effective.field." + field;
+        })));
         return GovernancePanelFormHelper.record(key, type, label, subtitle, fields, labels, null, null);
     }
 
@@ -796,16 +750,12 @@ public class UserGovernancePanelSvc {
 
     private record MemberOperationFacts(Integer isAdmin, boolean hasKey) {}
 
-    private static String operationRefusal(String operation, Map<String, String> authorizationRefusals,
-            GovernancePanelCopy copy, Supplier<MemberOperationFacts> facts) {
+    private static String operationRefusal(String operation, GovernancePanelCopy copy, Supplier<MemberOperationFacts> facts) {
         var definition = MemberOperation.of(operation);
-        String authorizationRefusal = authorizationRefusals.get(definition.id());
-        if (authorizationRefusal != null) return authorizationRefusal;
         var fact = facts.get();
         return switch (definition) {
             case REMOVE -> deleteRefusalReason(fact.isAdmin(), copy);
             case REVOKE_API_KEY -> fact.hasKey() ? null : copy.get("user.unavailable.apiKeyMissing");
-            case ISSUE_API_KEY_BATCH -> throw new IllegalArgumentException("Member operation is not row scoped: " + operation);
         };
     }
 
@@ -1068,6 +1018,8 @@ public class UserGovernancePanelSvc {
         String loginCode = nonBlank(values.getString("loginCode"));
         if (loginCode == null) {
             errors.add(fieldError("/loginCode", "required", copy.get("user.error.loginCodeRequired")));
+        } else if (loginCode.length() > 100) {
+            errors.add(fieldError("/loginCode", "value_too_long", PanelFormFields.valueTooLongMessage(copy.tag(), 100)));
         } else {
             List<SysUser> matches = userDao.queryList(CSysUser.builder().loginCodeEqual(loginCode).active(1).build());
             boolean conflict = matches.stream().anyMatch(u -> existing == null || !Objects.equals(u.getId(), existing.getId()));
@@ -1075,12 +1027,29 @@ public class UserGovernancePanelSvc {
                 errors.add(fieldError("/loginCode", "already_exists", copy.get("user.error.loginCodeExists")));
             }
         }
-        if (nonBlank(values.getString("userName")) == null) {
+        String userName = nonBlank(values.getString("userName"));
+        if (userName == null) {
             errors.add(fieldError("/userName", "required", copy.get("user.error.userNameRequired")));
+        } else if (userName.length() > 100) {
+            errors.add(fieldError("/userName", "value_too_long", PanelFormFields.valueTooLongMessage(copy.tag(), 100)));
+        }
+        String mobileNumber = optionalText(values, "mobileNumber");
+        if (mobileNumber.length() > 50) {
+            errors.add(fieldError("/mobileNumber", "value_too_long", PanelFormFields.valueTooLongMessage(copy.tag(), 50)));
         }
         String email = optionalText(values, "email");
-        if (!email.isEmpty() && !EmailAddress.isValid(email)) {
+        if (email.length() > 120) {
+            errors.add(fieldError("/email", "value_too_long", PanelFormFields.valueTooLongMessage(copy.tag(), 120)));
+        } else if (!email.isEmpty() && !EmailAddress.isValid(email)) {
             errors.add(fieldError("/email", "invalid_format", copy.get("user.error.emailInvalid")));
+        }
+        String imsAdress = optionalText(values, "imsAdress");
+        if (imsAdress.length() > 120) {
+            errors.add(fieldError("/imsAdress", "value_too_long", PanelFormFields.valueTooLongMessage(copy.tag(), 120)));
+        }
+        String notes = optionalText(values, "notes");
+        if (notes.length() > 500) {
+            errors.add(fieldError("/notes", "value_too_long", PanelFormFields.valueTooLongMessage(copy.tag(), 500)));
         }
         if (creating) {
             String pwd = values.getString("loginPasswd");
@@ -1108,6 +1077,8 @@ public class UserGovernancePanelSvc {
                 String name = map.get("name") instanceof String s ? s.trim() : "";
                 if (name.isEmpty()) {
                     errors.add(fieldError(pointer, "required", copy.get("user.error.attrNameRequired")));
+                } else if (name.length() > 100) {
+                    errors.add(fieldError(pointer, "value_too_long", PanelFormFields.valueTooLongMessage(copy.tag(), 100)));
                 } else if (ParameterizedRowPermissionSvc.reservedCustomName(name)) {
                     errors.add(fieldError(pointer, "invalid_option", copy.get("user.error.attrNameReserved")));
                 } else if (!seenNames.add(name)) {
@@ -1128,18 +1099,18 @@ public class UserGovernancePanelSvc {
 
     private JSONObject buildBodySchema(boolean creating) {
         JSONObject props = new JSONObject();
-        props.put("loginCode", PanelFormFields.schema("string"));
-        props.put("userName", PanelFormFields.schema("string"));
+        props.put("loginCode", PanelFormFields.stringSchema(100));
+        props.put("userName", PanelFormFields.stringSchema(100));
         if (creating) props.put("loginPasswd", passwordSchema());
-        props.put("mobileNumber", PanelFormFields.schema("string"));
-        props.put("email", PanelFormFields.schema("string"));
-        props.put("imsAdress", PanelFormFields.schema("string"));
-        props.put("notes", PanelFormFields.schema("string"));
+        props.put("mobileNumber", PanelFormFields.stringSchema(50));
+        props.put("email", PanelFormFields.stringSchema(120));
+        props.put("imsAdress", PanelFormFields.stringSchema(120));
+        props.put("notes", PanelFormFields.stringSchema(500));
         props.put("roleIds", PanelFormFields.arraySchema(PanelFormFields.schema("string")));
         props.put("permissionAttributes", PanelFormFields.arraySchema(JSONObject.of(
                 "type", "object",
                 "properties", JSONObject.of(
-                        "name", PanelFormFields.schema("string"),
+                        "name", PanelFormFields.stringSchema(100),
                         "values", PanelFormFields.arraySchema(PanelFormFields.schema("string"))))));
         JSONArray required = creating
                 ? JSONArray.of("loginCode", "userName", "loginPasswd")

@@ -35,7 +35,9 @@ class ApplicationIconTest {
         var authorization = EntryAuthorizationFixture.allowEntries();
         var user = mock(User.class);
         when(user.getDomainId()).thenReturn("domain");
-        var catalog = spy(new ApplicationCatalog(db, tx, access, "{}", new ApplicationIconCatalog(new com.fasterxml.jackson.databind.ObjectMapper()), mock(SaTokenIdentityService.class), mock(MemberPrincipalDirectory.class), authorization));
+        var catalog = spy(new ApplicationCatalog(db, tx, access, "{}",
+            new ApplicationIconCatalog(new com.fasterxml.jackson.databind.ObjectMapper()), mock(SaTokenIdentityService.class),
+            mock(MemberPrincipalDirectory.class), authorization, EntryAuthorizationFixture.allPanelsPresent()));
         var app = JSONObject.of("id", "app-example", "domainId", "domain", "releaseId", "release", "icon", "ontology");
         doReturn(app).when(catalog).require("app-example");
 
@@ -58,7 +60,8 @@ class ApplicationIconTest {
         var grants = mock(MemberPrincipalDirectory.class);
         var authorization = new AuthorizationService(subjects, store, null, null, null);
         var catalog = spy(new ApplicationCatalog(mock(JdbcTemplate.class), mock(TransactionTemplate.class),
-            mock(ApplicationAccess.class), "{}", mock(ApplicationIconCatalog.class), mock(SaTokenIdentityService.class), grants, authorization));
+            mock(ApplicationAccess.class), "{}", mock(ApplicationIconCatalog.class), mock(SaTokenIdentityService.class),
+            grants, authorization, EntryAuthorizationFixture.allPanelsPresent()));
         var app = JSONObject.of("id", "app-example", "domainId", "domain", "kind", "hosted",
             "ownerUserId", "author", "coauthorIds", List.of("coauthor"), "groups", List.of(),
             "panelUses", List.of(), "panelSettings", new JSONObject(),
@@ -84,6 +87,9 @@ class ApplicationIconTest {
             when(store.objectGrants(target, Verb.USE, policyIds))
                 .thenReturn(List.of(new ObjectGrant("app-entry", target, Verb.USE, null)));
         }
+
+        when(store.registeredTarget(target)).thenReturn(true);
+        when(store.registeredTarget(new ObjectTarget("domain", Kind.ENTRY, "app-example/main"))).thenReturn(true);
 
         for (String id : List.of("author", "coauthor", "editor")) {
             var user = new QueryAccessService.GrantUser(id, "domain");

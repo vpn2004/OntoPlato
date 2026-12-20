@@ -1,7 +1,6 @@
 import { applicationCatalogSchema, builtinApplicationSchema, type BuiltinApplication } from "@ontomato/contracts/platform-identity";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { workbenchApplications } from "../../../workbench-server/src/services/applications/builtins";
 import { catalogPartition, nativeLayouts } from "../native-layouts";
 import { computed } from "vue";
 import { BookOpen, Network, Table2 } from "lucide-vue-next";
@@ -32,20 +31,22 @@ export function partitionOf(): readonly AppPartition[] {
   return [
     {
       id: "browser",
-      labelKey: "platform.objectBrowser",
+      label: "Object browser",
       icon: "objects",
       category: "business",
       prefix: "/browser",
+      openAddress: "/browser",
       sections: [
-        { key: "browser:pages", titleKey: "platform.objectBrowser", paths: ["/ontology/playground", "/browser/data"] },
+        { key: "browser:pages", titleKey: "nav.dataBrowser", paths: ["/ontology/playground", "/browser/data"] },
       ],
     },
     {
       id: "ontology",
-      labelKey: "platform.ontologyManager",
+      label: "Ontology manager",
       icon: "ontology",
       category: "build",
       prefix: "/ontology",
+      openAddress: "/ontology",
       sections: [
         { key: "ontology:model", titleKey: "nav.groupOntology", paths: ["/ontology/objects"] },
         { key: "ontology:knowledge", titleKey: "nav.groupKnowledge", paths: ["/ontology/knowledge"] },
@@ -77,9 +78,9 @@ export function readApplicationDeclarations(directory: string): BuiltinApplicati
     .map(file => builtinApplicationSchema.parse(JSON.parse(readFileSync(join(directory, file), "utf8"))));
 }
 
+const RAIL_ORDER = ["top", "shortcuts", "builders", "apps", "bottom"];
 export function catalogFixture(additional: BuiltinApplication[] = []) {
-  const java = readApplicationDeclarations(join(__dirname, "../../../data-engine-core/src/main/resources/applications"));
-  return applicationCatalogSchema.parse([...workbenchApplications, ...java, ...additional]
+  return applicationCatalogSchema.parse([...builtinApplications(), ...additional]
     .map(({ declaration, ...app }) => {
       const panelUses = [...(declaration.panelUses ?? [])];
       const { entryKey, home, path } = app.entry;
@@ -87,10 +88,10 @@ export function catalogFixture(additional: BuiltinApplication[] = []) {
         panelUses.push({ id: entryKey, names: declaration.names, pageKey: entryKey, path: home ?? path, kind: "native" });
       }
       return { ...app, ...declaration, releaseId: null, panelUses,
-        ownerService: workbenchApplications.some(registered => registered.id === app.id) ? "workbench" : "data-engine",
+        ownerService: "data-engine",
         entryPaths: panelUses.map(use => use.path) };
     })
-    .sort((a,b) => ["top","apps","bottom"].indexOf(a.rail) - ["top","apps","bottom"].indexOf(b.rail) || a.sort-b.sort || a.id.localeCompare(b.id)));
+    .sort((a,b) => RAIL_ORDER.indexOf(a.rail) - RAIL_ORDER.indexOf(b.rail) || a.sort-b.sort || a.id.localeCompare(b.id)));
 }
 export function catalogPartitionFixture() { return catalogPartition(catalogFixture(), "en"); }
 
@@ -128,7 +129,8 @@ export function nativeEntryConflicts(
   const conflicts: string[] = [];
   for (const application of applications) {
     const layout = nativeLayouts[application.entry.renderer];
-    if (!layout) continue;
+    // An application whose layout lists no pages draws its own column from its entry table: it has no menu table to match.
+    if (!layout || !layout.sections.length && !layout.foot) continue;
     const listed = [...layout.sections.flatMap((section) => "paths" in section ? section.paths : []), ...(layout.foot ? [layout.foot] : [])]
       .filter((path) => !path.includes(":"));
     const uses = application.declaration.panelUses ?? [];

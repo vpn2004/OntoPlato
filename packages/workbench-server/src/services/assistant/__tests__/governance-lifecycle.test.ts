@@ -7,7 +7,7 @@ vi.mock("../execution-setting",()=>({resolveAgentExecution:mocks.resolveExecutio
 vi.mock("../store",()=>({assistantStore:{agent:mocks.agent,agents:mocks.agents,session:mocks.session,turn:mocks.turn,turns:mocks.turns,create:mocks.create,reserve:mocks.reserve,admitted:mocks.admitted,settled:mocks.settled,recordRetrievalScope:mocks.scope,governanceWindow:mocks.record,recordGovernanceWindow:mocks.recordWindow,isBuilderRun:async()=>false}}));
 vi.mock("../governance",()=>({closeGovernanceWindow:mocks.close}));
 vi.mock("../authoring",()=>({closeAuthoringRun:mocks.closeAuthoring}));
-vi.mock("../../../core/skills/registry/manager",()=>({
+vi.mock("../../skills/registry-manager",()=>({
   skillRegistryManager:{
     forDomain:vi.fn(async()=>({
       getSkillByRef:(ref:{name:string})=>{
@@ -103,6 +103,7 @@ it("carries the displayed page placement into human preparation and prompts with
   expect(mocks.query).toHaveBeenCalledWith(expect.stringContaining("UPDATE assistant_sessions SET title=CASE"), [sessionId, message, runId]);
   expect(mocks.skills).toHaveBeenCalledWith(owner.domainId, expect.anything(), { ...credentials, locale: "en" }, pageSkillContext, owner.userId);
   expect(result.definition.systemPrompt).toContain(JSON.stringify(currentPage));
+  expect(result.definition.systemPrompt).toContain("No live display is connected to this run");
   const resumed = await assistantService.prepare({ ...prepare, runId: agentId }, owner, credentials);
   expect(mocks.skills).toHaveBeenLastCalledWith(owner.domainId, expect.anything(), credentials, undefined, owner.userId);
   expect(resumed.definition.systemPrompt).not.toContain(currentPage.path);

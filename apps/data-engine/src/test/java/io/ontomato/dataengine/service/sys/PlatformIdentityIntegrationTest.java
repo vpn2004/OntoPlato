@@ -40,20 +40,27 @@ import io.ontomato.dataengine.applications.ApplicationController;
 import io.ontomato.dataengine.applications.ApplicationPanelUse;
 import io.ontomato.dataengine.applications.ApplicationIconCatalog;
 import io.ontomato.dataengine.applications.ApplicationPanelReferences;
+import io.ontomato.dataengine.productstorage.AuthorizationStoreTestWiring;
+import io.ontomato.dataengine.productstorage.BuiltinProductCatalog;
+import io.ontomato.dataengine.productstorage.PanelLookup;
+import io.ontomato.dataengine.productstorage.PanelLookup.PanelFacts;
+import io.ontomato.dataengine.service.BuiltinProductIds;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import io.ontomato.dataengine.service.identity.SaTokenIdentityService;
 import io.ontomato.dataengine.controller.ModelSettingsController;
-import io.ontomato.dataengine.service.agent.OntologyAgentAccess;
+import io.ontomato.dataengine.core.bean.User;
+import io.ontomato.dataengine.service.agent.AgentHttpException;
 import io.ontomato.dataengine.service.agent.OntologyAgentModelSettings;
 import io.ontomato.dataengine.service.agent.OntologyAgentStore;
 import io.ontomato.dataengine.service.agent.RetrieverAccess;
 import io.ontomato.dataengine.service.authorization.AuthorizationPolicies;
 import io.ontomato.dataengine.service.authorization.ManagementOperations;
+import io.ontomato.dataengine.service.authorization.ManagementRequestAccess;
+import io.ontomato.dataengine.service.authorization.ObjectSave;
 import io.ontomato.dataengine.service.authorization.PresetAgentPolicies;
 import io.ontomato.dataengine.service.authorization.PresetAgentRolePolicies;
-import io.ontomato.dataengine.service.authorization.ApplicationEntryPolicies;
 import io.ontomato.dataengine.service.authorization.AuthorizationService;
 import io.ontomato.dataengine.service.authorization.AuthorizationSubjects;
 import io.ontomato.dataengine.service.authorization.AuthorizationTypes.RoleResolution;
@@ -86,7 +93,7 @@ class PlatformIdentityIntegrationTest {
     @BeforeEach void database() {
         jdbc = database.open();
         transactions = new TransactionTemplate(new DataSourceTransactionManager(database.dataSource()));
-        registry = new ApplicationRegistry(jdbc);
+        registry = new ApplicationRegistry();
         platformEvents = new PlatformEvents(jdbc);
         jdbc.execute(AbsJdbcBaseDao.get(SysUser.class).ddl());
         jdbc.execute(AbsJdbcBaseDao.get(SysDomainMembership.class).ddl());
@@ -108,6 +115,7 @@ class PlatformIdentityIntegrationTest {
         var members = new DomainMemberPolicy(jdbc);
         var postSvc = new io.ontomato.dataengine.service.sys.impl.PostSvcImpl(postDao, null, rolePostDao, members);
         new AuthorizationSchemaUpgrade(jdbc, new SysRoleDaoJdbcImpl(jdbc), postSvc, rolePostDao).run();
+        io.ontomato.dataengine.productstorage.GovernedProductStorageSchema.ensureTables(jdbc);
         platformEvents.initialize();
         return members;
     }
@@ -133,19 +141,42 @@ class PlatformIdentityIntegrationTest {
         }
     }
 
-    private ApplicationCatalog catalog(MemberPrincipalDirectory principals, ApplicationEntryPolicies policies,
+    private static PanelLookup allPanelsPresent() {
+        return (domainId, panelIds) -> {
+            var result = new HashMap<String, PanelFacts>(panelIds.size());
+            for (var id : panelIds) {
+                if (id != null && !id.isBlank()) {
+                    result.put(id, new PanelFacts(id, BuiltinProductIds.isReserved(id) ? null : domainId, null));
+                }
+            }
+            return result;
+        };
+    }
+
+    private ApplicationCatalog catalog(MemberPrincipalDirectory principals,
             JdbcAuthorizationStore store, AuthorizationService authorization) {
-        var entryGrants = new AuthorizationPolicies(store, null, authorization, null, null, null, null, null);
-        var access = new ApplicationAccess(mock(UserSvc.class), registry, policies, store, entryGrants);
-        return new ApplicationCatalog(jdbc, transactions, access, "{}", mock(ApplicationIconCatalog.class), registrant, principals, authorization);
+        var entryGrants = new AuthorizationPolicies(store, null, authorization, null, null);
+        var access = new ApplicationAccess(mock(UserSvc.class), registry, store, entryGrants, mock(io.ontomato.dataengine.productstorage.MarketInstallationStore.class));
+        var catalog = new ApplicationCatalog(jdbc, transactions, access, "{}", mock(ApplicationIconCatalog.class), registrant,
+            principals, authorization, allPanelsPresent());
+        wireProductRegistry(store, catalog);
+        return catalog;
+    }
+
+    private void wireProductRegistry(JdbcAuthorizationStore store, ApplicationCatalog catalog) {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var builtins = new BuiltinProductCatalog(new BuiltinProductCatalog.Catalog(2, List.of(
+                new BuiltinProductCatalog.Item(io.ontomato.dataengine.productstorage.ProductStorageTypes.Kind.PANEL,
+                        "builtin-product-browser", "Browser", null, List.of(), null),
+                new BuiltinProductCatalog.Item(io.ontomato.dataengine.productstorage.ProductStorageTypes.Kind.PANEL,
+                        ApplicationCatalog.DEFAULT_FRAME_PANEL_ID, "Frame", null, List.of(), null))));
+        AuthorizationStoreTestWiring.connectRegistry(store, jdbc, transactions, json, catalog, builtins);
     }
 
     @Test void builtinPanelUsesEntryPolicy() throws Exception {
         upgrade();
         var members = setupEntryPolicies();
         var store = new JdbcAuthorizationStore(jdbc, members);
-        var policies = new ApplicationEntryPolicies(members, store, postSvc(members),
-                new SysRolePostRltDaoJdbcImpl(jdbc));
         var viewer = new QueryAccessService.GrantUser("viewer", "domain");
         var identity = mock(SaTokenIdentityService.class);
         when(identity.getCurrentUser()).thenReturn(viewer);
@@ -154,7 +185,7 @@ class PlatformIdentityIntegrationTest {
         var member = members.require("domain");
         when(subjects.resolveRoles("domain", "viewer"))
                 .thenReturn(new io.ontomato.dataengine.service.authorization.AuthorizationTypes.RoleResolution(Set.of(member.roleId()), Set.of(), List.of(), Set.of(), Map.of(), true));
-        var catalog = catalog(principals, policies, store, new AuthorizationService(subjects, store, null, null, null));
+        var catalog = catalog(principals, store, new AuthorizationService(subjects, store, null, null, null));
 
         var original = JSON.parseObject(new ClassPathResource("applications/browser.json").getContentAsString(StandardCharsets.UTF_8),
                 ApplicationCatalog.Builtin.class);
@@ -172,13 +203,17 @@ class PlatformIdentityIntegrationTest {
 
         assertNoLegacyGrantTables();
         var http = MockMvcBuilders.standaloneSetup(new ApplicationController(catalog, identity,
-                new WorkbenchServiceAuthentication("test-service"))).build();
+                new WorkbenchServiceAuthentication("test-service"), null, transactions)).build();
         var deepLink = get("/platform/applications/resolve-entry").param("path", "/browser/data");
         http.perform(deepLink).andExpect(status().isForbidden());
 
         var root = new ObjectGrant(member.policyId(), new ObjectTarget("domain", Kind.ENTRY, "browser/objects"), Verb.ENTER, null);
         store.grantObject(root);
         store.grantObject(new ObjectGrant(member.policyId(), new ObjectTarget("domain", Kind.ENTRY, "browser/browse"), Verb.ENTER, null));
+        http.perform(deepLink).andExpect(status().isForbidden());
+        for (String panelId : List.of(ApplicationCatalog.DEFAULT_FRAME_PANEL_ID, use.panelId(), named.panelId())) {
+            store.grantObject(new ObjectGrant(member.policyId(), new ObjectTarget("domain", Kind.PANEL, panelId), Verb.USE, null));
+        }
         http.perform(deepLink).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.applicationId").value("browser"))
                 .andExpect(jsonPath("$.data.use.id").value("objects"))
@@ -205,6 +240,7 @@ class PlatformIdentityIntegrationTest {
     }
 
     @Test void installedSystemAgentsUseRolePoliciesForSettingsAndPreserveRevocation() throws Exception {
+        upgrade();
         var members = setupEntryPolicies();
         jdbc.update("INSERT INTO sys_role(id,role_type,domain_id) VALUES ('admin-role',1,'domain')");
         var store = new JdbcAuthorizationStore(jdbc, members);
@@ -214,6 +250,10 @@ class PlatformIdentityIntegrationTest {
         var retriever = OntologyAgentStore.RETRIEVER;
         var target = new ObjectTarget("domain", Kind.AGENT, retriever);
         var webIds = List.of(UUID.randomUUID().toString(), UUID.randomUUID().toString());
+        for (String id : java.util.stream.Stream.concat(java.util.stream.Stream.of(retriever), webIds.stream()).toList()) {
+            jdbc.update("INSERT INTO governed_product_object (domain_id, kind, id, definition) VALUES ('domain', 'AGENT', ?, '{}'::jsonb)", id);
+        }
+        wireProductRegistry(store, mock(ApplicationCatalog.class));
         defaults.initialize("domain", List.of(retriever));
         defaults.initialize("domain", webIds);
 
@@ -240,19 +280,20 @@ class PlatformIdentityIntegrationTest {
         var access = new RetrieverAccess(authorization);
         assertTrue(access.decide(memberSubject, Verb.USE).allowed());
 
-        var callers = mock(OntologyAgentAccess.class);
-        when(callers.authenticated(any())).thenReturn(new OntologyAgentAccess.Context(
-                new OntologyAgentStore.Owner("admin", "domain"), null, null, null, "en", null, null));
-        var models = mock(OntologyAgentModelSettings.class);
+        var managementAccess = mock(ManagementRequestAccess.class);
+        var domainUser = mock(User.class);
+        when(domainUser.getDomainId()).thenReturn("domain");
+        when(managementAccess.require(anyString())).thenReturn(domainUser);
         var updated = JSONObject.of("modelSelection", JSONObject.of("modelId", "new-model"));
-        when(models.save(eq("domain"), eq(retriever), any())).thenReturn(updated);
-        var controller = new ModelSettingsController(null, callers, models, access, null);
-        controller.agent(retriever, updated, new MockHttpServletRequest());
-        verify(models).save("domain", retriever, updated);
+        var controller = new ModelSettingsController(null, null, new OntologyAgentModelSettings(jdbc, null), managementAccess);
+        assertEquals(404, assertThrows(AgentHttpException.class,
+                () -> controller.agent(retriever, updated)).status());
 
         var adminPolicy = store.policies("domain", Set.of("admin-role")).getFirst().policyId();
         store.replaceObjectLevel(adminPolicy, target, null);
-        var restarted = new AuthorizationService(subjects, new JdbcAuthorizationStore(jdbc, members), null, null, null);
+        var restartedStore = new JdbcAuthorizationStore(jdbc, members);
+        wireProductRegistry(restartedStore, mock(ApplicationCatalog.class));
+        var restarted = new AuthorizationService(subjects, restartedStore, null, null, null);
         assertFalse(new RetrieverAccess(restarted).decide(restarted.resolveSubject(admin), Verb.VIEW).allowed());
         assertFalse(restarted.readObjectRanges(restarted.resolveSubject(admin), Kind.AGENT, Set.of(Verb.VIEW))
                 .get(Verb.VIEW).objectIds().contains(retriever));
@@ -262,12 +303,12 @@ class PlatformIdentityIntegrationTest {
         upgrade();
         var members = setupEntryPolicies();
         var store = new JdbcAuthorizationStore(jdbc, members);
-        var entryPolicies = new ApplicationEntryPolicies(members, store, postSvc(members),
-                new SysRolePostRltDaoJdbcImpl(jdbc));
+        store.grantManagementOperation("domain", members.requireManagement("domain").policyId(), ObjectSave.APPLICATION);
+        store.grantManagementOperation("domain", members.requireManagement("domain").policyId(), AuthorizationPolicies.CHANGE);
         var subjects = mock(AuthorizationSubjects.class);
         when(subjects.resolveRoles("domain", "author"))
-                .thenReturn(new RoleResolution(Set.of(), Set.of(), List.of(), Set.of(), Map.of(), false));
-        var operations = new ManagementOperations(List.of(() -> List.of(
+                .thenReturn(new RoleResolution(Set.of(members.require("domain").roleId()), Set.of(), List.of(), Set.of(), Map.of(), false));
+        var operations = new ManagementOperations(List.of(new ObjectSave(), () -> List.of(
                 new ManagementOperations.Operation(AuthorizationPolicies.CHANGE, "Change policies", ManagementOperations.Access.CHANGE))));
         var authorization = new AuthorizationService(subjects, store, operations, null, null);
         var actions = mock(ActionDao.class);
@@ -279,16 +320,17 @@ class PlatformIdentityIntegrationTest {
         when(actions.queryById("run-report")).thenReturn(new Object[] { action });
         var admin = mock(AdminService.class);
         when(admin.getJSONRule("domain")).thenReturn(Map.of());
-        var policies = new AuthorizationPolicies(store, operations, authorization, actions, admin, null, null, null);
-        var access = new ApplicationAccess(mock(UserSvc.class), registry, entryPolicies, store, policies);
+        var policies = new AuthorizationPolicies(store, operations, authorization, actions, admin);
+        var access = new ApplicationAccess(mock(UserSvc.class), registry, store, policies, mock(io.ontomato.dataengine.productstorage.MarketInstallationStore.class));
         var entryId = "app-policy-tree/home";
         var scope = new GrantScope(GrantScope.Kind.all, null, null);
         var candidates = List.of(
-                new AuthorizationPolicies.EntryContentFact(Kind.AGENT, "helper", Verb.USE, false, null, "author", "Helper"),
-                new AuthorizationPolicies.EntryContentFact(Kind.AGENT, "helper", Verb.VIEW, false, null, "author", "Helper definition"),
-                new AuthorizationPolicies.EntryContentFact(Kind.ACTION, "run-report", Verb.EXECUTE, false, scope, null, "Run report"));
+                new AuthorizationPolicies.EntryContentFact(Kind.AGENT, "helper", Verb.USE, null, "author", "Helper"),
+                new AuthorizationPolicies.EntryContentFact(Kind.AGENT, "helper", Verb.VIEW, null, "author", "Helper definition"),
+                new AuthorizationPolicies.EntryContentFact(Kind.ACTION, "run-report", Verb.EXECUTE, scope, null, "Run report"));
         var catalog = new ApplicationCatalog(jdbc, transactions, access, "{}", mock(ApplicationIconCatalog.class),
-            registrant, new MemberPrincipalDirectory(jdbc), authorization);
+            registrant, new MemberPrincipalDirectory(jdbc), authorization, allPanelsPresent());
+        wireProductRegistry(store, catalog);
         var use = new ApplicationPanelUse("home", "policy-tree-home", "builtin-product-browser",
                 "/applications/app-policy-tree/home", null, Map.of("en", "Home"), null, null, null, null, null, null, false);
         var registration = new ApplicationController.PanelRegistration(
@@ -311,21 +353,21 @@ class PlatformIdentityIntegrationTest {
         var members = setupEntryPolicies();
         jdbc.update("INSERT INTO sys_role(id,role_type,domain_id) VALUES ('admin-role',1,'domain')");
         var store = new JdbcAuthorizationStore(jdbc, members);
-        var policies = new ApplicationEntryPolicies(members, store, postSvc(members),
-                new SysRolePostRltDaoJdbcImpl(jdbc));
         var author = new QueryAccessService.GrantUser("author", "domain");
         var identity = mock(SaTokenIdentityService.class);
         when(identity.getCurrentUser()).thenReturn(author);
         var principals = new MemberPrincipalDirectory(jdbc);
+        store.grantManagementOperation("domain", members.requireManagement("domain").policyId(), ObjectSave.APPLICATION);
+        store.grantManagementOperation("domain", members.requireManagement("domain").policyId(), AuthorizationPolicies.CHANGE);
         var subjects = mock(AuthorizationSubjects.class);
         when(subjects.resolveRoles(eq("domain"), anyString())).thenReturn(
-            new io.ontomato.dataengine.service.authorization.AuthorizationTypes.RoleResolution(Set.of(), Set.of(), List.of(), Set.of(), Map.of(), false));
+            new RoleResolution(Set.of(members.require("domain").roleId()), Set.of(), List.of(), Set.of(), Map.of(), false));
         when(subjects.resolveRoles("domain", "admin")).thenReturn(
             new io.ontomato.dataengine.service.authorization.AuthorizationTypes.RoleResolution(Set.of(), Set.of(), List.of(), Set.of(), Map.of(), true));
-        var operations = new ManagementOperations(List.of(() -> List.of(
+        var operations = new ManagementOperations(List.of(new ObjectSave(), () -> List.of(
                 new ManagementOperations.Operation(AuthorizationPolicies.READ, "Read policies", ManagementOperations.Access.READ),
                 new ManagementOperations.Operation(AuthorizationPolicies.CHANGE, "Change policies", ManagementOperations.Access.CHANGE))));
-        var catalog = catalog(principals, policies, store, new AuthorizationService(subjects, store, operations, null, null));
+        var catalog = catalog(principals, store, new AuthorizationService(subjects, store, operations, null, null));
         var declaration = new ApplicationCatalog.Declaration(Map.of("en", "Example"), Map.of(), "calendar",
                 List.of(), List.of());
         var entry = new ApplicationController.PanelEntry("/applications/app-example", "panels");
@@ -352,7 +394,7 @@ class PlatformIdentityIntegrationTest {
         assertTrue(entryPolicyIds(store, initiallyOpen).isEmpty());
 
         var http = MockMvcBuilders.standaloneSetup(new ApplicationController(catalog, identity,
-                new WorkbenchServiceAuthentication("test-service"))).build();
+                new WorkbenchServiceAuthentication("test-service"), null, transactions)).build();
 
         store.grantObject(new ObjectGrant(policyId, restricted, Verb.ENTER, null));
         assertEquals(Set.of(policyId), entryPolicyIds(store, restricted));

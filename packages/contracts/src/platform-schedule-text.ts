@@ -141,7 +141,7 @@ export const scheduledTaskPanelTextEn = {
     pauseReason: "Pause reason",
     stateOn: "On", stateOff: "Switched off", statePaused: "Paused",
     targetName: "Target", definitionStatus: "Definition status", version: "Version",
-    executorId: "Executor", coauthorIds: "Co-authors", reviewedBy: "Last published by",
+    executorId: "Executor", coauthorIds: "Co-authors", reviewedBy: "Reviewed by",
   },
   runError: runTextEn.runError,
   pauseGuidance: {
@@ -228,7 +228,7 @@ export const scheduledTaskPanelTextZhCn = {
     pauseReason: "暂停原因",
     stateOn: "已启用", stateOff: "已停用", statePaused: "已暂停",
     targetName: "目标", definitionStatus: "定义状态", version: "版本",
-    executorId: "执行主体", coauthorIds: "协作者", reviewedBy: "最近发布人",
+    executorId: "执行主体", coauthorIds: "协作者", reviewedBy: "审阅人",
   },
   runError: runTextZhCn.runError,
   pauseGuidance: {
@@ -334,7 +334,7 @@ export const scheduledTaskPanelText = {
       pauseReason: "暫停原因",
       stateOn: "已啟用", stateOff: "已停用", statePaused: "已暫停",
       targetName: "目標", definitionStatus: "定義狀態", version: "版本",
-      executorId: "執行主體", coauthorIds: "協作者", reviewedBy: "最近發布者",
+      executorId: "執行主體", coauthorIds: "協作者", reviewedBy: "審閱者",
     },
     runError: runTextZhTw.runError,
     pauseGuidance: {
@@ -420,7 +420,7 @@ export const scheduledTaskPanelText = {
       pauseReason: "一時停止の理由",
       stateOn: "有効", stateOff: "停止中", statePaused: "一時停止中",
       targetName: "対象", definitionStatus: "定義ステータス", version: "バージョン",
-      executorId: "実行主体", coauthorIds: "共同作成者", reviewedBy: "最終公開者",
+      executorId: "実行主体", coauthorIds: "共同作成者", reviewedBy: "レビュー担当者",
     },
     runError: runTextJa.runError,
     pauseGuidance: {
@@ -506,7 +506,7 @@ export const scheduledTaskPanelText = {
       pauseReason: "سبب الإيقاف المؤقت",
       stateOn: "قيد التفعيل", stateOff: "متوقف", statePaused: "موقوف مؤقتًا",
       targetName: "الهدف", definitionStatus: "حالة التعريف", version: "الإصدار",
-      executorId: "المنفّذ", coauthorIds: "المشاركون في التأليف", reviewedBy: "آخر من نشره",
+      executorId: "المنفّذ", coauthorIds: "المشاركون في التأليف", reviewedBy: "راجعه",
     },
     runError: runTextAr.runError,
     pauseGuidance: {
@@ -592,7 +592,7 @@ export const scheduledTaskPanelText = {
       pauseReason: "Motif de la mise en pause",
       stateOn: "Activée", stateOff: "Désactivée", statePaused: "En pause",
       targetName: "Cible", definitionStatus: "Statut de la définition", version: "Version",
-      executorId: "Exécuteur", coauthorIds: "Coauteurs", reviewedBy: "Dernière publication par",
+      executorId: "Exécuteur", coauthorIds: "Coauteurs", reviewedBy: "Revu par",
     },
     runError: runTextFr.runError,
     pauseGuidance: {
@@ -678,7 +678,7 @@ export const scheduledTaskPanelText = {
       pauseReason: "Grund für Pause",
       stateOn: "Aktiv", stateOff: "Deaktiviert", statePaused: "Pausiert",
       targetName: "Ziel", definitionStatus: "Definitionsstatus", version: "Version",
-      executorId: "Ausführender", coauthorIds: "Mitautoren", reviewedBy: "Zuletzt veröffentlicht von",
+      executorId: "Ausführender", coauthorIds: "Mitautoren", reviewedBy: "Geprüft von",
     },
     runError: runTextDe.runError,
     pauseGuidance: {
@@ -764,7 +764,7 @@ export const scheduledTaskPanelText = {
       pauseReason: "Motivo della pausa",
       stateOn: "Attiva", stateOff: "Disattivata", statePaused: "In pausa",
       targetName: "Destinazione", definitionStatus: "Stato della definizione", version: "Versione",
-      executorId: "Esecutore", coauthorIds: "Coautori", reviewedBy: "Ultima pubblicazione di",
+      executorId: "Esecutore", coauthorIds: "Coautori", reviewedBy: "Revisionato da",
     },
     runError: runTextIt.runError,
     pauseGuidance: {

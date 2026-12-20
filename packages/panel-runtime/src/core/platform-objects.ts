@@ -1,5 +1,6 @@
 import type { RuntimeJsonValue } from "@ontomato/contracts/agent-runtime-values";
 import type { chartProjectionTemplateSchema, DashboardMetricOutput } from "@ontomato/contracts/dashboard";
+import type { PlatformErrorBody } from "@ontomato/contracts/error-body";
 import {
   panelFormTargetSchema,
   type PanelFormTarget,
@@ -80,6 +81,8 @@ export interface PlatformObjectRecord {
   highlights?: Readonly<Record<string, readonly TextHighlightRange[]>>;
   /** Optional owner-declared scalar read-only outputs for this record (for example navigation paths). */
   outputs?: Readonly<Record<string, string | number | boolean | null>>;
+  /** Optional per-row read failure in the unified `@ontomato/contracts/error-body` format. */
+  readonly error?: PlatformErrorBody;
 }
 
 /** Pagination input passed to a resource adapter's `query` port (offset/limit or cursor). */
@@ -156,6 +159,8 @@ export class PlatformObjectRefusal extends Error {
     options?: { cause?: unknown },
     readonly savedFields: Readonly<Record<string, RuntimeJsonValue>> = {},
     details?: readonly PlatformObjectRefusalDetail[],
+    readonly code?: string,
+    readonly problem?: PlatformErrorBody,
   ) {
     super(message, options);
     this.name = "PlatformObjectRefusal";
@@ -221,6 +226,10 @@ export interface PlatformObjectOption {
    * offered (a removed skill, a disabled user) stays listed this way rather than vanishing.
    */
   unavailable?: { reason: string };
+  /**
+   * Present when the choice is platform-locked on the current target and cannot be removed or toggled by the reader.
+   */
+  locked?: { reason: string };
 }
 
 /** The choices of one reference type, as its owner offers them to the reader. */

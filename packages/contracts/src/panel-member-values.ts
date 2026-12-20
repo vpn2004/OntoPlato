@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { panelUploadInputPointerSchema, panelUploadReceiptsTypeSchema } from "./panel-upload";
 import { runtimeJsonValueSchema } from "./agent-runtime-values";
 import { formFieldErrorSchema } from "./form-fields";
 import { platformOntologyLayers } from "./platform-object-identifiers";
@@ -124,6 +125,7 @@ export const panelOperationIdSchema = z.string().min(1);
 
 /** The owner's reason, in the reader's language, that this operation would currently be refused. */
 export const panelOperationUnavailableSchema = z.object({
+  code: z.string().min(1).max(200).optional(),
   reason: z.string().min(1).max(500),
 }).strict();
 
@@ -231,7 +233,7 @@ export type PanelGridLayoutType = z.infer<typeof panelGridLayoutTypeSchema>;
 export const panelJsonTypeSchema = z.object({ kind: z.literal("json") }).strict();
 
 export const directPanelPortTypeSchema = z.union([
-  ontologyParameterTypeSchema, panelPlacementTypeSchema, panelGridLayoutTypeSchema, panelJsonTypeSchema,
+  ontologyParameterTypeSchema, panelPlacementTypeSchema, panelGridLayoutTypeSchema, panelJsonTypeSchema, panelUploadReceiptsTypeSchema,
 ]);
 
 export type DirectPanelPortType = z.infer<typeof directPanelPortTypeSchema>;
@@ -240,9 +242,17 @@ export const panelOperationDraftSchema = z.object({ slot: key }).strict();
 
 export type PanelOperationDraft = z.infer<typeof panelOperationDraftSchema>;
 
+/** The sibling operation provides upload policy and placement identity. Staging does not execute it. */
+export const panelMemberUploadSchema = z.object({
+  member: key,
+  operation: key,
+  input: panelUploadInputPointerSchema,
+}).strict();
+
 export const panelMemberSchema = z.object({
   target: panelMemberTargetSchema,
   ...placementPorts,
+  upload: panelMemberUploadSchema.optional(),
   readOperationInputs: z.record(key, panelReadOperationInputsSchema).optional(),
   /** Maps a bound write operation's local name to the form member in this panel whose draft it submits. */
   operationDrafts: z.record(key, panelOperationDraftSchema).optional(),

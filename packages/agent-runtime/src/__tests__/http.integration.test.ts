@@ -381,11 +381,14 @@ describe("standard runtime real HTTP/PG/processes", () => {
       files: [
         {
           path: "SKILL.md",
-          content: "---\nname: fixture-skill\ndescription: Write a fixture file\n---\n" + skillBody + "\n",
+          content: Buffer.from("---\nname: fixture-skill\ndescription: Write a fixture file\n---\n" + skillBody + "\n", "utf8").toString("base64"),
         },
         {
           path: "scripts/run.mjs",
-          content: "import {writeFile} from 'node:fs/promises'; await writeFile('outputs/result.txt', JSON.stringify({value:0,flag:false,empty:null,env:!!process.env.ONTOMATO_TK})); console.log('done');",
+          content: Buffer.from(
+            "import {writeFile} from 'node:fs/promises'; await writeFile('outputs/result.txt', JSON.stringify({value:0,flag:false,empty:null,env:!!process.env.ONTOMATO_TK})); console.log('done');",
+            "utf8",
+          ).toString("base64"),
         },
       ],
     });
@@ -441,7 +444,7 @@ describe("standard runtime real HTTP/PG/processes", () => {
       expect((await api(path, undefined, extra)).body).toEqual({ services: [] });
       expect((await api(`${path}/${service.id}/tools`, undefined, extra)).status).toBe(404);
     }
-    const foreign = await api(path, { name: "Orders", url: base + "/mcp" }, { authorization: "Bearer other-host" });
+    const foreign = await api(path, { name: "Orders", url: base + "/mcp" }, { "x-domain-id": "other-domain" });
     expect(foreign.status).toBe(201);
     expect(foreign.body.service.id).not.toBe(service.id);
     const renamed = await api(`${path}/${service.id}`, { name: "Orders renamed", url: base + "/mcp", headers: { authorization: null } }, {}, "PUT");
@@ -452,23 +455,30 @@ describe("standard runtime real HTTP/PG/processes", () => {
     expect((await settle(first.id)).run.stopReason, logs).toBe("stop");
     expect(mcpCalls).toEqual(["fixture-secret"]);
     expect(inputs.find((i) => i.tools?.some((t: any) => t.function.name === "fixture_mcp"))?.tools.map((t: any) => t.function.name)).toContain("fixture_second");
+    // Host "b" (same domain) resolves and invokes host "a"'s domain MCP service while still ignoring other-domain IDs.
+    const hostBSession = randomUUID();
+    expect((await api("/v1/sessions", {}, { authorization: "Bearer other-host", "idempotency-key": hostBSession })).status).toBe(201);
+    const hostBRun = randomUUID();
+    expect((await api(`/v1/sessions/${hostBSession}/runs`, input("MCP cross-host", selected), { authorization: "Bearer other-host", "idempotency-key": hostBRun })).status).toBe(202);
+    expect((await api(`/v1/runs/${hostBRun}/status?waitFor=stopped&timeoutMs=20000`, undefined, { authorization: "Bearer other-host" })).body.run.stopReason).toBe("stop");
+    expect(mcpCalls).toEqual(["fixture-secret", "fixture-secret"]);
     const none = await run(await session(), "MCP unselected");
     expect((await settle(none.id)).run.stopReason).toBe("stop");
-    expect(mcpCalls).toHaveLength(1);
+    expect(mcpCalls).toHaveLength(2);
     await api(`${path}/${service.id}`, { name: "Orders renamed", url: base + "/mcp", headers: { authorization: "rotated-secret" } }, {}, "PUT");
     const next = await run(await session(), "MCP next run", selected);
     expect((await settle(next.id)).run.stopReason).toBe("stop");
-    expect(mcpCalls).toEqual(["fixture-secret", "rotated-secret"]);
+    expect(mcpCalls).toEqual(["fixture-secret", "fixture-secret", "rotated-secret"]);
     const snapshot = (await api(`/v1/runs/${first.id}`)).body;
     expect(JSON.stringify(snapshot)).not.toContain("fixture-secret");
     expect((await api(`/v1/sessions/${snapshot.run.sessionId}/runs`, first.request, { "idempotency-key": first.id })).body.replayed).toBe(true);
-    expect(mcpCalls).toHaveLength(2);
+    expect(mcpCalls).toHaveLength(3);
     expect((await api(`${path}/${service.id}`, undefined, {}, "DELETE")).status).toBe(204);
     const replacement = await api(path, { name: "Orders renamed", url: base + "/mcp" });
     expect(replacement.body.service.id).not.toBe(service.id);
     const stale = await run(await session(), "MCP deleted selection", selected);
     expect((await settle(stale.id)).run.stopReason).toBe("stop");
-    expect(mcpCalls).toHaveLength(2);
+    expect(mcpCalls).toHaveLength(3);
   });
   it("searches only the message text of the named runs in the caller's scope", async () => {
     const named = await run(await session(), "MCP search Question");
@@ -504,7 +514,10 @@ describe("standard runtime real HTTP/PG/processes", () => {
   it("runs the ordinary skill via PI bash, preserves reasoning_content and immutable files", async () => {
     const replacement = await api("/v1/skills", {
       skill,
-      files: [{ path: "SKILL.md", content: "---\nname: fixture-skill\ndescription: A different package\n---\n" }],
+      files: [{
+        path: "SKILL.md",
+        content: Buffer.from("---\nname: fixture-skill\ndescription: A different package\n---\n", "utf8").toString("base64"),
+      }],
     });
     expect(replacement.status).toBe(201);
     const before = inputs.length;
@@ -866,8 +879,14 @@ ${logs}`);
       const response = await api("/v1/skills", {
         skill: library,
         files: [
-          { path: "SKILL.md", content: "---\nname: fixture-python-library\ndescription: Fixture Python library\n---\n" },
-          { path: "python/pinned.py", content: `VALUE = ${JSON.stringify(value)}\n` },
+          {
+            path: "SKILL.md",
+            content: Buffer.from("---\nname: fixture-python-library\ndescription: Fixture Python library\n---\n", "utf8").toString("base64"),
+          },
+          {
+            path: "python/pinned.py",
+            content: Buffer.from(`VALUE = ${JSON.stringify(value)}\n`, "utf8").toString("base64"),
+          },
         ],
       });
       expect(response.status).toBe(201);
@@ -1116,7 +1135,10 @@ ${logs}`);
 
       const domainSkill = {
         skill: { namespace: { kind: "domain", domainId: victim }, name: "victim-skill" },
-        files: [{ path: "SKILL.md", content: "---\nname: victim-skill\ndescription: Victim skill\n---\nBody" }],
+        files: [{
+          path: "SKILL.md",
+          content: Buffer.from("---\nname: victim-skill\ndescription: Victim skill\n---\nBody", "utf8").toString("base64"),
+        }],
       };
       expect((await api("/v1/skills", domainSkill, victimHeaders, "POST")).status).toBe(201);
 

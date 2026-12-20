@@ -39,9 +39,6 @@
     width: 200px;
     max-width: 100%;
   }
-  .members-toolbar-action-wrap {
-    display: inline-flex;
-  }
   .members-dialog-body {
     display: flex;
     flex-direction: column;
@@ -107,7 +104,13 @@
     <page-header :title="t('panel.title')" :description="t('panel.description')">
       <template #actions>
         <div class="members-header-actions">
-          <sdk-button @click="openAddMember">
+          <operation-button
+            operation="addMemberSubmit.addMember"
+            trigger-only
+            tooltip-placement="bottom"
+            data-test="add-existing-member-btn"
+            @trigger="openAddMember"
+          >
             <svg class="members-btn-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
               <circle cx="9" cy="7" r="4" />
@@ -115,15 +118,31 @@
               <line x1="22" x2="16" y1="11" y2="11" />
             </svg>
             <span>{{ t('action.addExisting') }}</span>
-          </sdk-button>
-          <sdk-button type="primary" icon="plus" @click="startCreate">{{ t('action.create') }}</sdk-button>
+          </operation-button>
+          <operation-button
+            operation="createForm.save"
+            trigger-only
+            type="primary"
+            icon="plus"
+            tooltip-placement="bottom"
+            data-test="create-member-btn"
+            @trigger="startCreate"
+          >
+            {{ t('action.create') }}
+          </operation-button>
         </div>
       </template>
     </page-header>
 
     <div class="members-body sdk-table-page-body">
       <div class="members-catalog sdk-table-page-slot">
-        <projection class="sdk-table-page-slot" slot="list" @choose="openDetail" @row-action="onRowAction" @navigate="onListNavigate">
+        <projection
+          class="sdk-table-page-slot"
+          slot="list"
+          @choose="openDetail"
+          @row-action="onRowAction"
+          @navigate="onListNavigate"
+        >
           <template #filters>
             <div class="members-toolbar">
               <sdk-input
@@ -143,22 +162,15 @@
             <projection slot="batchRemove"></projection>
           </template>
           <template #toolbar-actions>
-            <sdk-tooltip
-              :disabled="!batchApiKeyUnavailableReason"
-              :content="batchApiKeyUnavailableReason"
-              placement="top"
+            <operation-button
+              operation="batchApiKeySubmit.issueApiKeyBatch"
+              trigger-only
+              size="small"
+              tooltip-placement="top"
+              @trigger="openBatchApiKey"
             >
-              <span class="members-toolbar-action-wrap">
-                <sdk-button
-                  size="small"
-                  :disabled="Boolean(batchApiKeyUnavailableReason)"
-                  :title="batchApiKeyUnavailableReason || undefined"
-                  @click="openBatchApiKey"
-                >
-                  {{ t('action.batchApiKey') }}
-                </sdk-button>
-              </span>
-            </sdk-tooltip>
+              {{ t('action.batchApiKey') }}
+            </operation-button>
           </template>
 
         </projection>

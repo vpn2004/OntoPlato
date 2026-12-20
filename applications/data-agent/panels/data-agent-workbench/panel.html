@@ -47,7 +47,7 @@
             <template #welcome="{ agent: welcomeAgent }"><div class="data-agent-welcome"><video class="data-agent-light" src="app-asset:assets/robot-animation.webm" autoplay loop muted playsinline aria-hidden="true"></video><video class="data-agent-dark" src="app-asset:assets/robot-animation-dark.webm" autoplay loop muted playsinline aria-hidden="true"></video><h2>{{ welcomeAgent?.name || '你好，我是你的智能助手' }}</h2><p>有什么可以帮你？</p></div></template>
           </projection>
         </section>
-        <section v-if="artifact" class="data-agent-preview"><projection slot="preview"></projection></section>
+        <section v-if="artifact" class="data-agent-preview"><projection slot="preview" :values="previewValues"></projection></section>
       </div>
     </template>
   </main>

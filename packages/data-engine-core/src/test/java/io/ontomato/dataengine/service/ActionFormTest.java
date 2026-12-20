@@ -2,6 +2,7 @@ package io.ontomato.dataengine.service;
 
 import static io.ontomato.dataengine.service.authorization.CapabilityDefinitionTestSupport.subject;
 
+import io.ontomato.dataengine.service.authorization.DomainCoauthorValidator;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.SubjectContext;
 import io.ontomato.dataengine.service.authorization.ActionAuthorization;
 import static org.junit.jupiter.api.Assertions.*;
@@ -27,7 +28,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 /** The Action owner describes the target, the write Function, publication status and their read-only rules. */
 class ActionFormTest {
-  private final ActionServiceImpl service = new ActionServiceImpl();
+  private final ActionServiceImpl service = new ActionServiceImpl(mock(DomainCoauthorValidator.class));
   private final ActionDao actionDao = mock(ActionDao.class);
   private final FunctionDao functionDao = mock(FunctionDao.class);
   private final AdminService adminService = mock(AdminService.class);
@@ -126,6 +127,8 @@ class ActionFormTest {
             Parameter.TYPE_STRING_ARRAY,
             Parameter.TYPE_NUMBER_ARRAY,
             Parameter.TYPE_TIME_ARRAY,
+            Parameter.TYPE_ONTOOBJ,
+            Parameter.TYPE_DATASET,
             Parameter.TYPE_FILE),
         parameterTypeOptions.stream().map(opt -> ((JSONObject) opt).getString("value")).toList());
     assertEquals(
@@ -136,6 +139,8 @@ class ActionFormTest {
             "PanelForm.parameter.type.stringArray",
             "PanelForm.parameter.type.numberArray",
             "PanelForm.parameter.type.timeArray",
+            "PanelForm.parameter.type.object",
+            "PanelForm.parameter.type.objectArray",
             "PanelForm.parameter.type.file"),
         parameterTypeOptions.stream().map(opt -> ((JSONObject) opt).getString("label")).toList());
   }
@@ -153,7 +158,7 @@ class ActionFormTest {
 
     JSONObject form = service.definitionForm(request, "en", actor);
 
-    assertSame(values, form.getJSONObject("values"));
+    assertEquals(4, form.getJSONObject("values").getJSONObject("function").getJSONArray("parameters").size());
     JSONArray keyOptions = field(field(form, "/target").getJSONObject("control").getJSONArray("fields"), "/keyParameter")
         .getJSONObject("control").getJSONArray("options");
     assertEquals(3, keyOptions.size());
@@ -173,6 +178,46 @@ class ActionFormTest {
     values.put("name", "New action");
     values.getJSONObject("function").put("operation", Function.OPERATION_READ);
     assertError(draftErrors(values), "/function/operation", "invalid_option");
+  }
+
+  @Test
+  void acceptsObjectAndDatasetParametersPreservesThemOnDescriptionEditAndRejectsWrongShapes() {
+    Action existing = action("a-struct", Action.ORIGIN_USER, Action.STATUS_PENDING_REVIEW);
+    Parameter obj = new Parameter();
+    obj.setName("order");
+    obj.setType(Parameter.TYPE_ONTOOBJ);
+    obj.setValue(JSONObject.of("id", "ord-1"));
+    Parameter rows = new Parameter();
+    rows.setName("lines");
+    rows.setType(Parameter.TYPE_DATASET);
+    rows.setValue(List.of(JSONObject.of("sku", "A1")));
+    existing.getFunction().setParameters(new ArrayList<>(List.of(obj, rows)));
+    put(existing);
+
+    // Reopen and edit only description: existing TYPE_ONTOOBJ and TYPE_DATASET parameters and values stay intact.
+    JSONObject editDesc = objectTarget("a-struct");
+    editDesc.put("values", JSONObject.of("description", "Updated action description"));
+    editDesc.put("changedField", null);
+    JSONObject checked = form(editDesc);
+    assertEquals(List.of(), checked.get("errors"));
+    JSONArray kept = checked.getJSONObject("values").getJSONObject("function").getJSONArray("parameters");
+    assertEquals(Parameter.TYPE_ONTOOBJ, kept.getJSONObject(0).getString("type"));
+    assertEquals(JSONObject.of("id", "ord-1"), kept.getJSONObject(0).getJSONObject("value"));
+    assertEquals(Parameter.TYPE_DATASET, kept.getJSONObject(1).getString("type"));
+    assertEquals(1, kept.getJSONObject(1).getJSONArray("value").size());
+    // Target key options still admit TYPE_STRING only.
+    JSONArray keyOptions = field(field(checked, "/target").getJSONObject("control").getJSONArray("fields"), "/keyParameter")
+        .getJSONObject("control").getJSONArray("options");
+    assertTrue(keyOptions.isEmpty());
+
+    // Wrong-shaped default value is flagged at that parameter in the reader's language.
+    JSONObject bad = ActionForm.defaultValues();
+    bad.put("name", "Bad action");
+    bad.getJSONObject("function").put("parameters", JSONArray.of(
+        JSONObject.of("name", "order", "type", Parameter.TYPE_ONTOOBJ, "value", JSONArray.of(1, 2))));
+    List<ObjectNode> errors = draftErrors(bad);
+    assertError(errors, "/function/parameters/0/type", "invalid_object");
+    assertEquals("PanelForm.error.parameterValue.object", errors.get(0).get("message").asText());
   }
 
   @Test

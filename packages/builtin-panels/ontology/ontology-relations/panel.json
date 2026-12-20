@@ -13,6 +13,13 @@
           "kind": "scalar",
           "type": "boolean"
         }
+      },
+      "modelLayer": {
+        "type": {
+          "kind": "scalar",
+          "type": "string"
+        },
+        "deepLink": true
       }
     },
     "members": {
@@ -20,7 +27,14 @@
         "component": "ObjectList",
         "type": "platform:Relationship",
         "data": {
-          "rows": "list"
+          "rows": {
+            "read": "list",
+            "params": {
+              "modelLayer": {
+                "state": "modelLayer"
+              }
+            }
+          }
         },
         "state": {
           "search": "search"
@@ -89,11 +103,16 @@
         "rel.search": "Filter relationship types",
         "rel.count": "{count} items",
         "list.empty": "No relationship types found",
-        "col.relation": "Relationship type",
+        "col.relation": "Relationship name",
         "col.from": "Source object",
         "col.to": "Target object",
-        "col.desc": "Description",
-        "col.emptyDash": "-"
+        "col.desc": "Relationship description",
+        "col.emptyDash": "-",
+        "modelLayer.label": "Model layer",
+        "modelLayer.business": "Business model",
+        "modelLayer.knowledge": "Knowledge model",
+        "modelLayer.businessHint": "Business objects and their relationships",
+        "modelLayer.knowledgeHint": "Documents, passages and knowledge processing"
       },
       "zh-CN": {
         "panel.name": "关系类型",
@@ -102,11 +121,16 @@
         "rel.search": "筛选关系类型",
         "rel.count": "{count} 项",
         "list.empty": "未找到关系类型",
-        "col.relation": "关系类型",
+        "col.relation": "关系名称",
         "col.from": "来源对象",
         "col.to": "目标对象",
-        "col.desc": "说明",
-        "col.emptyDash": "-"
+        "col.desc": "关系说明",
+        "col.emptyDash": "-",
+        "modelLayer.label": "模型分层",
+        "modelLayer.business": "业务模型",
+        "modelLayer.knowledge": "知识模型",
+        "modelLayer.businessHint": "业务对象及其关联关系",
+        "modelLayer.knowledgeHint": "文档、段落与知识处理过程"
       },
       "zh-TW": {
         "panel.name": "關係類型",
@@ -115,11 +139,16 @@
         "rel.search": "篩選關係類型",
         "rel.count": "{count} 項",
         "list.empty": "未找到關係類型",
-        "col.relation": "關係類型",
+        "col.relation": "關係名稱",
         "col.from": "來源物件",
         "col.to": "目標物件",
-        "col.desc": "說明",
-        "col.emptyDash": "-"
+        "col.desc": "關係說明",
+        "col.emptyDash": "-",
+        "modelLayer.label": "模型分層",
+        "modelLayer.business": "業務模型",
+        "modelLayer.knowledge": "知識模型",
+        "modelLayer.businessHint": "業務物件及其關聯關係",
+        "modelLayer.knowledgeHint": "文件、段落與知識處理過程"
       },
       "ja": {
         "panel.name": "関係タイプ",
@@ -128,11 +157,16 @@
         "rel.search": "関係タイプを絞り込み",
         "rel.count": "{count} 件",
         "list.empty": "関係タイプが見つかりません",
-        "col.relation": "関係タイプ",
+        "col.relation": "関係タイプ名",
         "col.from": "ソースオブジェクト",
         "col.to": "ターゲットオブジェクト",
-        "col.desc": "説明",
-        "col.emptyDash": "-"
+        "col.desc": "関係タイプの説明",
+        "col.emptyDash": "-",
+        "modelLayer.label": "モデル階層",
+        "modelLayer.business": "業務モデル",
+        "modelLayer.knowledge": "知識モデル",
+        "modelLayer.businessHint": "業務オブジェクトと関連",
+        "modelLayer.knowledgeHint": "文書、段落と知識処理"
       },
       "ar": {
         "panel.name": "أنواع العلاقات",
@@ -141,11 +175,16 @@
         "rel.search": "تصفية أنواع العلاقات",
         "rel.count": "{count} عنصر",
         "list.empty": "لم يتم العثور على أنواع علاقات",
-        "col.relation": "نوع العلاقة",
+        "col.relation": "اسم العلاقة",
         "col.from": "الكائن المصدر",
         "col.to": "الكائن المستهدف",
-        "col.desc": "الوصف",
-        "col.emptyDash": "-"
+        "col.desc": "وصف العلاقة",
+        "col.emptyDash": "-",
+        "modelLayer.label": "طبقة النموذج",
+        "modelLayer.business": "نموذج الأعمال",
+        "modelLayer.knowledge": "نموذج المعرفة",
+        "modelLayer.businessHint": "كائنات الأعمال وعلاقاتها",
+        "modelLayer.knowledgeHint": "المستندات والمقاطع ومعالجة المعرفة"
       },
       "fr": {
         "panel.name": "Types de relations",
@@ -154,11 +193,16 @@
         "rel.search": "Filtrer les types de relations",
         "rel.count": "{count} éléments",
         "list.empty": "Aucun type de relation trouvé",
-        "col.relation": "Type de relation",
+        "col.relation": "Nom de la relation",
         "col.from": "Objet source",
         "col.to": "Objet cible",
-        "col.desc": "Description",
-        "col.emptyDash": "-"
+        "col.desc": "Description de la relation",
+        "col.emptyDash": "-",
+        "modelLayer.label": "Couche du modèle",
+        "modelLayer.business": "Modèle métier",
+        "modelLayer.knowledge": "Modèle de connaissances",
+        "modelLayer.businessHint": "Objets métier et relations",
+        "modelLayer.knowledgeHint": "Documents, passages et traitement des connaissances"
       },
       "de": {
         "panel.name": "Beziehungstypen",
@@ -167,11 +211,16 @@
         "rel.search": "Beziehungstypen filtern",
         "rel.count": "{count} Elemente",
         "list.empty": "Keine Beziehungstypen gefunden",
-        "col.relation": "Beziehungstyp",
+        "col.relation": "Beziehungsname",
         "col.from": "Quellobjekt",
         "col.to": "Zielobjekt",
-        "col.desc": "Beschreibung",
-        "col.emptyDash": "-"
+        "col.desc": "Beziehungsbeschreibung",
+        "col.emptyDash": "-",
+        "modelLayer.label": "Modellebene",
+        "modelLayer.business": "Geschäftsmodell",
+        "modelLayer.knowledge": "Wissensmodell",
+        "modelLayer.businessHint": "Geschäftsobjekte und Beziehungen",
+        "modelLayer.knowledgeHint": "Dokumente, Abschnitte und Wissensverarbeitung"
       },
       "it": {
         "panel.name": "Tipi di relazione",
@@ -180,11 +229,16 @@
         "rel.search": "Filtra tipi di relazione",
         "rel.count": "{count} elementi",
         "list.empty": "Nessun tipo di relazione trovato",
-        "col.relation": "Tipo di relazione",
+        "col.relation": "Nome della relazione",
         "col.from": "Oggetto di origine",
         "col.to": "Oggetto di destinazione",
-        "col.desc": "Descrizione",
-        "col.emptyDash": "-"
+        "col.desc": "Descrizione della relazione",
+        "col.emptyDash": "-",
+        "modelLayer.label": "Livello del modello",
+        "modelLayer.business": "Modello aziendale",
+        "modelLayer.knowledge": "Modello di conoscenza",
+        "modelLayer.businessHint": "Oggetti aziendali e relazioni",
+        "modelLayer.knowledgeHint": "Documenti, passaggi ed elaborazione della conoscenza"
       }
     }
   }

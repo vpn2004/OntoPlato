@@ -1,6 +1,9 @@
 import type { RuntimeJsonValue } from "@ontomato/contracts/agent-runtime-values";
 import type { DomainComponentRuntime } from "@ontomato/contracts/domain-components";
-import { effectScope, h, ref, type Component, type Ref, type VNode, type Slots } from "vue";
+import type { PanelTemplateComponents } from "@ontomato/contracts/domain-component-runtime";
+import { effectScope, h, onScopeDispose, ref, watch, type Component, type Ref, type VNode, type Slots } from "vue";
+import { createApplicationFilesClient } from "./application-files";
+import { createAgentSessionStateClient } from "./agent-session-state";
 import type { PanelManifest, PanelMemberPath } from "@ontomato/contracts/panel-manifest";
 import type { ProductPanelNestedReadRequest } from "@ontomato/contracts/panel-host";
 import type { DirectPanelMount as HostDirectPanelMount, DirectPanelRun } from "./direct-host";
@@ -13,8 +16,8 @@ import { type PanelMessages, type ProductProjectionRenderResponse } from "@ontom
 import type { PanelCandidateOperationSource } from "@ontomato/contracts/panel-host";
 import { panelHumanOperations, type PanelOperationUse } from "./human-operations";
 import type { PlatformRequests } from "./platform-objects";
-import { readComponentPackage, readProjectionForRender } from "./platform-requests";
-import type { ComponentPackageResponse } from "@ontomato/contracts/component-packages";
+import type { ComponentPackageReader } from "./component-packages";
+import { componentPackageReader, readProjectionForRender } from "./platform-requests";
 import { createPanelText } from "./text";
 import { checkPanelValue, type PanelFieldValue } from "./state";
 import PanelMember from "./PanelMember.vue";
@@ -27,11 +30,13 @@ import PanelMember from "./PanelMember.vue";
  * member's data through the host's one read port.
  */
 
-export interface DirectPanelMountOptions extends Pick<DirectPanelInstanceOptions, "read" | "observe" | "confirmOperation" | "translate" | "expandPageComposer" | "navigate" | "currentUser" | "localDrafts"> {
+export interface DirectPanelMountOptions extends Pick<DirectPanelInstanceOptions, "readOnly" | "read" | "observe" | "confirmOperation" | "translate" | "expandPageComposer" | "navigate" | "canOpenEntry" | "currentUser" | "localDrafts" | "pageSkill"> {
   manifest: PanelManifest;
   run: DirectPanelRun;
   /** The platform's request path, as the reader: projection records and the coordinator's operations. */
   requests: PlatformRequests;
+  /** Optional host override for resolving installed component packages and their assets. */
+  componentPackageReader?: ComponentPackageReader;
   /**
    * Optional host hook for reading a projection's render payload (e.g. from bundled panel definitions or a
    * revision-checked client cache). Falls back to `readProjectionForRender(requests, id)` when omitted.
@@ -39,7 +44,7 @@ export interface DirectPanelMountOptions extends Pick<DirectPanelInstanceOptions
   readProjection?(id: string, options?: DirectProjectionReadOptions): Promise<ProductProjectionRenderResponse>;
   loadDomainComponent?(runtime: DomainComponentRuntime): Promise<Component>;
   /** Author-registered components declared in `manifest.components`, keyed by component ID. */
-  panelDomainComponents?: Readonly<Record<string, DomainComponentRuntime>>;
+  panelDomainComponents?: PanelTemplateComponents;
   /** Built-in SDK projection component IDs already known from bundled/cached definitions to preload before mount. */
   preloadComponentIds?: readonly string[];
   /** Registered placement, including the application frame root when applicable. */
@@ -91,8 +96,16 @@ export function mountDirectPanel(options: DirectPanelMountOptions): DirectPanelM
   return scope.run(() => {
     const address = ref(run.url());
     const { requests } = options;
+    // Only a registered placement reaches the reader's own data; shared read-only hosts and operation previews do not.
+    const personalUse = !options.readOnly && !options.operationSource ? options.use : undefined;
+    const applicationFiles = personalUse ? createApplicationFilesClient(personalUse, requests) : undefined;
+    if (applicationFiles) onScopeDispose(() => applicationFiles.dispose());
+    const agentSessionState = personalUse ? createAgentSessionStateClient(personalUse, requests) : undefined;
     const domainSources = new WeakMap<object, DomainComponentRuntime>();
     const instance = createDirectPanelInstance(options.manifest, {
+      ...(options.readOnly ? { readOnly: true } : {}),
+      applicationFiles,
+      agentSessionState,
       boundOutputs: run.boundOutputs,
       overlayRoot: run.overlayRoot,
       windowOverlayRoot: run.windowOverlayRoot,
@@ -102,6 +115,7 @@ export function mountDirectPanel(options: DirectPanelMountOptions): DirectPanelM
       confirmOperation: options.confirmOperation,
       expandPageComposer: options.expandPageComposer,
       navigate: options.navigate,
+      ...(options.canOpenEntry ? { canOpenEntry: options.canOpenEntry } : {}),
       ...(run.navigateBack ? { navigateBack: (fallback: string) => run.navigateBack!(fallback, options.navigate) } : {}),
       nested: options.nested,
       ...(run.currentEntry ? { currentEntry: run.currentEntry } : {}),
@@ -111,6 +125,7 @@ export function mountDirectPanel(options: DirectPanelMountOptions): DirectPanelM
       ...(run.currentUser ?? options.currentUser ? { currentUser: run.currentUser ?? options.currentUser } : {}),
       ...(options.localDrafts ? { localDrafts: options.localDrafts } : {}),
       ...(options.memberPath ? { memberPath: options.memberPath } : {}),
+      ...(options.pageSkill ? { pageSkill: options.pageSkill } : {}),
       translate: options.translate,
       text: createPanelText(options.messages, options.locale, options.defaultLocale),
       operations: panelHumanOperations(options.use, requests, options.operationSource),
@@ -127,14 +142,7 @@ export function mountDirectPanel(options: DirectPanelMountOptions): DirectPanelM
         if (!runtime || !options.loadDomainComponent) throw new Error(`Component '${projection.componentId}' has no runtime for this projection`);
         return options.loadDomainComponent(runtime);
       },
-      // Each package is read once for this run: a deployment selects one release of it at a time.
-      readComponentPackage: (() => {
-        const read = new Map<string, Promise<ComponentPackageResponse>>();
-        return (name: string) => {
-          if (!read.has(name)) read.set(name, readComponentPackage(requests, name));
-          return read.get(name)!;
-        };
-      })(),
+      readComponentPackage: options.componentPackageReader ?? componentPackageReader(requests),
       pageKey: run.pageKey,
       url: () => address.value,
       label: run.label,
@@ -155,6 +163,13 @@ export function mountDirectPanel(options: DirectPanelMountOptions): DirectPanelM
         operations: run.operations,
         failed: run.failed,
       },
+    });
+    // Re-read server-localized panel data, operations, and forms when the shell switches language.
+    // Hidden/kept panels mark themselves stale via `panelRun` and re-read when activated again.
+    watch(options.locale, (next, previous) => {
+      if (previous !== undefined && next !== previous) {
+        panelRun.objectChanged(null);
+      }
     });
     // Every member the panel declares is held from the start, drawn or not: its operations are listed and its
     // read-only outputs are available, whether or not a layout or a template places it.

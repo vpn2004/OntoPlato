@@ -239,22 +239,21 @@ Praxis 使用共享的 `ONTOPRAXIS_ADMIN_TOKEN` 调用 data-engine 的私有接�
 - 步骤的 `executor` 一律是 `requester`；
 - 步骤的 `input` 一律来自调用方 `body.inputs`，不是定义。
 
-### 5.4 读域内主体（谁在这个域、持有哪些角色）
+### 5.4 读域内主体（管理员目录与流程候选人）
 
-`POST /api/data-query/workflow/subjects`，body `{}`
+- 管理员目录：`POST /api/data-query/platform/governance/members`，body `{}`（需 `members.read` 管理权限）
 
 ```json
 {
-  "success": true,
-  "data": [
+  "members": [
     { "id": "u1", "loginCode": "rnd1", "displayName": "研发一号", "roleIds": ["r-1", "r-2"] }
   ]
 }
 ```
 
-- 产品侧：`MemberSubjectDirectory`，角色是 `UserPermissionSvc.getEffectiveRoleIds` 的**有效角色**（含组织/岗位继承）。
-- 没有主体目录的域：结果为空数组。
-- Praxis 的 `RoleDirectoryLoader` 缓存这份结果（默认 5 秒）。
+- 流程步骤候选人（按角色、指定主体或域内任意成员统一入口）：`POST /internal/praxis/step-candidates`（由 Praxis 服务身份调用，不借用办理人的 `members.read` 权限）。
+- 产品侧：`MemberSubjectDirectory`，角色是 `UserPermissionSvc.getEffectiveRoleIds` 的**有效角色**（含组织/岗位继承与隐式 `domain_member` 域全员角色）。
+- 没有主体目录的域：返回 `degraded: true` 与空候选列表。
 
 ### 5.5 读角色-能力授权（roleCode → roleId 的翻译表）
 
@@ -393,6 +392,9 @@ Praxis 没有 OpenAPI，下面是 `src/server.ts` 的实际路由与 zod 校验�
 - `inputs` 的 key 是**模板步骤 id**（`s1`、`s2`……），不是业务参数名。
 - `assignments` 的 key 也是模板步骤 id；值必须是 principal（loginCode 或 id），不能写 `role:`。
 - `auto: false` 只创建不推进；默认创建后立即 `tick`。
+- 普通启动带主 `actsOn` 时，按“域 + 工作流 + 业务对象”使用 PostgreSQL advisory lock 串行准入：
+  重试只找到一条 Run 就返回该 Run（200）；已有多条绑定同一目标则返回 409，不继续创建或猜测绑定。
+  Trigger 派发仍按显式 `runId` 与 `triggerKey` 幂等。
 - 预览身份下不能调用，见下方“预览身份”。
 - 201 返回完整 `RunRecord`（含 steps/events）。
 
@@ -439,6 +441,13 @@ Praxis 没有 OpenAPI，下面是 `src/server.ts` 的实际路由与 zod 校验�
 ### 6.4 `POST /runs/:id/tick`
 
 手动推进。返回完整 `RunRecord`。通常只在调试或 `auto:false` 后使用。
+
+### 6.4.1 `POST /runs/:id/case/submit|fill`
+
+写入 Case 后，若 Praxis 已配置 `ONTOPRAXIS_SECRET_KEY` 和后台 Worker，服务端会在 Run 锁内把
+后续推进写入持久化后台队列，并立即返回 Case；Worker 使用加密保存的当前调用人凭据调用引擎。
+该队列不依赖进程内内存，运行被取消或进入终态后不再入队，已入队的任务也会被取消流程清理。
+客户端不必在 Case 提交后同步调用 `/tick` 等待后续节点执行；显式 `/tick` 仍保留用于调试和人工恢复。
 
 ### 6.5 `GET /runs?status=&targetClass=&targetId=&limit=`
 
@@ -676,7 +685,7 @@ applyInputs(template, inputs):
 | 事项 | 归属 | 实现 |
 |---|---|---|
 | 指派动作（把步骤钉到某人） | Praxis 产品代码 | `assignment.ts` + `assigned_to` 列 |
-| 候选人解析（role → subjects） | Ontomato 治理数据 | `/workflow/subjects` + `/workflow/grants` |
+| 候选人解析（role / principal / any → subjects） | Ontomato 治理数据 | `/internal/praxis/step-candidates`（服务身份统一解析） |
 | 指派策略（负载最小/按从属/轮转） | **调用方 / Skill** | 不在产品里 |
 
 ### 9.1 表达式

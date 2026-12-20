@@ -45,6 +45,7 @@ export {
 } from "./host/panel-back";
 
 export * from "./host/panel-host";
+export * from "./host/shared-panel-host";
 export * from "./host/panel-module";
 export * from "./host/panel-definition-cache";
 export * from "./host/panel-live-reads";
@@ -56,6 +57,7 @@ export * from "./host/local-draft-store";
 export * from "./host/panel-session-runs";
 
 export {
+  canOpenEntryAddress,
   configurePanelRuntimeHost,
   getPanelRuntimeHost,
   type ApplicationPreviewFrameHostPort,
@@ -75,6 +77,7 @@ export {
   type PanelSdkCatalogPort,
 } from "./sdk-catalog";
 
+export { useDataStateLabels } from "./core/data-state-labels";
 export {
   provideUnsavedChanges,
   useLeaveConfirmation,

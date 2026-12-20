@@ -12,7 +12,6 @@ import io.ontomato.dataengine.bean.workflow.GrantScope;
 import io.ontomato.dataengine.bean.workflow.Workflow;
 import io.ontomato.dataengine.dao.WorkflowDao;
 import io.ontomato.dataengine.schedules.TaskStore;
-import io.ontomato.dataengine.service.agent.OntologyAgentStore;
 import io.ontomato.dataengine.core.bean.R;
 import io.ontomato.dataengine.config.ControllerConst;
 import io.ontomato.dataengine.panelreads.WorkbenchPanelRead;
@@ -180,7 +179,6 @@ public class AuthorizationPolicyGovernanceController {
                 case WORKFLOW -> workflows.queryList(null, domainId).stream().map(Workflow::getId)
                         .filter(keys::contains).collect(Collectors.toSet());
                 case TRIGGER -> triggers.registeredIds(domainId, keys);
-                case AGENT -> keys.contains(OntologyAgentStore.RETRIEVER) ? Set.of(OntologyAgentStore.RETRIEVER) : Set.<String>of();
                 default -> throw badRequest("This runtime does not own registrations for " + group.getKey());
             };
             registered.forEach(key -> matches.add(new RegistrationTarget(group.getKey(), key)));
@@ -233,18 +231,12 @@ public class AuthorizationPolicyGovernanceController {
                         facts.add(policyGrantFact(g, copy));
                     }
                 }
-                if (grants.stream().anyMatch(g -> g.verb() == Verb.CREATE)) {
-                    facts.add(policyGrantFact(new ObjectGrant(key.policyId(), new ObjectTarget("", Kind.ACTION, key.targetId()), Verb.CREATE, null), copy));
-                }
                 continue;
             }
             var verbs = grants.stream().map(ObjectGrant::verb).collect(Collectors.toSet());
             var highest = ObjectPermissionVocabulary.highestLevel(key.kind(), verbs);
             if (highest != null) {
                 facts.add(policyGrantFact(new ObjectGrant(key.policyId(), new ObjectTarget("", key.kind(), key.targetId()), highest, null), copy));
-            }
-            if (verbs.contains(Verb.CREATE)) {
-                facts.add(policyGrantFact(new ObjectGrant(key.policyId(), new ObjectTarget("", key.kind(), key.targetId()), Verb.CREATE, null), copy));
             }
         }
         return facts;
@@ -302,23 +294,6 @@ public class AuthorizationPolicyGovernanceController {
         });
     }
 
-    public record PolicyCreateKind(String policyId, Kind targetKind) {}
-
-    @Bean
-    WorkbenchPanelRead policyInstanceCreateKinds() {
-        // The batch verifies the service and ordinary domain member, as the graph endpoint does.
-        return new WorkbenchPanelRead("platform:PermissionPolicy", "instanceCreateKinds", (subject, parameters) -> {
-            if (!(parameters.get("targetKinds") instanceof List<?> requested) || requested.isEmpty())
-                throw badRequest("Expected CREATE target kinds");
-            var kinds = Arrays.stream(Kind.values()).filter(kind -> requested.contains(kind.name())).collect(Collectors.toSet());
-            if (kinds.size() != requested.size()) throw badRequest("Invalid CREATE target kinds");
-            kinds.forEach(AuthorizationPolicies::requireCreateDecision);
-            return store.domainObjectGrants(subject.identity().domainId()).stream()
-                .filter(grant -> grant.verb() == Verb.CREATE && kinds.contains(grant.target().kind()))
-                .map(grant -> new PolicyCreateKind(grant.policyId(), grant.target().kind())).distinct().toList();
-        });
-    }
-
     public ProductGraphAuthorization productGraphAuthorization(SubjectContext subject,
             List<ApplicationCatalog.ProductGraphCandidate> directoryCandidates) {
         // The registered read boundary verifies the service, ordinary viewer and placement.
@@ -329,7 +304,7 @@ public class AuthorizationPolicyGovernanceController {
         var domainSharedByKind = new java.util.LinkedHashMap<String, Set<String>>();
         for (var grant : domainGrants) {
             var kind = grant.target().kind();
-            if (!domainPolicyId.equals(grant.policyId()) || grant.verb() == Verb.CREATE) continue;
+            if (!domainPolicyId.equals(grant.policyId())) continue;
             if (!ObjectPermissionVocabulary.supportsDomainWide(kind)) continue;
             boolean validDomainGrant = kind == Kind.ACTION
                     ? grant.verb() == Verb.EXECUTE && grant.scope() != null
@@ -404,14 +379,8 @@ public class AuthorizationPolicyGovernanceController {
             }
             var domain = subject.identity().domainId();
             var policy = store.domainPolicy(domain).policyId();
-            if (parameters.containsKey("ids")) {
-                var requestedIds = ontologyEndpointIds(parameters.get("ids"));
-                return store.policyUseKeys(domain, policy, kind, requestedIds);
-            }
-            var verb = kind == Kind.ACTION ? Verb.EXECUTE : Verb.USE;
-            var storedVerbs = ObjectPermissionVocabulary.satisfyingStoredVerbs(kind, verb);
-            return store.objectKeysByVerb(domain, kind, storedVerbs, Set.of(policy)).values().stream()
-                    .flatMap(Set::stream).collect(Collectors.toSet());
+            var requestedIds = parameters.containsKey("ids") ? ontologyEndpointIds(parameters.get("ids")) : null;
+            return store.policyUseKeys(domain, policy, kind, requestedIds);
         });
     }
 

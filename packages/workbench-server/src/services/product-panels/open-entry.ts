@@ -1,4 +1,3 @@
-import { scanPanelContentAssetReferences } from "@ontomato/contracts/application-assets";
 import {
   isApplicationPanelUse, type ApplicationEntryResolutionQuery, type ApplicationOpenResponse, type ApplicationPanelUse,
 } from "@ontomato/contracts/product-panels";
@@ -6,56 +5,59 @@ import { findCurrentProducts, type CurrentProductRow } from "../../infrastructur
 import type { AssistantCredentials } from "../../utils/assistant-credentials";
 import { HttpError } from "../../utils/errors";
 import { type DefinitionKind, definitionKinds, definitionVisibleInRange } from "./access";
-import { applicationAssetsStore } from "../application-assets/store";
+import { resolvePanelAssetContext } from "../application-assets/panel-assets";
 import { personalEntry } from "./application-use";
 import type { CurrentProjectionBatchItem } from "./current";
 import { openViaJava, type PanelReadRanges, type PanelReadVisibility } from "./java-panel-reads";
 import { bundledPanelProjectionIds, panelDefinition, projectionDefinition } from "./render-definitions";
 
 const openVisibility: readonly PanelReadVisibility[] = [
-  { kind: "PANEL", verbs: ["USE"] }, { kind: "PROJECTION", verbs: ["USE"] }, { kind: "COMPONENT", verbs: ["USE"] },
+  { kind: "PROJECTION", verbs: ["USE"] }, { kind: "COMPONENT", verbs: ["USE"] },
 ];
 
-function definitionUsable(kind: DefinitionKind, row: CurrentProductRow, visibility: PanelReadRanges, domainId: string) {
+function definitionUsable(kind: Exclude<DefinitionKind, "panel">, row: CurrentProductRow, visibility: PanelReadRanges, domainId: string) {
   return definitionVisibleInRange(row, visibility[definitionKinds[kind]].USE, domainId);
 }
 
 export async function openApplicationDefinitions(query: ApplicationEntryResolutionQuery, credentials: AssistantCredentials) {
   const { entry: admitted, viewer: owner, visibility } = await openViaJava(query, openVisibility, credentials);
   const { domainId } = owner;
-  const entry = await personalEntry(admitted, owner);
+  // Entry openability (ENTER, frame/content panel existence, PANEL:USE) and menu filtering are owned solely by Java
+  // ApplicationCatalog. A personal home-panel preference override asks the same admit-entry decision in `personalEntry`.
+  const entry = await personalEntry(admitted, owner, credentials);
   const use = isApplicationPanelUse(entry.use) ? entry.use : null;
-  const contentId = use?.panelId;
-  const { framePanelId } = entry;
-  const ids = [framePanelId, contentId, ...entry.menu.panelUses.flatMap(use => isApplicationPanelUse(use) ? [use.panelId] : [])]
-    .filter((id): id is string => id !== undefined);
-  const panels = await findCurrentProducts(domainId, "panel", ids);
-  const panelUses = entry.menu.panelUses.filter(use => {
-    if (!isApplicationPanelUse(use)) return true;
-    const row = panels.get(use.panelId);
-    return row !== undefined && definitionUsable("panel", row, visibility, domainId);
-  });
 
-  const readPanel = (id: string | undefined, inputs?: ApplicationPanelUse["inputs"]) => {
+  const { framePanelId } = admitted;
+  const ids = [framePanelId, use?.panelId].filter((id): id is string => id !== undefined);
+  const panels = await findCurrentProducts(domainId, "panel", ids);
+
+  const readAdmittedPanel = (id: string | undefined, inputs?: ApplicationPanelUse["inputs"]) => {
     if (id === undefined) return null;
     const row = panels.get(id);
     if (!row) throw new HttpError(404, "Current product definition not found", "PRODUCT_UNAVAILABLE");
-    if (!definitionUsable("panel", row, visibility, domainId))
-      throw new HttpError(403, "The panel cannot be used", "OBJECT_FORBIDDEN");
     const panel = panelDefinition(row, false);
     return { panel, projectionIds: bundledPanelProjectionIds(panel, inputs) };
   };
-  const frame = readPanel(framePanelId);
-  const content = readPanel(contentId, use?.inputs);
-  const needsAssets = [frame?.panel, content?.panel].some(
-    panel => panel !== undefined && scanPanelContentAssetReferences(panel.content).all.length > 0,
-  );
+  const frame = readAdmittedPanel(framePanelId);
+  const content = readAdmittedPanel(use?.panelId, use?.inputs);
   const projectionIds = [...new Set([...(frame?.projectionIds ?? []), ...(content?.projectionIds ?? [])])];
-  const [rows, rawAssets] = await Promise.all([
+  const isPersonalHome = entry.applicationId === "home" && use?.id === "home";
+  const [rows, frameAssets, contentAssets] = await Promise.all([
     findCurrentProducts(domainId, "projection", projectionIds),
-    needsAssets ? applicationAssetsStore.listManifest(domainId, entry.applicationId) : Promise.resolve(undefined),
+    frame ? resolvePanelAssetContext(domainId, entry.applicationId, frame.panel) : Promise.resolve(null),
+    content ? resolvePanelAssetContext(domainId, entry.applicationId, content.panel, { useOwningApplication: isPersonalHome }) : Promise.resolve(null),
   ]);
-  const applicationAssets = rawAssets && Object.keys(rawAssets).length > 0 ? rawAssets : undefined;
+  const withAssets = <T extends NonNullable<typeof content>>(root: T | null, assets: Awaited<typeof contentAssets>) => {
+    if (!root) return null;
+    const assetApplicationId = assets && assets.assetApplicationId !== entry.applicationId
+      ? assets.assetApplicationId
+      : undefined;
+    return {
+      ...root,
+      ...(assets?.applicationAssets && { applicationAssets: assets.applicationAssets }),
+      ...(assetApplicationId && { assetApplicationId }),
+    };
+  };
   const projections = new Map<string, CurrentProjectionBatchItem>(projectionIds.map(id => {
     const row = rows.get(id);
     if (!row) return [id, { ok: false, error: new HttpError(404, "Current product definition not found", "PRODUCT_UNAVAILABLE") }];
@@ -73,8 +75,9 @@ export async function openApplicationDefinitions(query: ApplicationEntryResoluti
   const componentUsable = (row: CurrentProductRow) => definitionUsable("component", row, visibility, domainId);
   return {
     owner,
-    entry: { ...entry, pageSkillContext, menu: { ...entry.menu, panelUses } },
-    frame, content, projections, componentUsable,
-    ...(applicationAssets && { applicationAssets }),
+    entry: { ...entry, pageSkillContext },
+    frame: withAssets(frame, frameAssets),
+    content: withAssets(content, contentAssets),
+    projections, componentUsable,
   };
 }

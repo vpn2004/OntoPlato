@@ -1,6 +1,7 @@
 import { agentSessionNoticeRequestSchema, agentUserQuestionRequestSchema } from "@ontomato/contracts/agent-user-questions";
 import { presentationBindingSchema } from "@ontomato/contracts/agent-presentation";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { agentInputSchema, agentRunContextSchema, agentRefSchema, agentActorRefSchema,agentChannelCommandSchema,agentAuthoritySchema,agentCredentialSchema } from "@ontomato/contracts/agent-channel";
 import { workspaceRouter, workspaceOwner } from "./workspace-http";
 import { runtimeCreateSessionRequestSchema } from "@ontomato/contracts/agent-runtime";
@@ -9,13 +10,18 @@ import { runtimeHistoryQuerySchema } from "@ontomato/contracts/agent-runtime-his
 import { correlationId, withServiceLogContext, updateServiceLogContext, getServiceLogContext, LogQueryError } from "@ontomato/service-logging";
 import { serviceLogIdentitySchema } from "@ontomato/contracts/service-logging";
 import { runtimeLogger, runtimeDiagnostic } from "./logging";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
+import path from "node:path";
 import express, {
   type Request,
   type Response,
   type NextFunction,
 } from "express";
 import { z } from "zod";
+import { codeExecutionRequestSchema, codeExecutionUploadMaxBytes } from "@ontomato/contracts/agent-runtime-code";
+import { parseMultipartStream } from "./multipart";
 import {
   runtimeAdmissionHeadersSchema,
   runtimeServiceHeadersSchema,
@@ -38,6 +44,15 @@ import { runtimeEmbeddingsRequestSchema } from "@ontomato/contracts/runtime-embe
 import { litellmEntry } from "./model";
 import { SESSION_FILE_MAX_BYTES } from "@ontomato/contracts/session-file";
 import { USER_ATTACHMENT_MAX_BYTES, userAttachmentSchema } from "@ontomato/contracts/user-attachments";
+import {
+  ENGINE_PLUGIN_MAX_PACKAGE_BYTES,
+  RUNTIME_ENGINE_PLUGIN_PATHS,
+  enginePluginTransferQuerySchema,
+  enginePluginUninstallPreflightRequestSchema,
+  enginePluginUninstallRequestSchema,
+  type EnginePluginTransferQuery,
+} from "@ontomato/contracts/execution-engine-plugins";
+import { canManageEnginePlugins } from "./skills";
 
 const base64Length = (bytes: number) => Math.ceil(bytes / 3) * 4;
 const maxSessionFileBase64Length = base64Length(SESSION_FILE_MAX_BYTES);
@@ -74,8 +89,8 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
       const attribution = getServiceLogContext(), started = performance.now();
       res.once("close", () => {
         if (req.path === "/health" || req.path === "/v1/logs") return;
-        withServiceLogContext(attribution, () => runtimeLogger.info("request completed", {
-          kind: "http", method: req.method, path: req.path, status: res.headersSent ? res.statusCode : null,
+        withServiceLogContext(attribution, () => runtimeLogger.http({
+          level: "info", message: "request completed", method: req.method, path: req.path, status: res.headersSent ? res.statusCode : null,
           durationMs: Math.floor(performance.now() - started), outcome: !res.writableFinished ? "cancelled" : res.statusCode >= 400 ? "failure" : "success",
         }));
       });
@@ -178,31 +193,348 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
     const file = await runtime.readInput(ctx.scope, sessionId, userAttachmentSchema.shape.path.parse(req.query.path));
     res.type(file.mediaType).send(file.bytes);
   }));
-  // Code execution may carry base64-encoded Action file inputs (up to 40MB raw total); keep 32mb global default for all other routes.
+  // Ordinary JSON code executions retain the existing 64 MiB limit; binary Action file inputs stream via multipart/form-data.
+  const CODE_EXECUTION_JSON_MAX_BYTES = 64 * 1024 * 1024;
   app.post(
     "/v1/code-executions",
     express.json({ limit: "64mb" }),
     route(async (req, res) => {
       const ctx = scope(req),
         headers = runtimeAdmissionHeadersSchema.parse(req.headers);
+      const rawContentType = req.header("content-type") ?? "";
+      const mediaType = rawContentType.split(";")[0]?.trim().toLowerCase();
+      if (mediaType !== "multipart/form-data") {
+        res
+          .status(202)
+          .json(
+            await runtime.code.start(
+              ctx.host,
+              ctx.scope,
+              headers["idempotency-key"],
+              ctx.correlationId,
+              req.body,
+            ),
+          );
+        return;
+      }
+
+      const incomingDir = path.join(runtime.code.incomingRoot(), randomUUID());
+      await mkdir(incomingDir, { recursive: true, mode: 0o700 });
+      let transferred = false;
+      try {
+        let parsedRequest: z.infer<typeof codeExecutionRequestSchema> | null = null;
+        const expectedByPath = new Map<string, number>();
+        const receivedFiles: Array<{ path: string; size: number; sha256: string }> = [];
+        const seenPaths = new Set<string>();
+        let totalUploadedBytes = 0;
+
+        await parseMultipartStream(req, rawContentType, async (meta) => {
+          if (meta.name === "metadata") {
+            if (parsedRequest !== null) {
+              throw new RuntimeError(400, "INVALID_MULTIPART", "Duplicate metadata part");
+            }
+            const chunks: Buffer[] = [];
+            let metadataBytes = 0;
+            return {
+              write(chunk) {
+                metadataBytes += chunk.length;
+                if (metadataBytes > CODE_EXECUTION_JSON_MAX_BYTES) {
+                  throw new RuntimeError(413, "PAYLOAD_TOO_LARGE", "Code execution metadata exceeds size limit");
+                }
+                chunks.push(Buffer.from(chunk));
+              },
+              end() {
+                let rawJson: unknown;
+                try {
+                  rawJson = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+                } catch {
+                  throw new RuntimeError(400, "INVALID_MULTIPART", "Invalid JSON in metadata part");
+                }
+                parsedRequest = codeExecutionRequestSchema.parse(rawJson);
+                for (const item of parsedRequest.uploadedFiles ?? []) {
+                  expectedByPath.set(item.path, item.size);
+                }
+              },
+            };
+          }
+
+          if (meta.name !== "file") {
+            throw new RuntimeError(400, "INVALID_MULTIPART", `Unexpected multipart field: ${meta.name}`);
+          }
+          if (parsedRequest === null) {
+            throw new RuntimeError(400, "INVALID_MULTIPART", "metadata part must precede uploaded file parts");
+          }
+          const declaredPath = meta.filename;
+          if (!declaredPath || !expectedByPath.has(declaredPath)) {
+            throw new RuntimeError(400, "INVALID_CODE_FILE", `Undeclared upload file path: ${declaredPath ?? ""}`);
+          }
+          if (seenPaths.has(declaredPath)) {
+            throw new RuntimeError(400, "INVALID_CODE_FILE", `Duplicate uploaded file part: ${declaredPath}`);
+          }
+          seenPaths.add(declaredPath);
+          const expectedSize = expectedByPath.get(declaredPath)!;
+          const destination = path.resolve(incomingDir, declaredPath);
+          const resolvedRoot = path.resolve(incomingDir);
+          if (!destination.startsWith(resolvedRoot + path.sep)) {
+            throw new RuntimeError(400, "INVALID_CODE_FILE", `Unsafe upload path: ${declaredPath}`);
+          }
+          await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+          const writer = createWriteStream(destination, { flags: "wx", mode: 0o600 });
+          let writeError: Error | null = null;
+          writer.on("error", (error) => { writeError = error; });
+          const hash = createHash("sha256");
+          let fileBytes = 0;
+
+          return {
+            async write(chunk) {
+              if (writeError) throw writeError;
+              fileBytes += chunk.length;
+              totalUploadedBytes += chunk.length;
+              if (fileBytes > expectedSize || fileBytes > codeExecutionUploadMaxBytes || totalUploadedBytes > codeExecutionUploadMaxBytes) {
+                writer.destroy();
+                throw new RuntimeError(413, "CODE_UPLOAD_TOO_LARGE", `Uploaded file '${declaredPath}' exceeds declared size limit`);
+              }
+              hash.update(chunk);
+              if (!writer.write(chunk)) {
+                await new Promise<void>((resolve, reject) => {
+                  const onDrain = () => { writer.off("error", onError); resolve(); };
+                  const onError = (error: Error) => { writer.off("drain", onDrain); reject(error); };
+                  writer.once("drain", onDrain);
+                  writer.once("error", onError);
+                });
+              }
+            },
+            async end() {
+              if (writeError) throw writeError;
+              await new Promise<void>((resolve, reject) => {
+                const onFinish = () => { writer.off("error", onError); resolve(); };
+                const onError = (error: Error) => { writer.off("finish", onFinish); reject(error); };
+                writer.once("finish", onFinish);
+                writer.once("error", onError);
+                writer.end();
+              });
+              if (fileBytes !== expectedSize) {
+                throw new RuntimeError(
+                  400,
+                  "INVALID_CODE_FILE",
+                  `Uploaded file '${declaredPath}' size mismatch: expected ${expectedSize}, got ${fileBytes}`,
+                );
+              }
+              receivedFiles.push({ path: declaredPath, size: fileBytes, sha256: hash.digest("hex") });
+            },
+          };
+        });
+
+        if (parsedRequest === null) {
+          throw new RuntimeError(400, "INVALID_MULTIPART", "Missing metadata part");
+        }
+        if (receivedFiles.length !== expectedByPath.size) {
+          throw new RuntimeError(400, "INVALID_CODE_FILE", "Missing one or more declared uploaded files");
+        }
+
+        const accepted = await runtime.code.start(
+          ctx.host,
+          ctx.scope,
+          headers["idempotency-key"],
+          ctx.correlationId,
+          parsedRequest,
+          { incomingDir, files: receivedFiles },
+        );
+        if (!accepted.replayed) transferred = true;
+        res.status(202).json(accepted);
+      } finally {
+        if (!transferred) {
+          await rm(incomingDir, { recursive: true, force: true }).catch(() => undefined);
+        }
+      }
+    }),
+  );
+  // Skill packages hold up to 20 MiB raw bytes encoded as Base64 (~26.7 MiB) plus JSON metadata.
+  app.post(
+    "/v1/skills",
+    express.json({ limit: "36mb" }),
+    route(async (req, res) => {
+      const { host } = identity(req);
+      const domain =
+        typeof req.headers["x-domain-id"] === "string"
+          ? req.headers["x-domain-id"]
+          : undefined;
+      if (domain) runtime.assertDomainNotDeleting?.(domain);
       res
-        .status(202)
+        .status(201)
         .json(
-          await runtime.code.start(
-            ctx.host,
-            ctx.scope,
-            headers["idempotency-key"],
-            ctx.correlationId,
+          await runtime.registry.register(
+            host,
+            domain,
             req.body,
           ),
         );
     }),
   );
+  const requireEnginePluginsHost = (req: Request) => {
+    const ctx = identity(req);
+    if (!canManageEnginePlugins(ctx.host)) {
+      throw new RuntimeError(
+        403,
+        "FORBIDDEN",
+        "Execution engine plugin management capability is required",
+      );
+    }
+    return ctx;
+  };
+  const handleEnginePluginUpload = async <T>(
+    req: Request,
+    res: Response,
+    status: number,
+    handler: (tempFile: string, query: EnginePluginTransferQuery) => Promise<T>,
+  ): Promise<void> => {
+    requireEnginePluginsHost(req);
+    const contentType = (req.header("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
+    if (contentType !== "application/zip" && contentType !== "application/octet-stream") {
+      throw new RuntimeError(
+        415,
+        "UNSUPPORTED_MEDIA_TYPE",
+        "Expected application/zip or application/octet-stream",
+      );
+    }
+    const declaredLength = req.header("content-length");
+    if (declaredLength !== undefined) {
+      const parsedLength = Number(declaredLength);
+      if (!Number.isFinite(parsedLength) || parsedLength < 0) {
+        throw new RuntimeError(400, "INVALID_REQUEST", "Invalid Content-Length header");
+      }
+      if (parsedLength > ENGINE_PLUGIN_MAX_PACKAGE_BYTES) {
+        throw new RuntimeError(
+          413,
+          "ENGINE_PLUGIN_TOO_LARGE",
+          `Execution engine plugin package exceeds the ${Math.round(ENGINE_PLUGIN_MAX_PACKAGE_BYTES / (1024 * 1024))} MiB size limit`,
+        );
+      }
+    }
+    const query = enginePluginTransferQuerySchema.parse(req.query);
+    const uploadDir = path.join(runtime.options.root, "engine-plugins", ".tmp");
+    await mkdir(uploadDir, { recursive: true, mode: 0o700 });
+    const tempFile = path.join(uploadDir, `upload-${randomUUID()}.zip`);
+    const writer = createWriteStream(tempFile, { flags: "wx", mode: 0o600 });
+    let writeError: Error | null = null;
+    writer.on("error", (error) => {
+      writeError = error;
+    });
+    let result: T;
+    try {
+      let receivedBytes = 0;
+      for await (const rawChunk of req) {
+        if (writeError) throw writeError;
+        const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk as Uint8Array);
+        receivedBytes += chunk.byteLength;
+        if (receivedBytes > ENGINE_PLUGIN_MAX_PACKAGE_BYTES) {
+          throw new RuntimeError(
+            413,
+            "ENGINE_PLUGIN_TOO_LARGE",
+            `Execution engine plugin package exceeds the ${Math.round(ENGINE_PLUGIN_MAX_PACKAGE_BYTES / (1024 * 1024))} MiB size limit`,
+          );
+        }
+        if (!writer.write(chunk)) {
+          await new Promise<void>((resolve, reject) => {
+            const onDrain = () => {
+              writer.off("error", onError);
+              resolve();
+            };
+            const onError = (error: Error) => {
+              writer.off("drain", onDrain);
+              reject(error);
+            };
+            writer.once("drain", onDrain);
+            writer.once("error", onError);
+          });
+        }
+      }
+      if (writeError) throw writeError;
+      if (!req.complete) {
+        throw new RuntimeError(400, "UPLOAD_ABORTED", "Package upload was interrupted before completion");
+      }
+      if (receivedBytes === 0) {
+        throw new RuntimeError(400, "INVALID_ENGINE_PLUGIN_PACKAGE", "Uploaded package body is empty");
+      }
+      await new Promise<void>((resolve, reject) => {
+        const onFinish = () => {
+          writer.off("error", onError);
+          resolve();
+        };
+        const onError = (error: Error) => {
+          writer.off("finish", onFinish);
+          reject(error);
+        };
+        writer.once("finish", onFinish);
+        writer.once("error", onError);
+        writer.end();
+      });
+      result = await handler(tempFile, query);
+    } finally {
+      if (!writer.closed) {
+        await new Promise<void>((resolve) => {
+          writer.once("close", resolve);
+          writer.destroy();
+        });
+      }
+      await rm(tempFile, { force: true }).catch(() => {});
+    }
+    res.status(status).json(result);
+  };
+  app.post(
+    RUNTIME_ENGINE_PLUGIN_PATHS.preflight,
+    route((req, res) =>
+      handleEnginePluginUpload(req, res, 200, (tempFile, query) =>
+        runtime.enginePlugins.preflight(tempFile, query),
+      ),
+    ),
+  );
+  app.post(
+    RUNTIME_ENGINE_PLUGIN_PATHS.stage,
+    route((req, res) =>
+      handleEnginePluginUpload(req, res, 201, (tempFile, query) =>
+        runtime.enginePlugins.stage(tempFile, query),
+      ),
+    ),
+  );
   app.use(express.json({ limit: "32mb" }));
+  app.get(
+    RUNTIME_ENGINE_PLUGIN_PATHS.runtime,
+    route(async (req, res) => {
+      requireEnginePluginsHost(req);
+      res.json(await runtime.enginePlugins.runtimeReport());
+    }),
+  );
+  app.post(
+    RUNTIME_ENGINE_PLUGIN_PATHS.uninstallPreflight,
+    route(async (req, res) => {
+      requireEnginePluginsHost(req);
+      res.json(
+        await runtime.enginePlugins.uninstallPreflight(
+          enginePluginUninstallPreflightRequestSchema.parse(req.body),
+        ),
+      );
+    }),
+  );
+  app.post(
+    RUNTIME_ENGINE_PLUGIN_PATHS.uninstall,
+    route(async (req, res) => {
+      requireEnginePluginsHost(req);
+      res.json(
+        await runtime.enginePlugins.uninstall(
+          enginePluginUninstallRequestSchema.parse(req.body),
+        ),
+      );
+    }),
+  );
   app.use("/v1/workspaces", workspaceRouter(runtime, req => scope(req).scope));
   app.get("/v1/logs", route(async (req, res) => {
     identity(req);
     res.json(await runtime.logs.query(req.query));
+  }));
+  app.get("/v1/engines", route(async (req, res) => {
+    identity(req);
+    res.json(runtime.options.engineRegistry.catalog());
   }));
   app.get("/health", (_req, res) => {
     res.json({ status: "ready" });
@@ -218,7 +550,10 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
       const result = config.type === "embedding"
         ? { type: "embedding" as const, dimensions: (await runtime.gateway.embeddings(lease, config.name, [prompt],
           config.dimensions!, controller.signal, "MODEL_TEST_FAILED")).dimensions }
-        : await runtime.gateway.chat(lease, config.name, prompt, ctx.correlationId, controller.signal);
+        : config.type === "rerank"
+          ? { type: "rerank" as const, ...await runtime.gateway.rerank(lease, config.name, prompt,
+            ["A relevant result about the requested topic.", "An unrelated document about another subject."], controller.signal, "MODEL_TEST_FAILED") }
+          : await runtime.gateway.chat(lease, config.name, prompt, ctx.correlationId, controller.signal);
       if (!controller.signal.aborted) res.json(result);
     } finally {
       await runtime.gateway.release(lease);
@@ -287,6 +622,18 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
       await runtime.gateway.release(lease);
     }
   }));
+  app.post("/v1/models/rerank", route(async (req, res) => {
+    const ctx = scope(req).scope;
+    const { query, documents } = z.object({ query: z.string().min(1), documents: z.array(z.string().min(1)).min(1).max(50) }).strict().parse(req.body);
+    const config = await runtime.models.resolveRerank(ctx.domainId);
+    const controller = new AbortController();
+    res.on("close", () => controller.abort());
+    const lease = await runtime.gateway.lease({ [config.name]: litellmEntry(config) });
+    try {
+      const results = await runtime.gateway.rerank(lease, config.name, query, documents, controller.signal);
+      if (!controller.signal.aborted) res.json(results);
+    } finally { await runtime.gateway.release(lease); }
+  }));
   /** A vector rebuild has no session: its lease lasts the batch, and is revoked when the batch ends or is cancelled. */
   app.post("/v1/models/embeddings", route(async (req, res) => {
     const config = await runtime.models.resolve(scope(req).scope.domainId, null, "embedding");
@@ -313,6 +660,162 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
   }));
   app.put("/v1/models/settings", route(async (req, res) => {
     res.json(await runtime.models.save(scope(req).scope.domainId, req.body));
+  }));
+  const inferenceScope = (req: Request) => {
+    const expectedToken = runtime.modelInferenceToken;
+    if (!expectedToken) {
+      throw new RuntimeError(
+        503,
+        "MODEL_INFERENCE_UNCONFIGURED",
+        "Domain model inference endpoint is not configured",
+      );
+    }
+    if (
+      typeof req.headers.authorization !== "string" ||
+      !/^Bearer \S+$/.test(req.headers.authorization)
+    ) {
+      throw new RuntimeError(
+        401,
+        "UNAUTHENTICATED",
+        "Model inference credential is required",
+      );
+    }
+    const supplied = Buffer.from(req.headers.authorization.slice(7));
+    const expected = Buffer.from(expectedToken);
+    if (supplied.length !== expected.length || !timingSafeEqual(expected, supplied)) {
+      throw new RuntimeError(
+        401,
+        "UNAUTHENTICATED",
+        "Invalid model inference credential",
+      );
+    }
+    const domainId = domainIdParamSchema.parse(req.params.domainId);
+    runtime.assertDomainNotDeleting?.(domainId);
+    const reqCorrelationId = correlationId(req.header("X-Correlation-Id"));
+    updateServiceLogContext({ domainId, correlationId: reqCorrelationId });
+    return { domainId, correlationId: reqCorrelationId };
+  };
+  const forwardGatewayInference = async (
+    req: Request,
+    res: Response,
+    path: "/v1/chat/completions" | "/v1/embeddings",
+    model: import("./model").ResolvedModel,
+    payload: Record<string, unknown>,
+    reqCorrelationId: string,
+  ) => {
+    const controller = new AbortController();
+    res.on("close", () => {
+      if (!res.writableFinished) controller.abort();
+    });
+    const lease = await runtime.gateway.lease({ [model.name]: litellmEntry(model) });
+    try {
+      let upstream: globalThis.Response;
+      try {
+        upstream = await runtime.gateway.rawCall(
+          lease,
+          path,
+          { ...payload, model: model.name },
+          reqCorrelationId,
+          controller.signal,
+        );
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        throw error;
+      }
+      const status = upstream.status === 401 || upstream.status === 403 ? 502 : upstream.status;
+      const contentType = upstream.headers.get("content-type") || "application/json";
+      if (!upstream.ok) {
+        let text: string;
+        try {
+          text = await upstream.text();
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          throw error;
+        }
+        if (!controller.signal.aborted && !res.headersSent) {
+          res.status(status).type(contentType).send(text);
+        }
+        return;
+      }
+      if (contentType.toLowerCase().includes("text/event-stream") && upstream.body) {
+        res.status(status);
+        res.setHeader("Content-Type", contentType);
+        res.setHeader("Cache-Control", "no-cache");
+        res.setHeader("X-Accel-Buffering", "no");
+        res.flushHeaders();
+        try {
+          await pipeline(
+            Readable.fromWeb(upstream.body as import("node:stream/web").ReadableStream),
+            res,
+          );
+        } catch (error) {
+          if (!controller.signal.aborted) throw error;
+        }
+        return;
+      }
+      let text: string;
+      try {
+        text = await upstream.text();
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        throw error;
+      }
+      if (!controller.signal.aborted && !res.headersSent) {
+        res.status(status).type(contentType).send(text);
+      }
+    } finally {
+      await runtime.gateway.release(lease).catch((error) => {
+        runtimeLogger.warn("Failed to release inference model lease", runtimeDiagnostic(error));
+      });
+    }
+  };
+  app.get("/v1/model-inference/domains/:domainId/status", route(async (req, res) => {
+    const { domainId } = inferenceScope(req);
+    res.json(await runtime.models.inferenceStatus(domainId));
+  }));
+  app.post("/v1/model-inference/domains/:domainId/v1/chat/completions", route(async (req, res) => {
+    const { domainId, correlationId: reqCorrelationId } = inferenceScope(req);
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+      throw new RuntimeError(400, "INVALID_REQUEST", "Request body must be a JSON object");
+    }
+    const body = req.body as Record<string, unknown>;
+    if (!Array.isArray(body.messages) || body.messages.length === 0) {
+      throw new RuntimeError(400, "INVALID_REQUEST", "messages must be a non-empty array");
+    }
+    const config = await runtime.models.resolveChat(domainId, null, null);
+    await forwardGatewayInference(req, res, "/v1/chat/completions", config, body, reqCorrelationId);
+  }));
+  app.post("/v1/model-inference/domains/:domainId/v1/embeddings", route(async (req, res) => {
+    const { domainId, correlationId: reqCorrelationId } = inferenceScope(req);
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+      throw new RuntimeError(400, "INVALID_REQUEST", "Request body must be a JSON object");
+    }
+    const body = req.body as Record<string, unknown>;
+    const input = body.input;
+    const validInput = (typeof input === "string" && input.length > 0)
+      || (Array.isArray(input) && input.length > 0 && input.every(item => typeof item === "string"));
+    if (!validInput) {
+      throw new RuntimeError(400, "INVALID_REQUEST", "input must be a non-empty string or array of strings");
+    }
+    const config = await runtime.models.resolve(domainId, null, "embedding");
+    await forwardGatewayInference(req, res, "/v1/embeddings", config, { input }, reqCorrelationId);
+  }));
+  app.get("/v1/egress/policy", route(async (req, res) => {
+    res.json(await runtime.egress.getSnapshot(scope(req).scope.domainId));
+  }));
+  app.put("/v1/egress/policy", route(async (req, res) => {
+    res.json(await runtime.egress.saveDomainPolicy(scope(req).scope.domainId, req.body));
+  }));
+  app.post("/v1/egress/policy/validate", route(async (req, res) => {
+    scope(req);
+    const policy = runtime.egress.validateDomainPolicy(req.body);
+    res.json({ valid: true, policy });
+  }));
+  app.get("/v1/egress/records", route(async (req, res) => {
+    res.json(await runtime.egress.queryRecords(scope(req).scope.domainId, req.query));
+  }));
+  app.get("/v1/egress/records/:id", route(async (req, res) => {
+    res.json(await runtime.egress.getRecord(scope(req).scope.domainId, runtimeIdSchema.parse(req.params.id)));
   }));
   app.get("/v1/mcp/services/names", route(async (req, res) => {
     res.json(await runtime.mcp.options(scope(req).scope));
@@ -381,26 +884,6 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
         runtimeIdSchema.parse(req.params.id),
       );
       res.status(204).end();
-    }),
-  );
-  app.post(
-    "/v1/skills",
-    route(async (req, res) => {
-      const { host } = identity(req);
-      const domain =
-        typeof req.headers["x-domain-id"] === "string"
-          ? req.headers["x-domain-id"]
-          : undefined;
-      if (domain) runtime.assertDomainNotDeleting?.(domain);
-      res
-        .status(201)
-        .json(
-          await runtime.registry.register(
-            host,
-            domain,
-            req.body,
-          ),
-        );
     }),
   );
   app.get("/v1/history", route(async (req, res) => {
@@ -935,6 +1418,7 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
                 ? "Invalid request"
                 : "Runtime request failed",
         },
+        ...(error instanceof RuntimeError && error.details !== undefined ? { details: error.details } : {}),
         correlationId: getServiceLogContext().correlationId,
       });
     },

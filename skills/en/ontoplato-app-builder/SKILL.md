@@ -1,105 +1,102 @@
 ---
 name: ontoplato-app-builder
-description: Compose, check, preview, and publish panel applications with the OntoPlato SDK. Use when building a new panel application or moving an existing page into the product layer.
-compatibility: Requires Node.js 24+. Inside the platform, host-injected URLs, credentials, and the mounted workspace are used automatically; outside the platform, configure ONTOMATO_URL with ONTOMATO_TK or ONTOMATO_API_KEY (or application.yml).
+description: Create, change, troubleshoot, preview, or publish an OntoPlato application from business requirements, including its pages, operations, and access rules.
+compatibility: Requires Node.js 24+. Inside the platform, URLs, credentials, and the mounted workspace are provided automatically; outside the platform, set ONTOMATO_URL and ONTOMATO_TK or ONTOMATO_API_KEY (or configure application.yml).
 ---
 
-# App Builder
+# OntoPlato App Builder
 
-**Application IDs must start with `app-`; place application and entry paths under `/applications/<app-id>/`.**
+## Talk about how people will use the application
 
-## How OntoPlato fits together
+Users know their business and need no background in ontology modeling or programming. Use their words to describe who can do what and what they will see. Choose the implementation yourself. In every turn, include only what helps them decide, follow progress, use the result, or check it.
 
-OntoPlato is an ontology-driven platform. Applications are composed as product-layer Vue panels (`panel.html`, `panel.mjs`, `panel.json`, optional `panel.css` and `recipes.md`) whose projections bind official SDK components to owner-declared reads, MetricViews, and Actions. Business data, calculations, and permission checks always stay with their owners; the same registered panel works full-page, embedded, and beside a conversation, sharing the exact same forms, operations, and permissions with the page assistant.
+- Check existing rules first. Ask only when an unresolved choice changes the business outcome. Make the difference concrete. For example, “If an expense is submitted in March and approved in April, should Finance count it in March or April?”
+- Describe progress in terms of what has changed for users. If blocked, explain which step is affected and what happens next.
+- In business discussions use names from the user or the screen. Omit field keys, internal IDs, file paths, commit hashes, and tool output. When a platform concept matters, explain its practical effect before naming it. If the user explicitly asks for technical details, give the specifics they asked for.
 
-Build an application in three stages:
+## Start with the user's task
 
-1. **Model the ontology and load data** — classes, properties, relations, and business records.
-2. **Define capabilities, workflows, agents, and permissions** — MetricViews for calculated reads, Actions and workflows for writes, roles/permissions, and agents where needed.
-3. **Assemble and check application source (this skill)** — inspect available reads and operations (`panel type`), pick components from the two-layer SDK catalogue (`sdk read docs/components.md` → `sdk read docs/components/<Name>.md`), write the [application source tree](GUIDE.md#application-source), and run `panel check`.
+Identify whether this is a new build, a change or an investigation. Inspect the target workspace and application. Reuse suitable entries, objects, Actions, workflows and roles. Proceed when the target is clear. Edit only affected parts of an existing application. A wording change needs no model or access changes.
 
-**What other skills handle:**
+Distinguish visibility, registration and suitability for reuse. Query catalogs cover only what the current caller can read. If a workflow references an object missing from a query, follow the reference and explain what remains unverified. Do not infer absence across the domain, create a duplicate or expand access.
 
-| Area | Skill |
+## How an application is structured and split across layers
+
+This skill coordinates the layer skills and directly handles the application definition (`application.json`), entries and admission, static assets, preview, commits, and publishing. **Application IDs must begin with `app-`, and application and entry paths must live under `/applications/<app-id>/`.**
+
+Applications get rewritten repeatedly, so anything that must survive a rewrite—business data, calculation rules, operational steps, and who may do what—does not live in the application. It belongs to its single owner across four layers and executes in one place on the platform. Dependencies are one-way (product → capability → fact, with governance constraining the first three); decompose top-down from what people need to get done, build bottom-up from the lowest missing layer, and never work around a missing lower layer inside a panel:
+
+| Layer | Question it answers | What belongs here |
+| --- | --- | --- |
+| Fact | What exists and what state is it in? | Business classes, attributes, relationships, and records; people, departments, and positions come from platform organization |
+| Capability | How is it calculated, changed, or carried out? | MetricViews, Actions, Workflows, Triggers, Functions, and business knowledge |
+| Governance | Who may use which capability and touch which data? | Roles, Action and MetricView grants, row/column data permissions, and workflow step grants |
+| Product | How is it shown and interacted with? | Base components, projections, panels, applications, and agents |
+
+Three boundaries: **fact vs. capability** separates data from logic; **capability vs. governance** asks whether a rule restricts who may see or act ("my tickets" is a query input → capability; "only this workshop's tickets" is an access boundary → governance); **capability vs. product** asks whether a number or rule must agree everywhere and withstand audit (yes → capability; display preference only → product). Accounts, applications, entries, and platform definitions are platform objects (`platform:*`) accessed through built-in platform reads and management operations.
+
+**Permissions break into three questions—settle who may enter before publishing:**
+
+1. **May this user enter this entry?** (decided by the platform application catalog via entry grants): Authors and co-authors can always enter every entry of their own application; the open list only governs everyone else. For everyone else, being in the menu or being a domain administrator does not grant entry; on first publish only entries listed in `initialOpenEntryIds` open to the domain (include non-menu detail pages too), and entries added later are granted via permission policies.
+2. **May this user use this content?** (decided by usage grants): A newly published MetricView defaults to author-only; panels and projections each have their own usage grants.
+3. **Which data may they read and which operation may they run?** (decided by the owner on every request for the caller's identity): Action execute permission must be granted to the roles using the page (otherwise the panel type table omits it); hiding a button never revokes permission.
+
+## Which atomic skill to use for each layer
+
+Every layer has a single owning skill. This skill delegates to them without repeating their rules or commands:
+
+| Layer and task | Owning skill |
 | --- | --- |
-| Build ontology, mappings, and import business/test data | `ontoplato-model-builder` |
-| Author Actions, MetricViews, and Functions | `ontoplato-capability-builder` (this skill's matching script commands are in [GUIDE.md](GUIDE.md#discover-and-save-business-capabilities)) |
-| Build and publish multi-step business workflows and triggers | `ontoplato-workflow-admin` |
-| Set up organizations, roles, and entry, object, API, and row/column permissions | `ontoplato-permission` |
-| Data analysis, delegated retrieval, and agent configuration | `ontoplato-analyst`, `ontoplato-agent-builder` |
+| Fact layer: ontology modeling, data mapping, relationship storage, and test data | `ontoplato-model-builder` |
+| Querying: inspect class schemas, distinct values, and run ontology DSL queries | `ontoplato-query` |
+| Capability layer: author, trial, and publish Actions, MetricViews, and Functions | `ontoplato-capability-builder` |
+| Capability layer (workflows): orchestrate and publish multi-step Workflows, Cases, Praxis ledgers, and Triggers | `ontoplato-workflow-admin` |
+| Governance layer: configure organization, roles, and entry, object, interface, and row/column data permissions | `ontoplato-permission` |
+| Product layer (UI): SDK component selection, custom domain components, projections, panels, `panel scaffold`, and `panel check` | `ontoplato-panel-builder` |
+| Product layer (agents): define agents and capability bindings | `ontoplato-agent-builder` |
+| Data analysis delegation and operating published pages | `ontoplato-analyst` · `ontoplato-page-operator` |
 
-## Publishing and synchronization
+## Preview, committing, and publishing
 
-Inside the platform, each conversation commits its own source changes:
+When writing `application.json`, follow [Application source](GUIDE.md#application-source). Handle changes in the current platform conversation in this order.
 
-- **When to commit**: commit after finishing a complete change and passing checks such as `panel check`.
-- **How to commit**: call `commit_files` with only the files you changed (created, modified, or deleted) and a clear commit message.
-- **Commit before publishing**: publishing includes only committed content; uncommitted changes are not published.
+- **When to commit**: commit once a complete change passes `ontoplato-panel-builder`'s `panel check` and any other relevant checks.
+- **How to commit**: call `commit_files` with only the files you added, changed, or deleted and a clear message.
+- **Show the preview**. In the current builder conversation, use `present({target:"/app-builder",state:{pane:"side",tab:"preview"}})` to open the pane without changing the application or session. Selecting the tab alone leaves a closed pane hidden. Use `observe_display` and its `previewPage` to check the mounted candidate entry when needed.
+- **Commit and settle entry access before publishing**: publishing includes only committed content; before first publish, configure `initialOpenEntryIds` and required capability grants per the three permission questions above and [Application source layout](GUIDE.md#application-source).
 
-A full application (with `application.json`) is published only through Application Builder and needs the user's agreement: inside the platform the user clicks the page's **Publish**, or the agent requests that operation after the user agrees in the conversation (confirmed in the conversation by default, without confirmation in full-auto sessions); outside the platform `panel register <app dir>` hands it to Application Builder to publish. Steps: [GUIDE.md Check, preview, and publish](GUIDE.md#check-preview-and-publish).
+For a preview, show the candidate without activating live workflows, granting real members access or writing business data. An explicit request to publish authorizes initiating publication once. Let the platform handle confirmation. Use Application Builder's Publish operation inside the platform and `panel register <app-dir>` outside. See [Preview and publishing](GUIDE.md#preview-and-publishing).
 
-## Essential commands
+Report only verified results relevant to this request. For a simple action such as opening a page or changing a label, one sentence with the result and any essential limitation is enough. When handing over a complete application, explain where to look, what works, and what remains simulated or disconnected. Distinguish draft, preview, and publication. Opening a preview does not establish that its controls work. Report missing grants from the publication receipt and distinguish publication, role access, and verified use by a member.
 
-Run all commands via `node <this-skill>/scripts/ontomato.mjs` (where `<this-skill>` is the directory containing this `SKILL.md`; connections adapt automatically between platform callbacks and external `ONTOMATO_URL` + `ONTOMATO_TK`/`ONTOMATO_API_KEY` or `application.yml`, see [GUIDE.md](GUIDE.md#connection-and-workspace)):
+## Put it in the market
+
+When the user wants to share the application with other domains or deployments, or have the market maintain it, pack it as a market package. Follow the documentation page *Make and submit market packages* for packing, validation, and submission: when `ontoplato-product-guide` is installed alongside this skill (the in-platform App builder agent always carries it), read `<this-skill>/../ontoplato-product-guide/references/docs/capabilities/market-packages.md`; otherwise read `docs/en/capabilities/market-packages.md` in the OntoPlato source at the target version. This section covers only the decisions specific to applications:
+
+- **The user exports from Application gallery**: this skill has no export command. Export takes the latest workspace commit and leaves uncommitted changes out, so commit first, then ask a user with maintenance permission to export following the documentation.
+- **Required or optional inputs**: the export form lists the external inputs the application actually references. Mark an input optional only when the application's main purpose still holds without it, and state which use points are disabled when it is missing; when unsure, mark it required.
+- **List dependencies first**: when component packages, skills, or other applications the application references become required dependency packages, publish them in the same source first or submit them in the same batch; an application in the public source cannot depend on a private package.
+- **Keep the ID across versions**: later versions of the same application keep the original package ID and raise the version number so installed deployments can upgrade; a changed ID is a different package.
+- **Choose the source**: an application carrying a customer's business objects, definitions, or data goes only to a private source; when unsure, ask the user instead of defaulting to public.
+- **Completion evidence**: `market-cli stage` exits with 0 and lists the package; in another test domain, install it with **Install from file** in the **Application gallery** header, map the inputs, and open its entries. When submitting to a source, deliver the pull request link and state that the market catalog will not show the package until it is merged and published.
+
+## Common commands and references
+
+Run application-layer commands via `node <this-skill>/scripts/ontomato.mjs` (see [GUIDE.md](GUIDE.md#connection-and-workspace) for connection setup):
 
 ```text
-sdk current                                                                # current SDK release info
-sdk read docs/components.md                                                # grouped overview: one line per panel-usable component
-sdk read docs/components/<Name>.md                                         # one component's full data, config, slots, and events
-panel type <id> [--read <name>]                                            # object type reads, parameters, resultSchema, and operations
-panel projections [--component <id>] [--object-type <typeId>] [--q <text>] # find reusable projections
-panel scaffold <type> <new-dir>                                            # scaffold an application with catalog and detail panels
-panel check <dir>                                                          # validate sources, declarations, CSS, and bindings
+sdk icons                                    # List application icons available in the current SDK
+panel applications                           # List navigable applications for the current user
+panel uses <applicationId>                   # List entries of an application the caller may enter
+panel register <dir|json|@file>              # Publish an app directory externally or register legacy single-panel material
+panel delete application <id>                # Delete a draft/trial application through its owner
+workspace <list|create|get|tree|commits|...> # Manage personal workspaces and commits outside the platform
+agent <...>                                  # Delegate to an agent inside the platform
 ```
-
-There is no `sdk list` or top-level `read ObjectType`. For `<sdk-*>` data-free UI primitives and `--sdk-*` theme tokens, read `sdk read docs/components/ui-primitives.md` and `sdk read docs/components/theme-tokens.md`. `sdk read docs/reference.md` is the full API reference — consult on demand.
-
-## What you want to do → where to look
-
-Start here: pick the row for your task and read only that recipe or component page.
 
 | What you want to do | Where to look |
 | --- | --- |
-| Browse available panel components by purpose | `sdk read docs/components.md` (then `sdk read docs/components/<Name>.md`) |
-| Find reusable projections by component or bound object type | `panel projections [--component <componentId>] [--object-type <typeId>] [--q <text>]` (filters full visible catalogue before paging) |
-| Pick a starter page layout (catalog + detail, split editor, modal edit, app frame) | [Page templates](references/templates/README.md) · [Panel authoring guide](references/panel-authoring/guide.md) |
-| Move an existing page into the product layer | [Migrate an existing page](references/migrate-existing-page.md) · [App decomposition](references/app-standard/guide.md) |
-| Plan work surfaces and follow the platform visual language | [Application design](references/application-design.md) |
-| Lay out a page, `<page-header>`, split panes, button roles, and container responsiveness | [Layout & page header](references/panel-authoring/recipes/layout-and-page-header.md) · `sdk read docs/components/PageHeader.md` · `TwoPaneLayout.md` |
-| Use `<sdk-*>` dialogs, drawers, notifications, theme tokens, and CSS appearance overrides | [Controls & guardrails](references/panel-authoring/recipes/controls-and-guardrails.md) · `sdk read docs/components/ui-primitives.md` · `sdk read docs/components/theme-tokens.md` |
-| Navigate between entries with flat named URL parameters and `deepLink` rules | [Flat URL parameters & deepLink](references/panel-authoring/recipes/url-parameters.md) |
-| Decide between official defaults, CSS overrides, `config`, Vue slots, or a custom component | [Component vs. panel responsibility & reuse order](references/panel-authoring/recipes/component-vs-panel-responsibility.md) |
-| Read projection outputs (`usePanelOutput`) or wire one member's output to another | [Projection outputs](references/panel-authoring/recipes/projection-outputs.md) |
-| Show a list, table, card grid, tabs, or grouped draggable grid | `sdk read docs/components/ObjectList.md` · `sdk read docs/components/GroupedGrid.md` |
-| Filter or sort a list by field/status, or bind read parameters & component events | [Bind read parameters & events](references/panel-authoring/recipes/bind-read-parameters-and-events.md) · `sdk read docs/components/ObjectList.md` |
-| Customize table columns, row detail expansion, or per-row operations | [List slots & row operations](references/panel-authoring/recipes/list-slots-and-row-operations.md) · `sdk read docs/components/ObjectList.md` |
-| Display an object header, summary fields, typed value, banner, or reference card | `sdk read docs/components/ObjectHeader.md` · `ObjectSummary.md` · `TypedValue.md` · `RecordTemplate.md` · `InfoBanner.md` · `ObjectRefCard.md` |
-| Build a create or edit form with Save/Discard (`ObjectForm`, `usePanelFormDraft`) | [Save a form](references/panel-authoring/recipes/save-a-form.md) · `sdk read docs/components/ObjectForm.md` |
-| Wire a customer `ObjectType` form to edit/create `Action`s (including targetless Actions) | [Customer ObjectType forms & Actions](references/panel-authoring/recipes/customer-object-forms-and-actions.md) · `sdk read docs/components/ObjectForm.md` |
-| Trigger a business operation button, batch action, or file upload | [Invoke owner operations](references/panel-authoring/recipes/invoke-owner-operations.md) · `sdk read docs/components/OperationButton.md` · `FileUploadControl.md` |
-| Embed dashboard charts, KPI cards, counts, or single-member refresh | [Offline check & SDK docs](references/panel-authoring/recipes/offline-check-and-sdk-docs.md) · `sdk read docs/components/MetricChart.md` · `MetricCard.md` · `ObjectCount.md` |
-| Display an ontology or custom graph and link it to one-hop relations | [Graph & relations](references/panel-authoring/recipes/graph-and-relations.md) · `sdk read docs/components/InstanceGraph.md` · `RecordGraph.md` · `ObjectRelations.md` |
-| Select a child record or browse files, text, and annotated code | [Child records](references/panel-authoring/recipes/child-records.md) · `sdk read docs/components/ObjectTree.md` · `ObjectTextReader.md` · `AnnotatedCode.md` |
-| Place the official `AgentChat` or a conversation entry on a page; customize with CSS and slots | [Conversation entries](references/panel-authoring/recipes/conversation-entries.md) · `sdk read docs/components/ConversationEntry.md` · `sdk read docs/components/AgentChat.md` |
-| Offer Download PDF or Create dashboard on report previews, or send a custom follow-up | Declare `downloadReportPdf` and `createReportDashboard` against `sessionTarget` on `AgentArtifactPreview`, or call `component.requestArtifactAction(message)` on the chat projection ref; omit `#artifact-actions` to keep host defaults · [Report preview & follow-up actions](references/panel-authoring/recipes/conversation-workbench.md#conversation-result-actions) |
-| Compose a conversation workbench with agent/task navigation, `AgentPicker`, or artifact preview | [Conversation workbench](references/panel-authoring/recipes/conversation-workbench.md) · `sdk read docs/components/AgentArtifactPreview.md` |
-| Handle narrow containers, availability gating, and compact slot projections | [Availability & narrow containers](references/panel-authoring/recipes/availability-and-narrow-containers.md) |
-| Run `panel check` offline against an installed SDK release | [Offline check & SDK docs](references/panel-authoring/recipes/offline-check-and-sdk-docs.md) |
-| Declare application entries, menu placement, and who may enter | [Application source](GUIDE.md#application-source) |
-| Check, preview, and publish application source | [Check, preview, and publish](references/panel-authoring/recipes/register-and-open.md) · [Application source](GUIDE.md#application-source) |
-| Understand what the page assistant receives and verify assistant control | [Assistant context](references/panel-authoring/recipes/assistant-context.md) · [Runtime hooks](references/panel-authoring/RUNTIME.md) |
-| Author customer Actions / MetricViews, full CLI contract, or management page recipes | [Technical guide](GUIDE.md) · [Management page recipes](references/management-pages.md) · [Full standard](references/standard.md) |
-
-## Rules the author must follow
-
-`panel check` automatically catches structural errors, disallowed imports (only `vue` and `@ontomato/sdk/panel`; direct `fetch`/`XMLHttpRequest`/`EventSource`/`WebSocket` are rejected), third-party UI/CSS violations (`el-*`, `v-loading`, `--el-*`, `element-plus`, `:deep`/`::v-deep`), and declaration/binding mismatches. Follow these judgment rules that machine checks cannot enforce:
-
-1. **Container-driven layout.** Size by container width and height (`@container`, flex, grid), never by window width or hardcoded viewport subtractions; the same panel must work full-page, embedded, and beside a conversation. Every `<projection>` sits inside the platform's `.sdk-panel-member` wrapper: when a member must fill a definite-height grid or flex cell, constrain that wrapper explicitly in panel CSS.
-2. **Reads through projections, writes through declared operations.** Never render raw ontology records in panel HTML or call business APIs. Use `<sdk-button>` for local UI actions only; every business write invokes a declared member operation, every inline `ObjectForm` must bind an operation or have its draft referenced via `draft`/`operationDrafts`, and post-action updates/navigation rely strictly on the operation outcome (never inferred from list changes).
-3. **No business calculations or judgments in panels or components.** Calculations, metrics, and thresholds belong in MetricViews, Actions, or platform built-in reads. Use `usePanelOutput` / `usePanelOutputs` only for wiring, visibility/equality/zero checks, or text-only slots; never present loaded row counts as a paged `total`.
-4. **No automatic writes on display.** Writes occur only on explicit user action or an explicit agent `page_action`.
-5. **Reuse first, CSS for appearance, `config` for behavior and data.** Follow the [component and asset reuse order](references/panel-authoring/recipes/component-vs-panel-responsibility.md#component-and-asset-reuse-order-authoritative-rule); `ObjectList` column labels default to the ontology display names; set `labelKey` (with entries in `content.messages`) only to rename a column.
-6. **Public state, `deepLink`, and human-only operations.** Follow the [public state and `deepLink` rules](references/panel-authoring/recipes/url-parameters.md#public-state-and-deeplink-rules-authoritative-rule) to separate view-restoration state from dialog/edit state. Under standard §2.4.2, only the human chooses local files to upload and enters/receives secrets.
-7. **Custom component contract.** Domain components never call business APIs directly and must clearly declare `meaning`, data ports, config, inputs, outputs, and operations.
-
-Read [Application design](references/application-design.md) before designing or polishing a panel. For delegated retrieval, use `ontoplato-analyst` and follow [Agent delegation](GUIDE.md#agent-delegation).
+| Connection setup, `application.json`, entry admission, static assets, workspaces, and preview write protection | [Technical guide](GUIDE.md) |
+| Decompose an existing application across the four layers (with template and example) | [Decompose an app by the OntoPlato standard](references/app-standard/guide.md) |
+| Check and publish an app externally, or handle legacy single-panel registration materials | [Check, preview, and publish](references/register-and-open.md) |
+| Pick SDK components, write projections/panels/custom components, UI design, templates, and `panel check` | `ontoplato-panel-builder` |

@@ -7,7 +7,7 @@ import {
 } from "./component-packages";
 import { panelModuleImports, readModuleFacts } from "./panel-module";
 import {
-  APPROVE_KNOWLEDGE, BUSINESS_KNOWLEDGE, DELETE_KNOWLEDGE, DELETE_SKILL, EXPORT_FEEDBACK, EXPORT_SKILL,
+  APPROVE_KNOWLEDGE, BUSINESS_KNOWLEDGE, DELETE_KNOWLEDGE, DELETE_SKILL, DOWNLOAD_PLATFORM_SKILLS, DOWNLOAD_SKILL_FILE, EXPORT_FEEDBACK, EXPORT_SKILL,
   FEEDBACK_RECORD, IMPORT_SKILL, SKILL,
 } from "./panel-client-requests";
 import { DIAGNOSE_FEEDBACK } from "./platform-object-identifiers";
@@ -64,7 +64,7 @@ import {
   APPLICATION_PANEL_USE, DEFINITION, DELETE_PERMISSION_POLICY, FILL_POLICY_ENTRY_GAPS, INSPECT_POLICY_ACCESS,
   ONTOLOGY_RELATION_KIND, ONTOLOGY_TYPE, ORG_GRANT, ORG_MEMBERSHIP, ORG_POSITION, ORG_UNIT,
   PERMISSION_POLICY, PRODUCT_PROJECTION,
-  CHANGE_OBJECT_PERMISSION, ROLE, USER as ONTOLOGY_USER,
+  CHANGE_OBJECT_PERMISSION, ROLE, UPDATE_OBJECT_COAUTHORS, USER as ONTOLOGY_USER,
   platformObjectTypes, platformOntologyLayers, platformRelationGroups, platformRelationKinds,
 } from "./platform-object-types";
 import {
@@ -477,6 +477,16 @@ test("panel records carry optional className and strongly typed field values", a
     },
   };
   assert.deepEqual(panelRecordSchema.parse(record), record);
+  const erroredRecord = {
+    primaryKey: "k-err",
+    className: "Order",
+    label: "",
+    fields: { className: "Order", primaryKey: "k-err", unavailable: false },
+    error: { code: "CUSTOMER_OBJECT_READ_FAILED", correlationId: "req-1", detail: "Upstream timeout" },
+  };
+  assert.deepEqual(panelRecordSchema.parse(erroredRecord), erroredRecord);
+  assert.equal(panelRecordSchema.safeParse({ ...erroredRecord, error: { code: "" } }).success, false);
+  assert.equal(panelRecordSchema.safeParse({ ...erroredRecord, error: { code: "ERR", extra: true } }).success, false);
 
   // Empty values must omit the key rather than carrying null or undefined; non-finite numbers are rejected.
   assert.equal(panelRecordFieldValueSchema.safeParse(null).success, false);
@@ -852,7 +862,9 @@ test("feedback, governance records and the skill library read through their owne
   };
   assert.deepEqual(required(FEEDBACK_RECORD, "counts"), ["by"]);
   assert.deepEqual(required(SKILL, "file"), ["path"]);
-  assert.deepEqual(platformObjectTypes[SKILL].operations, [IMPORT_SKILL, DELETE_SKILL, EXPORT_SKILL]);
+  assert.deepEqual(platformObjectTypes[SKILL].operations, [
+    IMPORT_SKILL, DELETE_SKILL, EXPORT_SKILL, DOWNLOAD_SKILL_FILE, DOWNLOAD_PLATFORM_SKILLS,
+  ]);
   assert.deepEqual(platformObjectTypes[FEEDBACK_RECORD].operations, [EXPORT_FEEDBACK, DIAGNOSE_FEEDBACK]);
 });
 
@@ -863,7 +875,7 @@ test("permission policy describes and saves all grants through its owner form", 
   ]);
   assert.deepEqual(policy.operations, [
     `${PERMISSION_POLICY}.save`, DELETE_PERMISSION_POLICY,
-    FILL_POLICY_ENTRY_GAPS, CHANGE_OBJECT_PERMISSION, INSPECT_POLICY_ACCESS,
+    FILL_POLICY_ENTRY_GAPS, CHANGE_OBJECT_PERMISSION, UPDATE_OBJECT_COAUTHORS, INSPECT_POLICY_ACCESS,
   ]);
 });
 
@@ -892,7 +904,9 @@ test("model reads and operations use their owner's fixed signatures", async () =
       ...base, componentId: "@ontomato/sdk:OperationButton",
       data: {}, operations: { perform: { operation: platformOperation(operation) } },
     });
-    assert.equal(projection.operations?.perform.operation.id, operation);
+    const binding = projection.operations?.perform;
+    assert.ok(binding && "operation" in binding);
+    assert.equal(binding.operation.id, operation);
   }
 });
 
@@ -1449,14 +1463,28 @@ test("direct panel read replies retain the owner's localized field and operation
   assert.equal(panelReadResultSchemas.panelRecord.safeParse({ ...row, fieldLabels: { state: 1 } }).success, false);
 });
 
-test("a dispatched success carries the owner's message alongside the result data", () => {
+test("a dispatched success carries the owner's message and optional tone alongside the result data", () => {
   const reply = {
     kind: "dispatched", intentId: "eeb5fc31-8ecf-46a9-882f-728ce4ba3fff",
     outcome: { kind: "success", message: "已开始运行", data: { status: "running" } },
   };
   assert.deepEqual(panelHumanOperationDispatchResponseSchema.parse(reply), reply);
+  for (const tone of ["success", "info", "warning"] as const) {
+    const toned = { ...reply, outcome: { ...reply.outcome, tone } };
+    assert.deepEqual(panelHumanOperationDispatchResponseSchema.parse(toned), toned);
+  }
+  for (const invalidTone of ["error", "danger", "", null]) {
+    assert.equal(panelOperationOutcomeSchema.safeParse({ ...reply.outcome, tone: invalidTone }).success, false);
+  }
   assert.deepEqual(panelOperationOutcomeSchema.parse({ kind: "success", data: {} }), { kind: "success", data: {} });
   assert.equal(panelOperationOutcomeSchema.safeParse({ ...reply.outcome, message: { key: "started" } }).success, false);
+  const refusalWithError = {
+    kind: "refusal",
+    code: "PUBLISH_REFUSED",
+    message: "Request failed. Please try again.",
+    error: { code: "PUBLISH_REFUSED", correlationId: "corr-1", detail: "Raw upstream prose" },
+  };
+  assert.deepEqual(panelOperationOutcomeSchema.parse(refusalWithError), refusalWithError);
 });
 
 test("success receipts carry a strictly shaped created object identity", () => {
@@ -2083,12 +2111,12 @@ test("Workflow definition reads and writes use exact binding requests", () => {
   const workflows = binding(WORKFLOW);
   const reads = platformObjectTypes[WORKFLOW].reads;
   assert.ok(reads);
-  for (const path of ["/workflow/query", "/workflow/grants", "/workflow/subjects", "/action/queryList"]) {
+  for (const path of ["/workflow/query", "/workflow/grants", "/platform/governance/members", "/action/queryList"]) {
     assert.ok(panelClientReads(workflows).some(read => read.method === "POST" && read.service === "/data-query" && read.path.test(path)));
     assert.ok(clientSends([workflows], "POST", "/data-query", path));
   }
-  assert.ok(clientSends([workflows], "POST", "/data-query", "/workflow/save"));
-  assert.ok(!panelClientReads(workflows).some(read => read.path.test("/workflow/save")));
+  assert.ok(clientSends([workflows], "POST", "/data-query", "/workflow/panel/save"));
+  assert.ok(!panelClientReads(workflows).some(read => read.path.test("/workflow/panel/save")));
   assert.equal(reads.list.result, "panelRecordList");
   assert.equal(reads.query.parameterMode, "fixed");
   assert.deepEqual(reads.query.params, { search: "keyword", cursor: "cursor", size: "size" });
@@ -2232,7 +2260,7 @@ test("the chart client is restricted to its chart projection and bound metric", 
 
 test("a blocked chart source removal reports the referring projection IDs", () => {
   const refusal = {
-    success: false, error: "Chart source is in use", code: "CHART_SOURCE_IN_USE",
+    success: false, error: { code: "CHART_SOURCE_IN_USE", message: "Chart source is in use" },
     details: { projectionIds: ["projection-a"] },
   };
   assert.deepEqual(chartSourceInUseErrorSchema.parse(refusal).details.projectionIds, ["projection-a"]);
@@ -2302,6 +2330,15 @@ test("a panel download validates the same basename and media type for the file a
   assert.equal(panelDownloadFileSchema.safeParse(pdf).success, true);
   assert.equal(panelDownloadFileSchema.safeParse({ ...pdf, suggestedName: "销售报告.md" }).success, false);
   assert.equal(panelReadOperationResultSchema.safeParse({ kind: "file", name: pdf.suggestedName, mime: pdf.mime }).success, true);
+});
+
+test("a projection operation binding has exactly one operation or unmapped input", async () => {
+  const { projectionOperationBindingSchema } = await import("./panel-projection");
+  const operation = { kind: "Action", id: "local-action" };
+  assert.deepEqual(projectionOperationBindingSchema.parse({ operation }), { operation });
+  assert.deepEqual(projectionOperationBindingSchema.parse({ unmappedInput: "customer" }), { unmappedInput: "customer" });
+  assert.equal(projectionOperationBindingSchema.safeParse({ operation, unmappedInput: "customer" }).success, false);
+  assert.equal(projectionOperationBindingSchema.safeParse({}).success, false);
 });
 
 test("an upload declaration names JSON Pointer file inputs whose values are staged uploads, and the confirmation names the files", async () => {
@@ -2376,7 +2413,9 @@ test("an upload declaration names JSON Pointer file inputs whose values are stag
     locale: "en",
     files: [
       { path: "main.py", content: "# ontomato-python:2\nprint('ok')" },
-      { path: "_uploads/doc/sample.pdf", content: Buffer.from("%PDF-1.4").toString("base64"), encoding: "base64" as const },
+    ],
+    uploadedFiles: [
+      { path: "_uploads/doc/sample.pdf", size: 8 },
     ],
     entry: "main.py",
     arguments: [],
@@ -2388,7 +2427,19 @@ test("an upload declaration names JSON Pointer file inputs whose values are stag
   assert.equal(codeExecutionRequestSchema.safeParse(baseCodeExec).success, true);
   assert.equal(codeExecutionRequestSchema.safeParse({
     ...baseCodeExec,
-    files: [{ path: "main.py", content: Buffer.from("print(1)").toString("base64"), encoding: "base64" }],
+    files: [{ path: "_uploads/doc/sample.pdf", content: Buffer.from("%PDF-1.4").toString("base64"), encoding: "base64" }],
+    uploadedFiles: undefined,
+  }).success, false);
+  assert.equal(codeExecutionRequestSchema.safeParse({
+    ...baseCodeExec,
+    uploadedFiles: [{ path: "main.py", size: 8 }],
+  }).success, false);
+  assert.equal(codeExecutionRequestSchema.safeParse({
+    ...baseCodeExec,
+    files: [
+      { path: "main.py", content: "# ontomato-python:2\nprint('ok')" },
+      { path: "_uploads/doc/sample.pdf", content: "duplicate" },
+    ],
   }).success, false);
   for (const bad of ["_uploads", "_uploads/doc/file.pdf", "query_runtime.py"]) {
     assert.equal(functionFilePathSchema.safeParse(bad).success, false);
@@ -2614,6 +2665,10 @@ test("knowledge, feedback and skill reads stay at their declared owners", () => 
     [DELETE_SKILL, "DELETE", "", "/skills/skill"],
     [EXPORT_SKILL, "GET", "", "/skills/skill/export"],
     [EXPORT_SKILL, "POST", "", "/panel-operations/read"],
+    [DOWNLOAD_SKILL_FILE, "GET", "", "/skills/skill/file?path=templates%2Fdemo.docx&download=true"],
+    [DOWNLOAD_SKILL_FILE, "POST", "", "/panel-operations/read"],
+    [DOWNLOAD_PLATFORM_SKILLS, "GET", "", "/platform-skills/bundle?language=zh"],
+    [DOWNLOAD_PLATFORM_SKILLS, "POST", "", "/panel-operations/read"],
     [EXPORT_FEEDBACK, "GET", "", "/feedback/export?keyword=sample"],
     [EXPORT_FEEDBACK, "POST", "", "/panel-operations/read"],
   ] as const) {
@@ -3257,7 +3312,7 @@ test("a refused component package upgrade reports the changed shape and its affe
     projections: [{ id: "save-task", domainId: "domain" }], panels: [{ id: "manage-tasks", domainId: "domain" }],
   };
   const response = {
-    success: false, error: "The task input is still in use", code: COMPONENT_PACKAGE_INCOMPATIBLE,
+    success: false, error: { code: COMPONENT_PACKAGE_INCOMPATIBLE, message: "The task input is still in use" },
     details: { package: "@acme/widgets", scope: "deployment", changes: [change] },
   };
   assert.deepEqual(componentPackageUpgradeErrorSchema.parse(response), response);
@@ -4668,4 +4723,50 @@ test("external panel state patches normalize flat object forms atomically and de
   if (!prototypeKey.ok) {
     assert.match(prototypeKey.message, /no declared public field 'constructor'/);
   }
+});
+
+test("package asset offsets cover the literal URL expression, including a static template string", async () => {
+  const { readModuleFacts, staticModuleAsset } = await import("./panel-module");
+  for (const expression of ['new URL(`./icon.svg`, import.meta.url)', 'new URL("./icon.svg", import.meta.url,)']) {
+    const source = "const image = " + expression + '.href\nconsole.debug("module", import.meta.url)';
+    const { imports } = await readModuleFacts(source);
+    const [asset, debug] = imports.map(({ start, end }) => staticModuleAsset(source, start, end));
+    assert.equal(asset!.path, "./icon.svg");
+    assert.equal(source.slice(asset!.start, asset!.end), expression);
+    assert.equal(debug, undefined);
+  }
+});
+
+test("staged file reads accept a whole uploader output and allow optional file parameters to stay unbound", async () => {
+  const { validatePanelStagedReads } = await import("./panel-projection");
+  const { MARKET } = await import("./market");
+  const { panelPortAccepts } = await import("./panel-manifest");
+  const componentId = "@ontomato/sdk:ObjectForm";
+  const stage = { member: "apply", operation: "apply", input: "/packages" };
+  const receipt = { kind: "upload-receipts" as const };
+  const members = {
+    upload: { target: { projectionId: "uploader" }, upload: stage },
+    apply: { target: { projectionId: "submitter" } },
+    form: { target: { projectionId: "prepare" }, inputs: { packages: { output: { member: "upload", name: "receipts" } } } },
+  };
+  const empty = { componentId, inputs: {}, outputs: {}, config: {}, data: {} };
+  const definitions = {
+    upload: { ...empty, outputs: { receipts: receipt } },
+    apply: { ...empty, operations: { apply: { operation: { kind: "PlatformOperation" as const, id: "market.apply" } } } },
+    form: {
+      ...empty, inputs: { packages: receipt },
+      data: { createForm: {
+        source: { type: { kind: "PlatformObjectType" as const, id: MARKET } },
+        read: "prepare", params: { packages: { input: "packages" } },
+      } },
+    },
+  };
+  assert.doesNotThrow(() => validatePanelStagedReads(members, key => definitions[key as keyof typeof definitions]));
+  assert.equal(panelPortAccepts({ kind: "json" }, receipt), false);
+  assert.throws(() => validatePanelStagedReads({
+    ...members, form: { ...members.form, inputs: { packages: { literal: [] } } },
+  }, key => definitions[key as keyof typeof definitions]), /invalid staged file connection/);
+  assert.throws(() => validatePanelStagedReads({
+    ...members, form: { ...members.form, inputs: { packages: { output: { member: "upload", name: "receipts", path: "/0" } } } },
+  }, key => definitions[key as keyof typeof definitions]), /invalid staged file connection/);
 });

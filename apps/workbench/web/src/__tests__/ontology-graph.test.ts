@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { builtinPanelDir } from "@ontomato/builtin-panels";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { defineComponent, h } from "vue";
+import { defineComponent, h, nextTick } from "vue";
 import { createMemoryHistory, createRouter, RouterView } from "vue-router";
 import { panelAuthoringManifestSchema } from "@ontomato/contracts/panel-authoring";
 import { definePanel, type PanelManifest } from "@ontomato/contracts/panel-manifest";
@@ -47,6 +47,7 @@ const graphCanvasState = {
   edges: [] as readonly GraphCanvasEdge[],
   styleOverrides: undefined as GraphCanvasStyleOverrides | undefined,
   exportCalls: [] as Array<Record<string, unknown> | undefined>,
+  fitCalls: [] as Array<{ nodes: string[]; options: Record<string, unknown> }>,
 };
 const savedFiles: Array<{ mime: string; suggestedName: string; size: number }> = [];
 
@@ -73,7 +74,10 @@ vi.mock("@ontomato/foundation-ui/graph/g6", async () => {
     emits: ["update:selected", "update:selected-edges", "blank", "move", "connect", "activate", "viewport"],
     setup(props, { expose }) {
       expose({
-        fit: async () => true,
+        fit: async (options: Record<string, unknown>) => {
+          graphCanvasState.fitCalls.push({ nodes: (props.nodes as GraphCanvasNode[]).map(node => node.id), options });
+          return true;
+        },
         focus: async () => undefined,
         zoomBy: async () => 1,
         relayout: async () => undefined,
@@ -197,13 +201,14 @@ type PageControllerHandle = {
 
 function mountOntologyGraph(options: {
   initialState?: Record<string, unknown>;
-  onRead?: (body: DataReadRequest) => Response | undefined;
+  onRead?: (body: DataReadRequest) => Response | Promise<Response> | undefined;
   fromSidebar?: boolean;
 } = {}) {
   graphCanvasState.nodes = [];
   graphCanvasState.edges = [];
   graphCanvasState.styleOverrides = undefined;
   graphCanvasState.exportCalls = [];
+  graphCanvasState.fitCalls = [];
   savedFiles.length = 0;
 
   let controller: PageControllerHandle | null = null;
@@ -316,6 +321,7 @@ function mountOntologyGraph(options: {
           entry: { path: "/ontology", renderer: "panels" },
           scheduleAdapter: null,
           releaseId: null,
+          entryPaths: [use.path, "/browser/data"],
           panelUses: [use],
         },
       ];
@@ -359,6 +365,77 @@ afterEach(() => {
 });
 
 describe("ontology-graph builtin panel (OG-08 / OG-10 / OG-11)", () => {
+  it("switches model layers for lists, counts, graph edges and path choices without keeping a stale selection", async () => {
+    const document = { primaryKey: "episteme_document", label: "Document", fields: { className: "episteme_document" } };
+    const version = { primaryKey: "episteme_version", label: "Version", fields: { className: "episteme_version" } };
+    const knowledgeEdge = { primaryKey: "hasVersion", label: "Version", fields: { fromclass: "episteme_document", toclass: "episteme_version" } };
+    const reads: DataReadRequest[] = [];
+    const harness = mountOntologyGraph({
+      initialState: { modelLayer: "business", objectType: { className: OBJECT_TYPE, primaryKey: "Order" } },
+      onRead(body) {
+        reads.push(body);
+        const slot = body.memberPath[0]?.member;
+        const knowledge = body.inputs.modelLayer === "knowledge";
+        if (slot === "graph" || slot === "objectList" || slot === "pathFromPicker" || slot === "pathToPicker") {
+          return Response.json({ status: "ready", value: body.dataName === "edges"
+            ? (knowledge ? [knowledgeEdge] : sampleRelations)
+            : (knowledge ? [document, version] : sampleObjects) });
+        }
+        if (slot === "relationList" || slot === "relationEdges") {
+          return Response.json({ status: "ready", value: knowledge ? [knowledgeEdge] : sampleRelations });
+        }
+      },
+    });
+    const { app, element } = await harness.open();
+    try {
+      await waitFor(() => expect(graphCanvasState.nodes.some(node => node.id === "Order")).toBe(true));
+      const knowledgeTab = [...element.querySelectorAll<HTMLElement>(".og-model-tabs .sdk-segmented-option")]
+        .find(node => node.textContent?.trim() === "Knowledge model");
+      expect(knowledgeTab).toBeDefined();
+      knowledgeTab!.click();
+      await waitFor(() => expect(graphCanvasState.nodes.map(node => node.id).sort())
+        .toEqual(["episteme_document", "episteme_version"]));
+      expect(graphCanvasState.edges.map(edge => edge.id)).toEqual(["hasVersion"]);
+      await waitFor(() => expect(graphCanvasState.fitCalls.some(call =>
+        call.nodes.includes("episteme_document") && call.nodes.includes("episteme_version") && call.options.keepNames !== true,
+      )).toBe(true));
+      expect(harness.router.currentRoute.value.query.objectType).toBeUndefined();
+      for (const member of ["objectStats", "attributeStats", "relationStats", "objectList", "relationList", "graph", "pathFromPicker", "pathToPicker"]) {
+        expect(reads.some(read => read.memberPath[0]?.member === member && read.inputs.modelLayer === "knowledge"), member).toBe(true);
+      }
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("uses the record's layer for an old knowledge deep link without requesting the combined model", async () => {
+    const document = {
+      primaryKey: "episteme_document", label: "Document", fields: { className: "episteme_document" },
+      outputs: { modelLayer: "knowledge" },
+    };
+    const reads: DataReadRequest[] = [];
+    const harness = mountOntologyGraph({
+      initialState: { modelLayer: "all", objectType: { className: OBJECT_TYPE, primaryKey: document.primaryKey } },
+      onRead(body) {
+        reads.push(body);
+        const slot = body.memberPath[0]?.member;
+        if (slot === "objectHeader") return Response.json({ status: "ready", value: document });
+        if ((slot === "graph" && body.dataName === "nodes") || slot === "objectList") {
+          return Response.json({ status: "ready", value: body.inputs.modelLayer === "knowledge" ? [document] : sampleObjects });
+        }
+      },
+    });
+    const { app } = await harness.open();
+    try {
+      await waitFor(() => expect(harness.router.currentRoute.value.query.modelLayer).toBe("knowledge"));
+      await waitFor(() => expect(graphCanvasState.nodes.map(node => node.id)).toEqual([document.primaryKey]));
+      expect(harness.router.currentRoute.value.query.objectType).toBeDefined();
+      expect(reads.some(read => read.inputs.modelLayer === "all")).toBe(false);
+    } finally {
+      app.unmount();
+    }
+  });
+
   it("toggles full screen without replacing the graph and follows browser exit", async () => {
     const harness = mountOntologyGraph();
     const { app, element } = await harness.open();
@@ -460,7 +537,10 @@ describe("ontology-graph builtin panel (OG-08 / OG-10 / OG-11)", () => {
         if (body.memberPath[0]?.member === "graph" && body.dataName === "nodes" && failGraph) {
           return Response.json({
             status: "error",
-            message: "Error: ECONNREFUSED 10.0.0.12:8080\n    at fetch (http://internal-service:8080/api)",
+            error: {
+              code: "UPSTREAM_UNAVAILABLE",
+              detail: "Error: ECONNREFUSED 192.0.2.12:8080\n    at fetch (http://internal-service:8080/api)",
+            },
           });
         }
         return undefined;
@@ -474,7 +554,7 @@ describe("ontology-graph builtin panel (OG-08 / OG-10 / OG-11)", () => {
         expect(banner).not.toBeNull();
         expect(banner!.textContent).toContain("Unable to read the ontology graph right now");
         expect(banner!.textContent).not.toContain("ECONNREFUSED");
-        expect(banner!.textContent).not.toContain("10.0.0.12");
+        expect(banner!.textContent).not.toContain("192.0.2.12");
       });
       expect(element.querySelector<HTMLElement>(".og-grid")?.style.display).toBe("none");
 
@@ -550,6 +630,109 @@ describe("ontology-graph builtin panel (OG-08 / OG-10 / OG-11)", () => {
         expect(current.query.viewMode).toBe("table");
         expect(current.query.selectedClass).toBe(`${OBJECT_TYPE}~Order`);
       });
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("OG-14: shows loading instead of flashing a stale object read error when switching selection to another node", async () => {
+    let resolveSecondHeader: ((res: Response) => void) | null = null;
+    const harness = mountOntologyGraph({
+      onRead: (body) => {
+        if (body.memberPath[0]?.member === "objectHeader" && body.dataName === "record") {
+          const target = body.inputs.target as { primaryKey?: string } | undefined;
+          if (target?.primaryKey === "Order") {
+            return Response.json({ status: "error", error: { code: "PANEL_READ_FAILED", message: "Temporary failure" } });
+          }
+          if (target?.primaryKey === "Customer") {
+            return new Promise<Response>((resolve) => {
+              resolveSecondHeader = resolve;
+            });
+          }
+        }
+        return undefined;
+      },
+    });
+    const { app, element } = await harness.open();
+    try {
+      await waitFor(() => {
+        expect(element.querySelectorAll("[data-member='objectList'] .sdk-object-list-item-btn").length).toBe(2);
+      });
+      const buttons = [...element.querySelectorAll<HTMLButtonElement>("[data-member='objectList'] .sdk-object-list-item-btn")];
+      // Select first node (Order) which fails -> error state box appears.
+      buttons[0]!.click();
+      await waitFor(() => {
+        expect(element.querySelector("[data-graph-error-selection]")).not.toBeNull();
+      });
+
+      // Switch to second node (Customer) while its header read is still pending -> error disappears immediately and loading skeleton shows.
+      buttons[1]!.click();
+      await nextTick();
+      expect(element.querySelector("[data-graph-error-selection]")).toBeNull();
+      await waitFor(() => {
+        expect(element.querySelector(".og-detail [aria-busy='true']")).not.toBeNull();
+      });
+      expect(element.querySelector("[data-graph-error-selection]")).toBeNull();
+
+      // Once Customer's header resolves, detail content renders cleanly.
+      resolveSecondHeader!(Response.json({
+        status: "ready",
+        value: {
+          className: OBJECT_TYPE,
+          primaryKey: "Customer",
+          label: "Customer",
+          fields: { className: "Customer" },
+        },
+      }));
+      await waitFor(() => {
+        expect(element.querySelector(".og-detail-header")?.textContent).toContain("Customer");
+      });
+      expect(element.querySelector("[data-graph-error-selection]")).toBeNull();
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("OG-15: shows localized no-permission state instead of load failure when ontology model read is forbidden", async () => {
+    const ownerReason = "You do not have permission for this management operation.";
+    const harness = mountOntologyGraph({
+      onRead: (body) => {
+        if (body.memberPath[0]?.member === "graph" && body.dataName === "nodes") {
+          return Response.json({ status: "forbidden", reason: ownerReason });
+        }
+        return Response.json({ status: "forbidden", reason: ownerReason });
+      },
+    });
+    const { app, element } = await harness.open();
+    try {
+      await waitFor(() => {
+        const banner = element.querySelector("[data-graph-forbidden]");
+        expect(banner).not.toBeNull();
+        expect(banner!.textContent).toContain("No permission to view ontology graph");
+        expect(banner!.textContent).toContain(ownerReason);
+      });
+      expect(element.querySelector("[data-graph-read-error]")).toBeNull();
+      expect(element.textContent).not.toContain("Failed to load ontology graph");
+      expect(element.querySelector<HTMLElement>(".og-grid")?.style.display).toBe("none");
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("OG-16: falls back to localized no-permission description when forbidden response omits owner reason", async () => {
+    const harness = mountOntologyGraph({
+      onRead: () => Response.json({ status: "forbidden" }),
+    });
+    const { app, element } = await harness.open();
+    try {
+      await waitFor(() => {
+        const banner = element.querySelector("[data-graph-forbidden]");
+        expect(banner).not.toBeNull();
+        expect(banner!.textContent).toContain("No permission to view ontology graph");
+        expect(banner!.textContent).toContain("Your account does not have permission to read the ontology model.");
+      });
+      expect(element.querySelector("[data-graph-read-error]")).toBeNull();
+      expect(element.querySelector<HTMLElement>(".og-grid")?.style.display).toBe("none");
     } finally {
       app.unmount();
     }

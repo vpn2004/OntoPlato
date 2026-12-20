@@ -191,13 +191,13 @@ function makeHost(domainId = "domain-a", locale = "en"): PanelOperationHost {
 
 it("validates the registered conversation panel and its application-provided diagnosis destination", async () => {
   const root = path.resolve(__dirname, "../../../../../..");
-  const { checkBuiltinPanelSource } = await import(path.resolve(root, "skills/en/ontoplato-app-builder/scripts/panel-check.mjs"));
+  const { checkBuiltinPanelSource } = await import(path.resolve(root, "skills/en/ontoplato-panel-builder/scripts/panel-check.mjs"));
   await checkBuiltinPanelSource(builtinPanelDir("agents-conversation"),
     { ...panelCheck, draftReadOperationIds: [] });
-  const { workbenchApplications } = await import("../../applications/builtins");
-  const doctorEntry = workbenchApplications.find(app => app.id === "operations")!.declaration.panelUses!
+  const { readBuiltinApplication } = await import("../../applications/__tests__/fixtures");
+  const doctorEntry = readBuiltinApplication("operations").declaration.panelUses!
     .find(use => use.id === "ops-diagnosis")!;
-  const conversation = workbenchApplications.find(app => app.id === "agents")!.declaration.panelUses!.find(use => use.id === "agents");
+  const conversation = readBuiltinApplication("agents").declaration.panelUses!.find(use => use.id === "agents");
   expect(conversation).toMatchObject({ panelId: "builtin-product-agents-conversation", inputs: { diagnosisPath: { literal: doctorEntry.path } } });
 });
 
@@ -307,7 +307,8 @@ it("uses the intent for authorization and the official owners for the separate s
       error: { code: "DOCTOR_REFUSED", message: "The doctor refused the first turn" },
     }, { status: 403 }));
     await expect(sendSessionMessage(host, { kind: "object", objectType: AGENT_SESSION, primaryKey: sessionId }, { message }, intentId))
-      .resolves.toEqual({ kind: "refusal", code: "DOCTOR_REFUSED", message: "The doctor refused the first turn" });
+      .resolves.toEqual({ kind: "refusal", code: "DOCTOR_REFUSED", message: "The doctor refused the first turn",
+        error: { code: "DOCTOR_REFUSED", message: "The doctor refused the first turn" } });
     expect(host.requestWorkbench).toHaveBeenCalledWith(`/assistant/sessions/${sessionId}/runs`, {
       method: "POST", headers: { "Idempotency-Key": intentId }, body: JSON.stringify({ message }),
     });
@@ -326,8 +327,9 @@ it.each([
   { name: "unreadable source", doctor: true, enabled: true, use: true, entry: true, readable: false, available: false },
 ])("admits the registered diagnosis action for $name", async scenario => {
   const { assistantStore } = await import("../../assistant/store");
-  const { workbenchApplications, opsDiagnosisPath } = await import("../../applications/builtins");
-  const ops = workbenchApplications.find(app => app.id === "operations")!;
+  const { opsDiagnosisPath } = await import("../../applications/builtins");
+  const { readBuiltinApplication } = await import("../../applications/__tests__/fixtures");
+  const ops = readBuiltinApplication("operations");
   const host = makeHost();
   const { owner, credentials } = host.executor;
   const target = { kind: "object" as const, objectType: AGENT_SESSION, primaryKey: "source" };
@@ -336,7 +338,7 @@ it.each([
   } as NonNullable<Awaited<ReturnType<typeof assistantStore.opsDiagnosis>>> : undefined);
   const readable = vi.spyOn(assistantStore, "readableSessions").mockResolvedValue(new Set(scenario.readable ? ["source"] : []));
   try {
-    const visibility = { AGENT: { USE: { all: false, authorId: null, fixed: false, objectIds: scenario.use ? ["doctor"] : [] } } };
+    const visibility = { AGENT: { USE: { all: false, authorId: null, objectIds: scenario.use ? ["doctor"] : [] } } };
     const { refusals, reads } = await refusalsOf(objectWrite("agentSessions.diagnoseTurn"), [target], () =>
       ready([{ ...ops, ...ops.declaration, releaseId: null, entryPaths: scenario.entry ? [opsDiagnosisPath] : [] }], visibility),
       { context: { owner, credentials, locale: "en" } });
@@ -431,7 +433,7 @@ describe("Observe and Autotest panel owner reads and operations", () => {
     await expect(presentRegisteredOpsRead(OPS_KNOWLEDGE, "files", {
       status: "error", error: "Management owner unavailable", code: "DEPENDENCY_UNAVAILABLE",
     })).rejects.toMatchObject({ response: {
-      status: "error", message: "Management owner unavailable", code: "DEPENDENCY_UNAVAILABLE",
+      status: "error", error: { code: "DEPENDENCY_UNAVAILABLE", message: "Management owner unavailable" },
     } });
     expect(mocks.assertManagement).not.toHaveBeenCalled();
     await expect(presentRegisteredOpsRead(OPS_KNOWLEDGE, "files", {
@@ -789,7 +791,7 @@ describe("Observe and Autotest panel owner reads and operations", () => {
     await expect(presentRegisteredOpsRead(DSL_QUERY, "form", {
       status: "error", error: "Management owner unavailable", code: "DEPENDENCY_UNAVAILABLE",
     })).rejects.toMatchObject({ response: {
-      status: "error", message: "Management owner unavailable", code: "DEPENDENCY_UNAVAILABLE",
+      status: "error", error: { code: "DEPENDENCY_UNAVAILABLE", message: "Management owner unavailable" },
     } });
     await expect(presentRegisteredOpsRead(DSL_QUERY, "form", {
       status: "ready", payload: "wrong-approval",
@@ -918,7 +920,7 @@ describe("Observe and Autotest panel owner reads and operations", () => {
 
   it("validates ops-dsl-console builtin panel source with real draftReadOperationIds and 8-locale parity", async () => {
     const repoRoot = path.resolve(__dirname, "../../../../../..");
-    const { checkBuiltinPanelSource } = await import(path.resolve(repoRoot, "skills/en/ontoplato-app-builder/scripts/panel-check.mjs"));
+    const { checkBuiltinPanelSource } = await import(path.resolve(repoRoot, "skills/en/ontoplato-panel-builder/scripts/panel-check.mjs"));
     const typeMap = platformTypeEntries();
     const draftReadOperationIds = [...typeMap.values()].flatMap(({ operations = [] }) =>
       operations.filter((op) => op.effect === "read" && op.target.source === "draft").map((op) => op.id),
@@ -949,5 +951,144 @@ describe("Observe and Autotest panel owner reads and operations", () => {
     for (const locale of locales) {
       expect(Object.keys(messages[locale]!).sort()).toEqual(enKeys);
     }
+  });
+
+  it("localizes TurnEvidence read errors (L6) and lists session turns for session ID lookup (L7)", async () => {
+    const zhAdapter = turnEvidenceReads({ domainId: "domain-a", userId: "user-1" }, "zh-CN");
+    const enAdapter = turnEvidenceReads({ domainId: "domain-a", userId: "user-1" }, "en");
+
+    await expect(zhAdapter.record("not-a-turn-key")).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining("Turn 键无效"),
+    });
+    await expect(enAdapter.record("not-a-turn-key")).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining("Invalid Turn key"),
+    });
+
+    const missingKey = "turn.missing-session.1";
+    await expect(zhAdapter.record(missingKey)).rejects.toMatchObject({
+      status: 404,
+      message: expect.stringContaining("未找到对应的 Turn 证据工作区"),
+    });
+
+    const sessionId = "11111111-1111-4111-8111-111111111111";
+    const collectedKey = `turn.${sessionId}.1`;
+    saveManifest(collectedKey, {
+      workspaceId: collectedKey,
+      turnKey: collectedKey,
+      domainId: "domain-a",
+      question: "Cached first question",
+      status: "completed",
+      createdAt: "2026-12-11T00:00:00.000Z",
+    });
+    await expect(zhAdapter.file(collectedKey, "missing.txt")).rejects.toMatchObject({
+      status: 404,
+      message: expect.stringContaining("未找到对应的证据文件"),
+    });
+
+    const domainSessionSpy = vi.spyOn(assistantStore, "domainSession").mockImplementation(async (id, domainId) => {
+      if (id === sessionId && domainId === "domain-a") {
+        return {
+          id: sessionId,
+          domain_id: "domain-a",
+          owner_id: "user-1",
+          agent_id: "agent-1",
+          workspace_id: null,
+          title: "Session",
+          origin: "user",
+          latest_run_id: "run-2",
+          application_id: null,
+          created_at: new Date("2026-12-11T00:00:00.000Z"),
+          updated_at: new Date("2026-12-11T00:01:00.000Z"),
+        };
+      }
+      throw new HttpError(404, "Conversation not found", "NOT_FOUND");
+    });
+    const turnsSpy = vi.spyOn(assistantStore, "turns").mockResolvedValue([
+      {
+        id: "run-1",
+        session_id: sessionId,
+        request_seq: 1,
+        retrieval_scope_id: null,
+        governance_record_id: null,
+        input_hash: "h1",
+        class_names: [],
+        admitted: true,
+        settled: true,
+        quality_pending: false,
+        created_at: new Date("2026-12-11T00:00:10.000Z"),
+      } as TurnRow,
+      {
+        id: "run-2",
+        session_id: sessionId,
+        request_seq: 2,
+        retrieval_scope_id: null,
+        governance_record_id: null,
+        input_hash: "h2",
+        class_names: [],
+        admitted: true,
+        settled: true,
+        quality_pending: false,
+        created_at: new Date("2026-12-11T00:01:10.000Z"),
+      } as TurnRow,
+    ]);
+    const runMessagesSpy = vi.spyOn(RuntimeClient.prototype, "runMessages").mockResolvedValue([
+      { runId: "run-1", messages: [{ message: { role: "user", content: "First question" } }] },
+      { runId: "run-2", messages: [{ message: { role: "user", content: "Second question" } }] },
+    ] as unknown as RuntimeRunMessages);
+
+    const rows = await zhAdapter.sessionTurns(sessionId);
+    expect(rows.map((row) => ({
+      key: row.primaryKey,
+      label: row.label,
+      collected: row.fields.collected,
+      statusLabel: row.fields.statusLabel,
+    }))).toEqual([
+      { key: `turn.${sessionId}.2`, label: "Second question", collected: false, statusLabel: "未采集" },
+      { key: `turn.${sessionId}.1`, label: "First question", collected: true, statusLabel: "已完成" },
+    ]);
+
+    // Missing session or invalid UUID yields localized 404.
+    await expect(zhAdapter.sessionTurns("22222222-2222-4222-8222-222222222222")).rejects.toMatchObject({
+      status: 404,
+      message: expect.stringContaining("未找到对应的会话"),
+    });
+
+    // Runtime history failure propagates directly instead of being swallowed into cached question / turnKey.
+    runMessagesSpy.mockRejectedValueOnce(new Error("runtime unavailable"));
+    await expect(enAdapter.sessionTurns(sessionId)).rejects.toThrow("runtime unavailable");
+
+    // Empty runtime messages produce an empty question rather than substituting turnKey or cached manifest text.
+    runMessagesSpy.mockResolvedValueOnce([
+      { runId: "run-1", messages: [] },
+      { runId: "run-2", messages: [] },
+    ] as unknown as RuntimeRunMessages);
+    const emptyRows = await enAdapter.sessionTurns(sessionId);
+    expect(emptyRows.map((row) => ({ key: row.primaryKey, label: row.label, question: row.fields.question }))).toEqual([
+      { key: `turn.${sessionId}.2`, label: "", question: "" },
+      { key: `turn.${sessionId}.1`, label: "", question: "" },
+    ]);
+
+    domainSessionSpy.mockRestore();
+    turnsSpy.mockRestore();
+    runMessagesSpy.mockRestore();
+  });
+
+  it("removes duplicated row actions from ops-turn-evidence and ops-autotest-results left lists and keeps sessionTurns wired without pickedSessionTurn state", () => {
+    const turnDesc = JSON.parse(fs.readFileSync(path.resolve(builtinPanelDir("ops-turn-evidence"), "panel.json"), "utf8"));
+    expect(Object.keys(turnDesc.manifest.members.turns.operations)).toEqual(["build"]);
+    expect(turnDesc.manifest.members.turns.config.rowActions).toBeUndefined();
+    expect(turnDesc.manifest.state).not.toHaveProperty("pickedSessionTurn");
+    expect(turnDesc.manifest.members.sessionTurns).toMatchObject({
+      component: "ObjectList",
+      type: TURN_EVIDENCE,
+      data: { rows: { read: "sessionTurns", params: { sessionId: { state: "sessionId" } } } },
+    });
+    expect(turnDesc.manifest.members.sessionTurns.state).toBeUndefined();
+
+    const resultsDesc = JSON.parse(fs.readFileSync(path.resolve(builtinPanelDir("ops-autotest-results"), "panel.json"), "utf8"));
+    expect(resultsDesc.manifest.members.runs.operations).toBeUndefined();
+    expect(resultsDesc.manifest.members.runs.config.rowActions).toBeUndefined();
   });
 });

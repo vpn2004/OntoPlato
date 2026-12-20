@@ -13,7 +13,7 @@ import {
 import { invokePanelLiveCallback } from "@ontomato/contracts/panel-live-callbacks";
 import { readSseData, sseReconnectDelay } from "@ontomato/contracts/sse";
 import { documentVisible, onDocumentVisibility } from "@ontomato/foundation-ui/visibility";
-import { nodeApiRequest } from "@ontomato/platform-core";
+import { ApiRequestError, nodeApiRequest } from "@ontomato/platform-core";
 
 export interface PlatformLiveReadHandlers {
   append(items: readonly unknown[], position: string | number, gap?: boolean): void | Promise<void>;
@@ -48,8 +48,8 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-function responseError(message: string, code = "PANEL_LIVE_READ_DELIVERY_INVALID"): ProductPanelReadResponse {
-  return { status: "error", message: message || "Continuous read failed", code };
+function responseError(detail: string, code = "PANEL_LIVE_READ_DELIVERY_INVALID"): ProductPanelReadResponse {
+  return { status: "error", error: { code, ...(detail.trim() ? { detail: detail.trim() } : {}) } };
 }
 
 function reportObserverCallbackError(observer: LiveObserver, error: unknown) {
@@ -66,8 +66,13 @@ function frameIndex(data: unknown): number | undefined {
   return typeof index === "number" && Number.isInteger(index) && index >= 0 ? index : undefined;
 }
 
-/** Page readers share a transport only with observations under the same execution context. */
-function liveReadsIn(execution: ExecutionKind) {
+export interface LiveReadTransport {
+  readonly path: string;
+  request(path: string, init: RequestInit): Promise<Response>;
+}
+
+/** Page readers share a transport only with observations under the same execution context or custom transport. */
+function liveReadsWith(transportConfig: LiveReadTransport, extraHeaders?: Readonly<Record<string, string>>) {
   const observers = new Set<LiveObserver>();
   let version = 0;
   let transport: AbortController | undefined;
@@ -181,11 +186,11 @@ function liveReadsIn(execution: ExecutionKind) {
     transport = controller;
     let response: Response;
     try {
-      response = await nodeApiRequest(`/api${PANEL_LIVE_READS_PATH}`, {
+      response = await transportConfig.request(transportConfig.path, {
         method: "POST",
         headers: {
           Accept: "text/event-stream",
-          ...(execution === "preview" && { [EXECUTION_CONTEXT_HEADER]: previewExecutionContextHeader }),
+          ...(extraHeaders ?? {}),
         },
         body: JSON.stringify({ reads }),
         signal: controller.signal,
@@ -195,8 +200,13 @@ function liveReadsIn(execution: ExecutionKind) {
       const status = error && typeof error === "object" && "status" in error ? error.status : undefined;
       if (typeof status === "number") {
         const message = errorMessage(error);
-        endObserved(observed, status === 403 ? { status: "forbidden", reason: message }
-          : responseError(message, "PANEL_LIVE_READ_OPEN_REFUSED"));
+        if (status === 403) {
+          endObserved(observed, { status: "forbidden", reason: message });
+        } else if (error instanceof ApiRequestError && error.problem) {
+          endObserved(observed, { status: "error", error: error.problem });
+        } else {
+          endObserved(observed, responseError(message, "PANEL_LIVE_READ_OPEN_REFUSED"));
+        }
         return;
       }
       scheduleReconnect(opening);
@@ -269,7 +279,19 @@ function liveReadsIn(execution: ExecutionKind) {
   };
 }
 
+function liveReadsIn(execution: ExecutionKind) {
+  return liveReadsWith(
+    { path: `/api${PANEL_LIVE_READS_PATH}`, request: (path, init) => nodeApiRequest(path, init) },
+    execution === "preview" ? { [EXECUTION_CONTEXT_HEADER]: previewExecutionContextHeader } : undefined,
+  );
+}
+
 const liveReads = { live: liveReadsIn("live"), preview: liveReadsIn("preview") };
+
+/** Creates a shared live-read observer bound to a custom transport (used by guest share hosts). */
+export function createPanelLiveReadObserver(transport: LiveReadTransport) {
+  return liveReadsWith(transport);
+}
 
 /** Registers a member with its execution context's shared page connection. */
 export function observePlatformPanelLiveRead(

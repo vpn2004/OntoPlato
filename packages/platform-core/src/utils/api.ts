@@ -1,3 +1,4 @@
+import { normalizeGatewayTimeoutErrorBody, parsePlatformErrorBody, platformErrorBodyFromPayload, platformErrorBodyFromText, type PlatformErrorBody } from "@ontomato/contracts/error-body";
 import type { HttpErrorResponse } from "@ontomato/contracts/http";
 import { workbenchI18n } from "../i18n";
 import { workbenchAuth } from "./auth";
@@ -20,7 +21,27 @@ function currentCredential(): string | null {
   return host.getToken() || host.getApiKey();
 }
 
-function buildBaseHeaders(extraHeaders: Record<string, string> = {}): Record<string, string> {
+function visitHeaders(headers: HeadersInit, visit: (name: string, value: string) => void): void {
+  if (headers instanceof Headers) {
+    headers.forEach((value, name) => visit(name, value));
+  } else if (Array.isArray(headers)) {
+    for (const [name, value] of headers) visit(name, value);
+  } else {
+    for (const [name, value] of Object.entries(headers)) visit(name, value);
+  }
+}
+
+function mergeHeaders(...sets: HeadersInit[]): Record<string, string> {
+  const merged = new Map<string, { name: string; value: string }>();
+  for (const headers of sets) {
+    visitHeaders(headers, (name, value) => {
+      merged.set(name.toLowerCase(), { name, value });
+    });
+  }
+  return Object.fromEntries([...merged.values()].map(({ name, value }) => [name, value]));
+}
+
+function buildBaseHeaders(extraHeaders: HeadersInit = {}, defaults: HeadersInit = {}): Record<string, string> {
   const headers: Record<string, string> = {
     "X-Requested-With": "XMLHttpRequest",
     "Accept-Language": workbenchI18n().global.locale.value,
@@ -35,11 +56,12 @@ function buildBaseHeaders(extraHeaders: Record<string, string> = {}): Record<str
     headers["x-api-key"] = apiKey;
   }
 
-  return { ...headers, ...extraHeaders };
+  return mergeHeaders(headers, defaults, extraHeaders);
 }
 
 interface ApiErrorPayload extends Partial<Omit<HttpErrorResponse, "error">> {
   error?: unknown;
+  code?: string;
   message?: string;
   msg?: string;
   [key: string]: unknown;
@@ -49,20 +71,30 @@ export class ApiRequestError extends Error {
   constructor(
     message: string,
     readonly status: number,
-    readonly payload: ApiErrorPayload = {}
+    readonly payload: ApiErrorPayload = {},
+    private readonly normalizedProblem?: PlatformErrorBody
   ) {
     super(message);
     this.name = "ApiRequestError";
   }
 
   get code(): string | undefined {
+    const body = this.problem;
+    if (body) return body.code;
     const nested = this.payload.error;
     return this.payload.code ?? (nested && typeof nested === "object" && "code" in nested && typeof nested.code === "string" ? nested.code : undefined);
+  }
+
+  /** Unified error body normalized at the Workbench HTTP boundary; `payload` remains the response as received. */
+  get problem(): PlatformErrorBody | undefined {
+    return this.normalizedProblem ?? parsePlatformErrorBody(this.payload.error) ?? undefined;
   }
 }
 
 /** Only human-readable strings reach UI errors; structured envelopes are never coerced to text. */
 function errorMessage(payload: ApiErrorPayload, fallback: string): string {
+  const problem = parsePlatformErrorBody(payload.error);
+  if (problem) return problem.message ?? fallback;
   const nested = payload.error;
   const nestedMessage = nested && typeof nested === "object" && "message" in nested ? nested.message : undefined;
   return [nestedMessage, nested, payload.message, payload.msg].find(
@@ -70,16 +102,10 @@ function errorMessage(payload: ApiErrorPayload, fallback: string): string {
   ) ?? fallback;
 }
 
-function formatErrorDetails(details: unknown): string {
-  if (!Array.isArray(details)) return "";
-  return details
-    .map((detail) => {
-      if (!detail || typeof detail !== "object") return "";
-      const record = detail as Record<string, unknown>;
-      const field = typeof record.field === "string" ? record.field : "";
-      const message = typeof record.message === "string" ? record.message : "";
-      return [field, message].filter(Boolean).join(": ");
-    })
+function formatFieldErrors(fieldErrors: PlatformErrorBody["fieldErrors"]): string {
+  if (!fieldErrors?.length) return "";
+  return fieldErrors
+    .map((item) => [item.field, item.message ?? item.code].filter(Boolean).join(": "))
     .filter(Boolean)
     .join(workbenchErrorPunctuation.listSeparator);
 }
@@ -87,15 +113,46 @@ function formatErrorDetails(details: unknown): string {
 async function createApiRequestError(res: Response, _path: string): Promise<ApiRequestError> {
   const fallback = t("admin.requestFailed") + `: HTTP ${res.status}`;
   try {
-    const contentType = res.headers.get("content-type") || "";
-    if (contentType.includes("application/json")) {
-      const payload = (await res.json()) as ApiErrorPayload;
-      const message = errorMessage(payload, fallback);
-      const details = formatErrorDetails(payload.details);
-      return new ApiRequestError(details ? `${message}${workbenchErrorPunctuation.detailSeparator}${details}` : message, res.status, payload);
-    }
+    const contentType = (res.headers.get("content-type") || "").toLowerCase();
     const text = (await res.text()).trim();
-    return new ApiRequestError(text || fallback, res.status);
+    const correlationId = res.headers.get("x-correlation-id") ?? res.headers.get("x-request-id") ?? undefined;
+    const jsonExpected = contentType.includes("json") || text.startsWith("{");
+    let unusableJson = false;
+    if (jsonExpected) {
+      let parsedBody: unknown;
+      try {
+        parsedBody = JSON.parse(text);
+      } catch {
+        parsedBody = undefined;
+        unusableJson = true;
+      }
+      if (parsedBody && typeof parsedBody === "object" && !Array.isArray(parsedBody)) {
+        const parsedProblem = platformErrorBodyFromPayload(parsedBody, {
+          status: res.status,
+          correlationId,
+        });
+        // A gateway timeout never proves a write did not arrive behind the proxy: always classify it as
+        // GATEWAY_TIMEOUT and move any body message into collapsed detail so callers never advise safe resend.
+        const problem = res.status === 504 ? normalizeGatewayTimeoutErrorBody(parsedProblem) : parsedProblem;
+        const payload = parsedBody as ApiErrorPayload;
+        const message = problem.message ?? t("platform.errorGenericFallback");
+        const fieldSummary = formatFieldErrors(problem.fieldErrors);
+        return new ApiRequestError(
+          fieldSummary ? `${message}${workbenchErrorPunctuation.detailSeparator}${fieldSummary}` : message,
+          res.status,
+          payload,
+          problem,
+        );
+      }
+      unusableJson = true;
+    }
+    const problem = platformErrorBodyFromText(text || `HTTP ${res.status}`, {
+      status: res.status,
+      correlationId,
+      treatAsTechnical: !text || text.startsWith("<") || unusableJson,
+    });
+    const payload: ApiErrorPayload = { success: false };
+    return new ApiRequestError(problem.message ?? t("platform.errorGenericFallback"), res.status, payload, problem);
   } catch {
     return new ApiRequestError(fallback, res.status);
   }
@@ -165,7 +222,7 @@ async function sendJson(method: "POST" | "PUT", path: string, body?: any, opts?:
   const res = await fetch(`${API_BASE}/data-query${normalizePath(path)}`, {
     method,
     ...opts,
-    headers: buildBaseHeaders({ "Content-Type": "application/json", ...extraHeaders }),
+    headers: buildBaseHeaders(extraHeaders, { "Content-Type": "application/json" }),
     body: JSON.stringify(body ?? {}),
   });
   syncServerNowFromResponse(res);
@@ -201,7 +258,7 @@ export async function nodeApiPost(path: string, body?: any, opts?: any): Promise
   const res = await fetch(`${API_BASE}${normalizePath(path)}`, {
     method: "POST",
     ...opts,
-    headers: buildBaseHeaders({ "Content-Type": "application/json", ...extraHeaders }),
+    headers: buildBaseHeaders(extraHeaders, { "Content-Type": "application/json" }),
     body: JSON.stringify(body ?? {}),
   });
   syncServerNowFromResponse(res);
@@ -219,7 +276,7 @@ export async function nodeApiPut(path: string, body?: any, opts?: any): Promise<
   const res = await fetch(`${API_BASE}${normalizePath(path)}`, {
     method: "PUT",
     ...opts,
-    headers: buildBaseHeaders({ "Content-Type": "application/json", ...extraHeaders }),
+    headers: buildBaseHeaders(extraHeaders, { "Content-Type": "application/json" }),
     body: JSON.stringify(body ?? {}),
   });
   syncServerNowFromResponse(res);
@@ -254,7 +311,7 @@ export async function nodeApiPatch(path: string, body?: any, opts?: any): Promis
   const res = await fetch(`${API_BASE}${normalizePath(path)}`, {
     method: "PATCH",
     ...opts,
-    headers: buildBaseHeaders({ "Content-Type": "application/json", ...extraHeaders }),
+    headers: buildBaseHeaders(extraHeaders, { "Content-Type": "application/json" }),
     body: JSON.stringify(body ?? {}),
   });
   syncServerNowFromResponse(res);
@@ -294,7 +351,7 @@ export async function nodeApiBlobPost(path: string, body?: any, opts?: any): Pro
   const res = await fetch(`${API_BASE}${normalizePath(path)}`, {
     method: "POST",
     ...opts,
-    headers: buildBaseHeaders({ "Content-Type": "application/json", ...extraHeaders }),
+    headers: buildBaseHeaders(extraHeaders, { "Content-Type": "application/json" }),
     body: JSON.stringify(body ?? {}),
   });
   syncServerNowFromResponse(res);
@@ -313,7 +370,7 @@ export async function nodeApiBlobPost(path: string, body?: any, opts?: any): Pro
  */
 export async function nodeApiRequest(path: string, init: any = {}): Promise<Response> {
   const relative = path.replace(/^\/api(?=\/)/, "");
-  const body = init.body instanceof FormData ? init.body : init.body ? JSON.parse(String(init.body)) : undefined;
+  const body = init.body instanceof FormData || init.body instanceof Blob ? init.body : init.body ? JSON.parse(String(init.body)) : undefined;
   return nodeApiFetch(relative, init.method ?? "GET", body, {
     headers: init.headers,
     signal: init.signal,
@@ -336,10 +393,7 @@ export async function nodeApiFetch(
   const res = await fetchWorkbench(API_BASE, normalizePath(path), {
     method,
     ...opts,
-    headers: buildBaseHeaders({
-      ...(sends && !raw ? { "Content-Type": "application/json" } : {}),
-      ...extraHeaders,
-    }),
+    headers: buildBaseHeaders(extraHeaders, sends && !raw ? { "Content-Type": "application/json" } : {}),
     body: sends ? (raw ? body : JSON.stringify(body ?? {})) : undefined,
   });
   syncServerNowFromResponse(res);

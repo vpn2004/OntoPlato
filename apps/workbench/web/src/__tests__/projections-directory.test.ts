@@ -1,3 +1,4 @@
+import { productProjectionSchema } from "@ontomato/contracts/product-panels";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineComponent, h } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
@@ -61,7 +62,7 @@ const objectTypes = Object.fromEntries(
       ...entry,
       operations: entry.operations?.map((id) => {
         const form = id.endsWith(".save") || id.endsWith(".create");
-        const untargeted = id === "permissionPolicies.changeObjectPermission";
+        const untargeted = id === "permissionPolicies.changeObjectPermission" || id === "objectCoauthors.update";
         return {
           id,
           kind: form ? "form.save" : "action",
@@ -105,7 +106,7 @@ function buildPanelRecord(
         typeTable: { objectTypes },
         components: catalogue,
       });
-      projections.set(definition.id!, {
+      projections.set(definition.id!, productProjectionSchema.parse({
         ...projection,
         id: definition.id!,
         name: memberName,
@@ -117,7 +118,7 @@ function buildPanelRecord(
         revision: 1,
         createdAt: "2026-11-24T00:00:00Z",
         updatedAt: "2026-11-24T00:00:00Z",
-      });
+      }));
       return [memberName, { ...placement, target: { projectionId: definition.id! } }];
     }),
   );
@@ -760,7 +761,7 @@ async function mountProjectionsApp(options: MountOptions = {}) {
         const fixture = FIXTURES[key];
         if (!fixture) return Response.json({ status: "empty" });
         if (fixture.status === "forbidden") return Response.json({ status: "forbidden" });
-        if (fixture.status === "error") return Response.json({ status: "error", message: fixture.errorMessage });
+        if (fixture.status === "error") return Response.json({ status: "error", error: { code: "PANEL_READ_FAILED", message: fixture.errorMessage } });
         const domainShared = fixture.id === "proj-a" ? sharedState : Boolean(fixture.domainShared);
         return Response.json({
           status: "ready",
@@ -806,13 +807,11 @@ async function mountProjectionsApp(options: MountOptions = {}) {
             id: fixture.id,
             name: fixture.name,
             canManage: fixture.canGrant,
-            fixedDistribution: false,
             kindDescriptor: {
               kind: "PROJECTION",
               label: "Projection",
               action: false,
               supportsDomainWide: true,
-              creatable: true,
               levels: [
                 { id: "USE", label: "Use" },
                 { id: "EDIT", label: "Edit" },
@@ -828,7 +827,6 @@ async function mountProjectionsApp(options: MountOptions = {}) {
               hint: null,
             },
             authorRow: { authors: [{ id: "u-1", name: "Alice" }], levelLabel: "Edit", userCount: 1 },
-            platformBuiltinRow: null,
             policies: level
               ? [{
                   policyId: policy.primaryKey,
@@ -965,6 +963,7 @@ async function mountProjectionsApp(options: MountOptions = {}) {
       entry: { path: "/ontology", renderer: "panels" },
       scheduleAdapter: null,
       releaseId: null,
+      entryPaths: [catalogUse.path, detailUse.path, "/ontology/panels/detail", "/ontology/applications/detail"],
       panelUses: [catalogUse, detailUse],
     },
   ];

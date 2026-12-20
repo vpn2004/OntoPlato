@@ -29,16 +29,6 @@ import {
   runtimeTimestampSchema,
   sessionOriginSchema,
 } from "./agent-runtime-values";
-/** Localized composer shortcut resolved from an agent's bound skills. */
-export const agentSkillShortcutSchema = z
-  .object({
-    id: z.string().min(1).max(160),
-    label: z.string().min(1).max(80),
-    prompt: z.string().min(1).max(2000),
-    promptWithLatestReport: z.string().min(1).max(2000).optional(),
-  })
-  .strict();
-
 /** Application-neutral metadata for the shell's read-only agent selector. */
 export const agentHostAgentSchema = z
   .object({
@@ -52,7 +42,9 @@ export const agentHostAgentSchema = z
     kind: runtimeKeySchema.optional(),
     workspaceBound: z.boolean().optional(),
     attachments: agentAttachmentSupportSchema,
-    shortcuts: z.array(agentSkillShortcutSchema).optional(),
+    /** Whether the agent carries the built-in report skill (`ontoplato-report`). */
+    reportSkill: z.boolean().optional(),
+    starterPrompts: z.array(z.string().trim().min(1)).optional(),
   })
   .strict();
 export const agentHostAgentListSchema = z
@@ -236,7 +228,6 @@ export const agentHostErrorSchema = z
   })
   .strict();
 export const agentHostStreamFrameSchema = runtimeStreamFrameSchema;
-export type AgentSkillShortcut = z.infer<typeof agentSkillShortcutSchema>;
 export type AgentHostAgent = z.infer<typeof agentHostAgentSchema>;
 export type AgentHostAgentList = z.infer<typeof agentHostAgentListSchema>;
 export type AgentHostRun = z.infer<typeof agentHostRunSchema>;

@@ -8,19 +8,19 @@ const { locale } = useI18n();
 
 // Product names belong to the edition, while navigation keeps the catalog's functional labels.
 const identities: Record<string, { name: string; traditional: string; english: string }> = {
-  agents: { name: "探微", traditional: "探微", english: "Analysis" },
+  agents: { name: "稷下", traditional: "稷下", english: "Stoa" },
   episteme: { name: "致知", traditional: "致知", english: "Episteme" },
   "application-gallery": { name: "南溟", traditional: "南溟", english: "Pelagos" },
   "app-builder": { name: "开物", traditional: "開物", english: "Forma" },
   "agent-builder": { name: "点睛", traditional: "點睛", english: "Nous" },
   permissions: { name: "知止", traditional: "知止", english: "Polis" },
+  "app-datagov-workbench": { name: "格物", traditional: "格物", english: "Metron" },
 };
 const identity = computed(() => identities[props.application.id]);
 const chineseName = computed(() => locale.value === "zh-TW" ? identity.value?.traditional : identity.value?.name);
-const showChinese = computed(() => locale.value.startsWith("zh"));
 const origin = ref<HTMLElement>();
-const target = shallowRef<HTMLElement | null>(null);
-const inlineHeading = computed(() => ["menu", "picker", "compact", "compact-menu"].includes(target.value?.dataset.applicationIdentityHost ?? ""));
+const targets = shallowRef<HTMLElement[]>([]);
+const navigationKinds = new Set(["menu", "picker", "compact", "compact-menu"]);
 let observer: MutationObserver | undefined;
 let workspace: HTMLElement | null = null;
 
@@ -34,11 +34,20 @@ function visibleHost(host: HTMLElement) {
   return true;
 }
 
-// Prefer the visible application menu, then the compact bar, then the current page.
+// Navigation owns the identity; welcome surfaces may repeat it, ordinary working pages do not.
 function locateHeading() {
-  const hosts = [...(workspace?.querySelectorAll<HTMLElement>("[data-application-identity-host]") ?? [])].filter(visibleHost);
-  target.value = hosts.find(host => ["menu", "picker", "compact-menu"].includes(host.dataset.applicationIdentityHost!))
-    ?? hosts.find(host => host.dataset.applicationIdentityHost === "compact") ?? hosts[0] ?? null;
+  const hosts = [...(workspace?.querySelectorAll<HTMLElement>("[data-application-identity-host]") ?? [])].filter(visibleHost)
+    .filter(host => !host.dataset.applicationIdentityFor || host.dataset.applicationIdentityFor === props.application.id);
+  const navigation = hosts.find(host => ["menu", "picker", "compact-menu"].includes(host.dataset.applicationIdentityHost!))
+    ?? hosts.find(host => host.dataset.applicationIdentityHost === "compact");
+  const content = hosts.find(host => host.dataset.applicationIdentityHost === "welcome"
+    || (props.application.id === "app-builder" && host.dataset.applicationIdentityHost === "agent-welcome"))
+    ?? (!navigation && props.application.id !== "episteme"
+      ? hosts.find(host => ["page", "detail"].includes(host.dataset.applicationIdentityHost!))
+        ?? hosts.find(host => host.dataset.applicationIdentityHost === "conversation")
+      : undefined);
+  const next = [navigation, content].filter((host): host is HTMLElement => !!host);
+  if (next.length !== targets.value.length || next.some((host, index) => host !== targets.value[index])) targets.value = next;
 }
 onMounted(() => {
   workspace = origin.value?.closest<HTMLElement>(".platform-app-body") ?? null;
@@ -49,7 +58,7 @@ onMounted(() => {
   locateHeading();
 });
 watch(() => props.application.id, async () => {
-  target.value = null;
+  targets.value = [];
   await nextTick();
   locateHeading();
 });
@@ -61,20 +70,18 @@ onBeforeUnmount(() => {
 
 <template>
   <span ref="origin" hidden />
-  <Teleport v-if="identity && target" :to="target">
-    <span class="product-application-identity" :class="{ 'inline-heading': inlineHeading }" :data-application="application.id">
-      <span class="product-identity-name">
-        <span v-if="showChinese" class="product-identity-chinese">{{ chineseName }}</span>
-        <span v-else class="product-identity-english" lang="en">{{ identity.english }}</span>
+  <template v-if="identity">
+    <Teleport v-for="target in targets" :key="target.dataset.applicationIdentityHost" :to="target">
+      <span class="product-application-identity" :class="{ 'navigation-heading': navigationKinds.has(target.dataset.applicationIdentityHost ?? ''), 'welcome-heading': ['welcome', 'agent-welcome'].includes(target.dataset.applicationIdentityHost ?? '') }" :data-application="application.id">
+        <span class="product-identity-name">
+          <span class="product-identity-chinese">{{ chineseName }}</span>
+          <span class="product-identity-english" lang="en">{{ identity.english }}</span>
+        </span>
+        <span v-if="navigationKinds.has(target.dataset.applicationIdentityHost ?? '')" class="product-identity-caption" :title="application.label">{{ application.label }}</span>
       </span>
-      <template v-if="inlineHeading">
-        <span class="product-identity-divider" aria-hidden="true" />
-        <span class="product-identity-caption" :title="application.label">{{ application.label }}</span>
-      </template>
-    </span>
-  </Teleport>
+    </Teleport>
+  </template>
 </template>
-
 <style scoped>
 .product-application-identity {
   display: inline-flex;
@@ -92,20 +99,11 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   flex: none;
 }
-.inline-heading {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  min-inline-size: 0;
-  max-inline-size: 100%;
-  gap: var(--spacing-sm);
-}
-.product-identity-divider {
-  flex: none;
-  inline-size: 1px;
-  block-size: 14px;
-  background: var(--el-border-color);
-}
+.navigation-heading { display: flex; min-inline-size: 0; max-inline-size: 100%; gap: var(--spacing-xs); }
+.product-identity-english { color: var(--el-text-color-secondary); font-size: var(--text-sm); font-weight: var(--font-medium); line-height: var(--leading-sm); }
+.welcome-heading { font-size: var(--text-3xl); line-height: var(--leading-3xl); }
+.welcome-heading .product-identity-name { gap: var(--spacing-sm); }
+.welcome-heading .product-identity-english { font-size: var(--text-title-lg); line-height: var(--leading-title-lg); }
 .product-identity-caption {
   min-inline-size: 0;
   overflow: hidden;
@@ -224,7 +222,7 @@ onBeforeUnmount(() => {
 .product-branded-shell .sdk-page-header-text:has([data-application-identity-host="page"] > .product-application-identity):has(.sdk-page-header-leading) :is(.sdk-page-header-title, .sdk-page-header-title-slot, .sdk-page-header-description) {
   grid-column: 3;
 }
-/* The agent selector is an input beneath the shared inline application heading. */
+/* The agent selector is an input beneath the two-line application identity. */
 .product-branded-shell .agent-shell:has([data-application="agents"]) .nav-head .agent-switch.head {
   min-height: 0;
   padding-inline: 0;
@@ -265,5 +263,20 @@ onBeforeUnmount(() => {
     padding-inline: var(--page-gutter);
   }
   .product-branded-shell :is(.app-menu-title, .ab-rail-head):has(.product-application-identity) { padding-inline: 0; }
+}
+</style>
+
+<style>
+.product-branded-shell :is(.shell-main, .agent-chat) > [data-application-identity-host="conversation"]:has(.product-application-identity) {
+  flex: none;
+  padding: var(--spacing-lg) var(--page-gutter);
+}
+.product-branded-shell [data-application-identity-host="welcome"]:has(.product-application-identity) {
+  display: block;
+}
+.product-branded-shell .header-text:has(> [data-application-identity-host="detail"] .product-application-identity) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
 }
 </style>

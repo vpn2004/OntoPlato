@@ -6,12 +6,14 @@ import {
   type DirectPanelPortType, panelMembersPayloadSchema,
 } from "./panel-member-values";
 import { z } from "zod";
+import { panelFilesInputSchema } from "./panel-upload";
 import { runtimeJsonObjectSchema, runtimeJsonValueSchema } from "./agent-runtime-values";
 import {
   panelMemberItemKeySchema, panelObjectRefSchema, type PanelMemberItemKey, type PanelObjectRef,
 } from "./panel-object-ref";
 import { PRODUCT_PANEL, PRODUCT_PROJECTION, platformHasChildCollection, platformObjectTypes } from "./platform-object-types";
 import { domainComponentIdSchema } from "./domain-component-runtime";
+import { componentReferenceIdSchema, componentPackageNameSchema, parseComponentReference } from "./component-reference";
 export {
   panelObjectIdentitySchema, type PanelObjectIdentity, panelMessageKeySchema,
   ontologyChildObjectTypeSchema, type OntologyChildObjectType, ontologyObjectUnionTypeSchema,
@@ -245,6 +247,8 @@ export function matchesDirectPanelValue(type: DirectPanelPortType, value: unknow
       return Array.isArray(value) && value.every(item => item !== null && matchesDirectPanelValue(type.items, item));
     case "json":
       return runtimeJsonValueSchema.safeParse(value).success;
+    case "upload-receipts":
+      return panelFilesInputSchema.safeParse(value).success;
     case "grid-layout": {
       const parsed = panelGridLayoutValueSchema.safeParse(value);
       if (!parsed.success) return false;
@@ -382,6 +386,7 @@ export function normalizeExternalPanelValue(
 ): { ok: true; value: PanelDeepLinkStateValue } | { ok: false } {
   if (value === null) return { ok: true, value: null };
   switch (type.kind) {
+    case "upload-receipts": return { ok: false };
     case "scalar": {
       if (Array.isArray(value)) return { ok: false };
       if (type.type === "string") return typeof value === "string" ? { ok: true, value } : { ok: false };
@@ -464,6 +469,7 @@ export function normalizeExternalPanelValue(
 /** The concise external form one declared state field accepts, for one-line rejection messages. */
 export function externalPanelValueExpectation(type: DirectPanelPortType): string {
   switch (type.kind) {
+    case "upload-receipts": return "a selection from an upload member";
     case "object":
       return type.objectType === "@any"
         ? "an object reference such as 'platform:ObjectType~celestial_body'"
@@ -599,6 +605,7 @@ export function normalizePanelDeepLinkState(
 
 /** A connection is valid when every value of its source type can go into the exposed target field. */
 export function panelPortAccepts(target: DirectPanelPortType, source: DirectPanelPortType): boolean {
+  if (target.kind === "upload-receipts" || source.kind === "upload-receipts") return target.kind === source.kind;
   if (target.kind === "json") return true;
   if (source.kind === "json") return false;
   if (target.kind === "object" || target.kind === "object-union") {
@@ -660,7 +667,12 @@ export function panelTemplatePlacedMemberKeys(manifest: Pick<PanelManifest, "mem
 }
 
 /** Author-registered components used directly in the panel's template/slots without being projections. */
-export const panelDeclaredComponentsSchema = z.record(key, domainComponentIdSchema);
+const templateComponentIdSchema = componentReferenceIdSchema.refine(id => {
+  const ref = parseComponentReference(id);
+  if (ref.source === "domain-component") return domainComponentIdSchema.safeParse(id).success;
+  return ref.source !== "sdk" && componentPackageNameSchema.safeParse(ref.packageName).success;
+}, "Expected an individual domain component or a component from an installed package");
+export const panelDeclaredComponentsSchema = z.record(key, templateComponentIdSchema);
 export type PanelDeclaredComponents = z.infer<typeof panelDeclaredComponentsSchema>;
 
 export const panelManifestSchema = z.object({

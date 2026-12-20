@@ -45,7 +45,7 @@ const deleteKnowledge = {
 const removed = { objects: [identity("k-1")], objectTypes: [BUSINESS_KNOWLEDGE], removed: [identity("k-1")] };
 const done = { kind: "success", data: {}, message: "Business knowledge “Refund policy” deleted", affected: removed } as const;
 
-function open(config: ProductProjection["config"] = {}) {
+function open(config: ProductProjection["config"] = {}, outcome: unknown = done) {
   const instance = createDirectPanelInstance(manifest, {
     readComponentPackage: noOperations.readComponentPackage,
     pageKey: "knowledge", url: () => "/ontology/knowledge", label: () => "Knowledge",
@@ -58,7 +58,7 @@ function open(config: ProductProjection["config"] = {}) {
       }),
     },
     expandPageComposer: noOperations.expandPageComposer, navigate: noOperations.navigate, nested: noOperations.nested,
-    confirmOperation: async ({ intentId }) => ({ decision: "confirm", response: { kind: "dispatched", intentId, outcome: done } }),
+    confirmOperation: async ({ intentId }) => ({ decision: "confirm", response: { kind: "dispatched", intentId, outcome: outcome as never } }),
     readProjection: async () => ({ ...remove, config: { ...remove.config, ...config } }),
     read: async (request) => ({ status: "ready", value: (request.operations ? { delete: deleteKnowledge } : null) as never }),
   });
@@ -87,6 +87,50 @@ it("tells the reader in the platform's message what was done to which object, an
   // Said once, where it outlasts the button: nothing beside the button repeats it.
   expect(element.querySelector(".sdk-operation-button [role=status]")).toBeNull();
   unmount();
+});
+
+it.each([
+  { code: "MANAGEMENT_FORBIDDEN", message: "你没有执行此管理操作的权限。" },
+  { code: "MEMBER_DOMAIN_ADMIN_ELSEWHERE", message: "内置域管理员不能加入其他域。" },
+])("routes non-field owner refusal ($code) to the top platform message without inline button alert", async ({ code, message }) => {
+  const refusal = { kind: "refusal", code, message } as const;
+  const { element, heard, unmount } = open({}, refusal);
+  try {
+    const button = await vi.waitFor(() => {
+      const found = element.querySelector<HTMLButtonElement>(".sdk-operation-button button");
+      if (!found || found.disabled) throw new Error("The button is not ready");
+      return found;
+    });
+    button.click();
+    await vi.waitFor(() => expect(document.querySelector(".el-message")?.textContent).toContain(refusal.message));
+    expect(heard).toEqual([refusal]);
+    expect(element.querySelector('.sdk-operation-button [role="alert"]')).toBeNull();
+  } finally {
+    unmount();
+  }
+});
+
+it("keeps a field-scoped owner refusal inline instead of sending a top platform message", async () => {
+  const refusal = {
+    kind: "refusal",
+    code: "USER_LOGIN_CODE_EXISTS",
+    message: "该登录账号已存在。",
+    errors: [{ field: "/loginCode", code: "already_exists", message: "该登录账号已存在。" }],
+  } as const;
+  const { element, heard, unmount } = open({}, refusal);
+  try {
+    const button = await vi.waitFor(() => {
+      const found = element.querySelector<HTMLButtonElement>(".sdk-operation-button button");
+      if (!found || found.disabled) throw new Error("The button is not ready");
+      return found;
+    });
+    button.click();
+    await vi.waitFor(() => expect(heard).toEqual([refusal]));
+    expect(element.querySelector('.sdk-operation-button [role="alert"]')?.textContent).toContain(refusal.message);
+    expect(document.querySelector(".el-message")).toBeNull();
+  } finally {
+    unmount();
+  }
 });
 
 it("lets go of what a write removed: the selection holding it is cleared and a checked list drops it", () => {

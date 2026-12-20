@@ -2,6 +2,8 @@ import { computed, nextTick, reactive, ref, watch } from "vue";
 import {
   mountPanel,
   panelAddress,
+  provideEntryTargets,
+  useCanOpenEntry,
   usePanelBack,
   usePanelContext,
   usePanelFormDraft,
@@ -29,6 +31,15 @@ const COPY_DIALOG_RESET = {
 const PanelDetail = {
   setup() {
     const { instance, navigate, navigateBack, notify, t, confirmLeaveUnsaved } = usePanelContext();
+    const canOpenEntry = useCanOpenEntry();
+    const canOpenProjectionDetail = computed(() => canOpenEntry(PROJECTIONS_PAGE));
+    provideEntryTargets({
+      [PANEL_TYPE]: PANEL_DETAIL_PATH,
+      [PROJECTION_TYPE]: PROJECTIONS_PAGE,
+      [APPLICATION_TYPE]: "/ontology/applications/detail",
+      [OBJECT_TYPE]: "/ontology/objects",
+      [SDK_COMPONENT_TYPE]: "/ontology/components",
+    });
     const state = instance.state;
     const values = state.values;
 
@@ -539,7 +550,7 @@ ${gridItems}
     }
 
     function openMemberProjection() {
-      if (!memberProjectionKey.value) return;
+      if (!memberProjectionKey.value || !canOpenProjectionDetail.value) return;
       void openAddress(panelAddress(PROJECTIONS_PAGE, { selected: memberProjectionKey.value }));
     }
 
@@ -758,7 +769,6 @@ ${gridItems}
         memberProjection: null,
       });
       if (createdId) {
-        notify({ kind: "success", text: t("notify.copied", { id: createdId }) });
         void openAddress(panelAddress(PANEL_DETAIL_PATH, { selected: createdId }));
       }
     }
@@ -790,7 +800,6 @@ ${gridItems}
 
     function onSaved() {
       state.set("detailMode", "view");
-      notify({ kind: "success", text: t("notify.saved") });
     }
 
     // Wire Escape and Cancel while editing so unsaved changes pass through confirmLeaveUnsaved.
@@ -852,12 +861,6 @@ ${gridItems}
       onNavigateReference(target);
     }
 
-    function onUsedByRowAction({ id, ref }) {
-      if (id === "openEntry" && ref?.primaryKey) {
-        void openAddress(ref.primaryKey);
-      }
-    }
-
     return {
       t,
       selectedKey,
@@ -911,6 +914,7 @@ ${gridItems}
       canAddPickedMember,
       addPickedMember,
       memberProjectionKey,
+      canOpenProjectionDetail,
       onChooseMemberRow,
       clearMemberProjection,
       openMemberProjection,
@@ -931,7 +935,6 @@ ${gridItems}
       openAddress,
       onNavigateReference,
       onOpenAssetGraph,
-      onUsedByRowAction,
       refresh: () => instance.refreshObjects(),
     };
   },

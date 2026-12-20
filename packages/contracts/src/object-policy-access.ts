@@ -15,6 +15,36 @@ export const objectPermissionKindSchema = z.enum([
 ]);
 export type ObjectPermissionKind = z.infer<typeof objectPermissionKindSchema>;
 
+export const objectPermissionWildcardKindSchema = z.enum([
+  "ENTRY",
+  ...objectPermissionKindSchema.options,
+]);
+export type ObjectPermissionWildcardKind = z.infer<typeof objectPermissionWildcardKindSchema>;
+
+export const objectPermissionVerbSchema = z.enum([
+  "ENTER",
+  "USE",
+  "VIEW",
+  "EDIT",
+  "EXECUTE",
+]);
+export type ObjectPermissionVerb = z.infer<typeof objectPermissionVerbSchema>;
+
+export const wildcardObjectGrantSchema = z.object({
+  kind: objectPermissionWildcardKindSchema,
+  targetKey: z.string().min(1),
+  verb: objectPermissionVerbSchema,
+}).strict();
+export type WildcardObjectGrant = z.infer<typeof wildcardObjectGrantSchema>;
+
+export const wildcardSourceRowSchema = z.object({
+  policyId: z.string().min(1),
+  roleId: z.string().nullable().optional(),
+  targetKey: z.string().min(1),
+  label: z.string(),
+}).strict();
+export type WildcardSourceRow = z.infer<typeof wildcardSourceRowSchema>;
+
 export const objectPermissionGrantScopeKindSchema = z.enum([
   "all",
   "initiated_by_self",
@@ -47,7 +77,6 @@ export const objectPermissionKindDescriptorSchema = z.object({
   levels: z.array(objectPermissionLevelOptionSchema),
   action: z.boolean(),
   supportsDomainWide: z.boolean(),
-  creatable: z.boolean(),
 }).strict();
 
 export const objectPermissionVocabularySchema = z.object({
@@ -65,7 +94,6 @@ export type ObjectPermissionVocabulary = z.infer<typeof objectPermissionVocabula
 export const objectPermissionDomainWideSummarySchema = z.object({
   supported: z.boolean(),
   enabled: z.boolean(),
-  fixedDistribution: z.boolean(),
   level: z.string().nullable().optional(),
   levelLabel: z.string().nullable().optional(),
   scope: objectPermissionGrantScopeSchema.nullable().optional(),
@@ -86,7 +114,6 @@ export const objectPermissionSummarySchema = z.object({
   kindLabel: z.string(),
   id: z.string(),
   name: z.string(),
-  fixedDistribution: z.boolean(),
   domainWide: objectPermissionDomainWideSummarySchema,
   myPermission: objectPermissionMySummarySchema,
 }).strict();
@@ -111,6 +138,20 @@ const objectPermissionAuthorRefSchema = z.object({
   name: z.string(),
 }).strict();
 
+const objectPermissionApplicationRefSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+}).strict();
+
+export const objectPermissionGrantSourceRowSchema = z.object({
+  targetKey: z.string().min(1),
+  verb: objectPermissionVerbSchema,
+  scope: objectPermissionGrantScopeSchema.nullable().optional(),
+  readOnly: z.boolean(),
+  covered: z.boolean(),
+}).strict();
+export type ObjectPermissionGrantSourceRow = z.infer<typeof objectPermissionGrantSourceRowSchema>;
+
 export const objectPermissionDomainWideRowSchema = z.object({
   supported: z.boolean(),
   enabled: z.boolean(),
@@ -121,17 +162,18 @@ export const objectPermissionDomainWideRowSchema = z.object({
   scopeLabel: z.string().nullable().optional(),
   affectedUserCount: z.number().int().min(0),
   hint: z.string().nullable().optional(),
+  grantSources: z.array(objectPermissionGrantSourceRowSchema).optional(),
 }).strict();
 
 export const objectPermissionAuthorRowSchema = z.object({
   authors: z.array(objectPermissionAuthorRefSchema),
   levelLabel: z.string(),
   userCount: z.number().int().min(0),
-}).strict();
-
-export const objectPermissionPlatformBuiltinRowSchema = z.object({
-  label: z.string(),
-  levelLabel: z.string(),
+  owner: objectPermissionAuthorRefSchema.nullable().optional(),
+  coauthors: z.array(objectPermissionAuthorRefSchema).optional(),
+  canEditCoauthors: z.boolean().optional(),
+  inheritedFromApplication: objectPermissionApplicationRefSchema.nullable().optional(),
+  inheritedAuthors: z.array(objectPermissionAuthorRefSchema).optional(),
 }).strict();
 
 export const objectPermissionPolicyGrantRowSchema = z.object({
@@ -147,6 +189,7 @@ export const objectPermissionPolicyGrantRowSchema = z.object({
   roles: z.array(objectPermissionRoleRefSchema),
   affectedUserCount: z.number().int().min(0),
   entries: z.array(objectPermissionEntryRefSchema),
+  grantSources: z.array(objectPermissionGrantSourceRowSchema).optional(),
 }).strict();
 
 export const objectPermissionCandidatePolicySchema = z.object({
@@ -167,13 +210,11 @@ export const objectPermissionDetailSchema = z.object({
   id: z.string(),
   name: z.string(),
   canManage: z.boolean(),
-  fixedDistribution: z.boolean(),
   kindDescriptor: objectPermissionKindDescriptorSchema,
   scopes: z.array(objectPermissionScopeOptionSchema),
   labels: z.record(z.string(), z.string()),
   domainWide: objectPermissionDomainWideRowSchema,
   authorRow: objectPermissionAuthorRowSchema.nullable().optional(),
-  platformBuiltinRow: objectPermissionPlatformBuiltinRowSchema.nullable().optional(),
   policies: z.array(objectPermissionPolicyGrantRowSchema),
   candidatePolicies: z.array(objectPermissionCandidatePolicySchema),
   actionTarget: objectPermissionActionTargetMetaSchema.nullable().optional(),
@@ -203,9 +244,24 @@ export const objectPermissionChangeResultSchema = z.object({
 }).strict();
 export type ObjectPermissionChangeResult = z.infer<typeof objectPermissionChangeResultSchema>;
 
+export const objectCoauthorUpdateInputSchema = z.object({
+  kind: objectPermissionKindSchema,
+  id: z.string().trim().min(1),
+  coauthorIds: z.array(z.string().trim().min(1)),
+}).strict();
+export type ObjectCoauthorUpdateInput = z.infer<typeof objectCoauthorUpdateInputSchema>;
+
+export const objectCoauthorUpdateResultSchema = z.object({
+  kind: objectPermissionKindSchema,
+  id: z.string(),
+  coauthorIds: z.array(z.string()),
+  authorRow: objectPermissionAuthorRowSchema.nullable().optional(),
+}).strict();
+export type ObjectCoauthorUpdateResult = z.infer<typeof objectCoauthorUpdateResultSchema>;
+
 export const objectPermissionDetailShape = {
   id: "platform:PermissionPolicy/ObjectPermissions",
   schema: objectPermissionDetailSchema,
   replaces: ["objectPermissions"],
-  meaning: "The authorization owner's unified object-permission detail: domain-wide setting, author/built-in rows, policy grants with impact and entry provenance, and candidate policies.",
+  meaning: "The authorization owner's unified object-permission detail: domain-wide setting, author rows, policy grants with impact and entry provenance, and candidate policies.",
 } as const;

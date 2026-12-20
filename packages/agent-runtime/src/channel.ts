@@ -15,6 +15,8 @@ import type { Scope, MessageRow } from "./store";
 import { ChannelStore } from "./channel-store";
 import { RuntimeError, safeMessage } from "./errors";
 import { PREVIEW_WRITE_FORBIDDEN, PREVIEW_CONVERSATION_WRITE_MESSAGE } from "@ontomato/contracts/execution-context";
+import { getServiceLogContext } from "@ontomato/service-logging";
+import type { EgressApprovalChannelBridge } from "./egress";
 import { runtimeLogger, runtimeDiagnostic } from "./logging";
 
 const CHANNEL_TOOL_DESCRIPTION =
@@ -104,7 +106,6 @@ export class AgentChannel {
   readonly facts: ChannelStore;
   /** PI returns the same queued object; preserve its receipt identity in the event sink. */
   private listeners = new Map<string, Set<Listener>>();
-  private handoffListeners = new Map<string, Set<Listener>>();
   private chains = new Map<string, { credential: AgentCredential; executions: Set<string> }>();
   /** Conversation-scoped active page view; changes only on a new human page action or session/domain deletion. */
   private sessionPresentationViews = new Map<string, string>();
@@ -203,10 +204,19 @@ export class AgentChannel {
     const executions = this.chains.get(this.chainKey(channel))?.executions;
     if (!executions) return;
     const sealed: SealedCancellation[] = [];
+    const idleParents = new Map<string, AgentSessionRef>();
     for (const id of executions) {
       const entry = (await this.facts.task(scope.domainId, id))!;
+      const parent = entry.intent.channel.requestedBy;
+      if (parent && !executions.has(parent.runId)) idleParents.set(parent.runId, parent.session);
       sealed.push(await this.runtime.locked(entry.scope, entry.intent.session.sessionId,
         () => this.sealCancellation(entry.scope, entry.intent.id)));
+    }
+    // A delegator may have finished its turn while its children were still running.
+    // Close its return path without cancelling already settled work at the provider.
+    for (const [id, session] of idleParents) {
+      const parentScope = this.scope(session, scope.domainId);
+      await this.runtime.locked(parentScope, session.sessionId, () => this.sealCancellation(parentScope, id));
     }
     await this.cancelSealed(sealed);
   }
@@ -232,11 +242,9 @@ export class AgentChannel {
         if (entryDomainId === domainId) map.delete(key);
       }
     }
-    for (const map of [this.listeners, this.handoffListeners]) {
-      for (const key of [...map.keys()]) {
-        const [scope] = JSON.parse(key) as [Scope];
-        if (scope.domainId === domainId) map.delete(key);
-      }
+    for (const key of [...this.listeners.keys()]) {
+      const [scope] = JSON.parse(key) as [Scope];
+      if (scope.domainId === domainId) this.listeners.delete(key);
     }
   }
   constructor(readonly runtime: AgentRuntime) { this.facts = new ChannelStore(runtime.store); }
@@ -289,7 +297,6 @@ export class AgentChannel {
     return action === "read" ? value : agentProviderAcknowledgementSchema.parse(value);
   }
   private emitChange(scope: Scope, sessionId: string) { for (const listener of this.listeners.get(JSON.stringify([scope,sessionId])) ?? []) listener(); }
-  inputHandedOff(scope: Scope, sessionId: string) { for (const listener of this.handoffListeners.get(JSON.stringify([scope,sessionId])) ?? []) listener(); }
   private async announce(intent: AgentRunIntent) {
     const domain=intent.channel.actor.domainId;
     const sessions=new Map<string,AgentSessionRef>();
@@ -309,16 +316,21 @@ export class AgentChannel {
     set.add(listener); this.listeners.set(id, set);
     return () => { set.delete(listener); if (!set.size) this.listeners.delete(id); };
   }
-  subscribeInputHandoff(scope: Scope, sessionId: string, listener: Listener) {
-    const id = JSON.stringify([scope,sessionId]), set = this.handoffListeners.get(id) ?? new Set<Listener>();
-    set.add(listener); this.handoffListeners.set(id, set);
-    return () => { set.delete(listener); if (!set.size) this.handoffListeners.delete(id); };
-  }
   async request(scope: Scope, sessionId: string, runId: string, channel: AgentRunContext, input: AgentInput, language: string, context: AgentRunIntent["context"] | undefined, credential: AgentCredential, inheritedExecutionUserId?:string|null, presentationBinding?: PresentationBinding) {
     if (scope.domainId !== channel.actor.domainId || this.provider(channel.agent.providerId).hostId !== scope.hostId)
       throw new RuntimeError(403, "CROSS_DOMAIN", "Agent identity and target must belong to the current domain and provider");
     await this.refusePreviewWrite(scope, sessionId, channel.authority);
     if (input.role === "notification" && input.kind === "agent-answer" && input.replyTo) {
+      const egressHandled = await this.runtime.egressApprovals.tryHandleUserAnswer({
+        scope,
+        sessionId,
+        inputId: runId,
+        questionId: input.replyTo,
+        selectedOption: input.selectedOption,
+        respondentUserId: getServiceLogContext().userId ?? null,
+        sessionRef: { providerId: channel.agent.providerId, sessionId },
+      });
+      if (egressHandled) return egressHandled;
       const question = await this.facts.question(scope.domainId,input.replyTo);
       if (question.recipient === "user") return this.answerUserQuestion(scope,sessionId,runId,channel,input,credential,presentationBinding);
     }
@@ -413,6 +425,97 @@ export class AgentChannel {
     }
     return { notice, replayed, pendingQuestions: await this.facts.pendingQuestions(scope, sessionId) };
   }
+  /** Bridge used by sandbox egress approvals to publish prompts and display-only settlement notices. */
+  egressApprovalBridge(): EgressApprovalChannelBridge {
+    return {
+      publishQuestion: async ({
+        questionId,
+        recipientScope,
+        recipientSessionId,
+        rootRunId,
+        source,
+        message,
+        defaultAssumption,
+        options,
+      }) => {
+        const question: AgentNotification = {
+          role: "notification",
+          kind: "agent-question",
+          recipient: "user",
+          source,
+          content: message,
+          defaultAssumption,
+          options,
+          timestamp: Date.now(),
+        };
+        await this.runtime.locked(recipientScope, recipientSessionId, async () => {
+          await this.facts.receive(recipientScope, recipientSessionId, question, {
+            id: questionId,
+            outputRunId: rootRunId,
+          });
+        });
+        await this.runtime.questionsChanged(recipientScope, recipientSessionId);
+        this.emitChange(recipientScope, recipientSessionId);
+      },
+      publishSettlementNotice: async ({ noticeId, recipientScope, recipientSessionId, questionId, content }) => {
+        let replayed = false;
+        const notice = await this.runtime.locked(recipientScope, recipientSessionId, async () => {
+          await this.runtime.store.session(recipientScope, recipientSessionId);
+          const previous = await this.facts.receipt(recipientScope, noticeId);
+          if (previous) {
+            replayed = true;
+            return {
+              id: previous.id,
+              runId: previous.runId,
+              messageSeq: previous.messageSeq,
+              contextSeq: previous.contextSeq,
+              message: previous.message,
+            };
+          }
+          const message: AgentNotification = {
+            role: "notification",
+            kind: "session-notice",
+            source: { kind: "external" },
+            replyTo: questionId,
+            content,
+            timestamp: Date.now(),
+          };
+          return this.facts.recordDisplayNotice(recipientScope, recipientSessionId, message, noticeId);
+        });
+        if (!replayed) {
+          await this.runtime.questionsChanged(recipientScope, recipientSessionId);
+          this.emitChange(recipientScope, recipientSessionId);
+        }
+        return {
+          notice,
+          pendingQuestions: await this.facts.pendingQuestions(recipientScope, recipientSessionId),
+        };
+      },
+      findSettlementNotice: async (recipientScope, noticeId, questionId) => {
+        const previous = await this.facts.receipt(recipientScope, noticeId);
+        if (
+          !previous ||
+          previous.message.role !== "notification" ||
+          previous.message.kind !== "session-notice" ||
+          previous.message.replyTo !== questionId
+        ) {
+          return null;
+        }
+        const question = await this.facts.receipt(recipientScope, questionId);
+        return {
+          notice: {
+            id: previous.id,
+            runId: previous.runId,
+            messageSeq: previous.messageSeq,
+            contextSeq: previous.contextSeq,
+            message: previous.message,
+          },
+          pendingQuestions: await this.facts.pendingQuestions(recipientScope, previous.sessionId),
+          originRunId: question?.runId ?? previous.id,
+        };
+      },
+    };
+  }
   /** Store once in the human conversation, then deliver to the questioning conversation (reusing the one row when they are the same session). */
   private async answerUserQuestion(scope: Scope, sessionId: string, inputId: string, channel: AgentRunContext, input: AgentNotification, credential: AgentCredential, presentationBinding?: PresentationBinding) {
     const question = await this.facts.userQuestion(scope.domainId,input.replyTo!);
@@ -504,6 +607,7 @@ export class AgentChannel {
       const inherited = intent.channel.authority;
       if (inherited.executionKind === "preview" && authority.executionKind !== "preview") throw new RuntimeError(403,"PREVIEW_EXECUTION_FORBIDDEN","A provider cannot change preview authority to live");
       if (inherited.classNames.length && (!authority.classNames.length || authority.classNames.some(name => !inherited.classNames.includes(name)))) throw new RuntimeError(403,"SCOPE_EXPANDED","A provider cannot expand the delegated class scope");
+      if (inherited.knowledgeSpaceIds?.length && (!authority.knowledgeSpaceIds?.length || authority.knowledgeSpaceIds.some(id => !inherited.knowledgeSpaceIds!.includes(id)))) throw new RuntimeError(403,"SCOPE_EXPANDED","A provider cannot expand the delegated knowledge scope");
       const previous = await this.facts.latestOrNull(scope, intent.session.sessionId, intent.id);
       if (previous && previous.channel.authority.executionKind !== authority.executionKind)
         throw new RuntimeError(403,"CONVERSATION_EXECUTION_KIND_CHANGED","A provider cannot change a conversation's execution identity");
@@ -677,8 +781,10 @@ export class AgentChannel {
       const previous = web ? null : resultRecipientRunId
         ? await this.facts.intent(scope,resultRecipientRunId)
         : latest;
-      const sendingRun=input.role === "notification" && "session" in input.source ? await this.facts.intent(this.scope(input.source.session,scope.domainId),input.source.runId) : null;
-      if(sendingRun?.cancelled || (previous?.cancelled && !requestedBy && !external)) {
+      const sendingRun = input.role === "notification" && input.kind !== "agent-result" && "session" in input.source
+        ? await this.facts.intent(this.scope(input.source.session, scope.domainId), input.source.runId)
+        : null;
+      if (sendingRun?.cancelled || (previous?.cancelled && !requestedBy && !external)) {
         const received = await receive();
         if (userAnswer && isHumanPageActionInput(input)) {
           this.refreshPresentationView(scope.domainId, target, userAnswer.channel, userAnswer.presentationBinding);
@@ -863,7 +969,8 @@ export class AgentChannel {
       ? { status: intent.status, settled: true, files: [] }
       : agentDeliverySchema.parse(await this.callback(intent, "read"));
     if (delivery.status === "running" || delivery.status === "starting" || !delivery.settled) return;
-    if (parent && !(intent.cancelled && intent.cancelMode!=="model")) {
+    // A cancelled child still owes its result to the delegating run unless that run was stopped too.
+    if (parent && !(await this.facts.intent(this.scope(parent.session, scope.domainId), parent.runId)).cancelled) {
       await this.mapDeliveredFiles(scope, intent, delivery.files);
       const reason = delivery.status !== "completed" && intent.error ? ` (${intent.error})` : "";
       await this.deliver(parent.session, intent.channel.actor, {
@@ -908,13 +1015,15 @@ export class AgentChannel {
     return { role:"user", timestamp:message.timestamp,
       content:`[Agent notification: ${JSON.stringify({kind:message.kind,source:message.source,replyTo:message.replyTo,selectedOption:message.selectedOption,answerId:message.answerId,outcome:message.outcome})}]\n${content}${message.defaultAssumption ? `\nDefault assumption: ${message.defaultAssumption}` : ""}${fact}` };
   }
+  /**
+   * What ends a wait: anything the runtime has received for this run, whether or not the engine has taken it in yet.
+   * An engine that cannot steer takes it only in the next turn, which needs this wait to end first.
+   */
   private async waitInterruption(scope: Scope, run: RuntimeRun) {
     const inputs = new Map<string, AgentInput>();
-    const inFlight = this.runtime.inputInFlight(scope, run.id);
-    const handedOff = new Set(inFlight.map(input => input.id));
     for (const row of await this.facts.pending(scope, run.sessionId, undefined, run.id))
-      if (handedOff.has(row.id)) inputs.set(row.id, row.message as AgentInput);
-    for (const input of inFlight) inputs.set(input.id, input.message as AgentInput);
+      inputs.set(row.id, row.message as AgentInput);
+    for (const input of this.runtime.inputInFlight(scope, run.id)) inputs.set(input.id, input.message as AgentInput);
     for (const [id, message] of inputs) {
       if (message.role === "notification" && "session" in message.source) {
         const taskId = message.source.runId;
@@ -937,7 +1046,6 @@ export class AgentChannel {
     let wake: () => void = () => {};
     let changed = new Promise<void>(resolve => { wake = resolve; });
     const unsubscribe = this.subscribe(scope, run.sessionId, () => wake());
-    const unsubscribeHandoff = this.subscribeInputHandoff(scope, run.sessionId, () => wake());
     const aborted = new Promise<never>((_resolve, reject) => {
       if (signal?.aborted) reject(signal.reason);
       else signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
@@ -952,7 +1060,6 @@ export class AgentChannel {
       }
     } finally {
       unsubscribe();
-      unsubscribeHandoff();
     }
   }
   tool(scope: Scope, run: RuntimeRun): PlatformTool {
@@ -1079,11 +1186,7 @@ export class AgentChannel {
   async stopModel(scope:Scope,runId:string) {
     const intent=await this.facts.intent(scope,runId);
     const children=await this.runtime.locked(scope,intent.session.sessionId,async()=>{
-      const current=await this.facts.intent(scope,runId);current.cancelled=true;current.cancelMode="model";
-      this.dropRunInitialPage(current);
-      if(current.status==="starting") current.status="cancelled";
-      await this.facts.closePending(scope,current.session.sessionId,current.id);
-      await this.facts.update(scope,current);
+      const { intent: current } = await this.sealCancellation(scope, runId, "model");
       return this.facts.children(scope.domainId,{session:current.session,runId});
     });
     const stopped=await Promise.allSettled(children.map(child=>this.cancel(child.scope,child.intent)));
@@ -1092,17 +1195,22 @@ export class AgentChannel {
     const failures=stopped.flatMap(result=>result.status==="rejected"?[result.reason]:[]);
     if(failures.length) throw new AggregateError(failures,"Delegated execution cancellation failed");
   }
-  private async sealCancellation(scope: Scope, id: string): Promise<SealedCancellation> {
+  private async sealCancellation(scope: Scope, id: string, mode?: "model"): Promise<SealedCancellation> {
     const current = await this.facts.intent(scope, id);
-    this.dropRunInitialPage(current);
     const wasStarting = current.status === "starting";
-    const cancelHost = !wasStarting
+    // A terminal run may still be settling at its provider. Only a released one is history.
+    const settled = !wasStarting && current.status !== "running"
+      && !this.chains.get(this.chainKey(current.channel))?.executions.has(id);
+    const cancelHost = !settled && !wasStarting && mode !== "model"
       && (current.status !== "cancelled" || current.cancelMode === "model")
       && await this.facts.hasRun(scope, current.id);
     current.cancelled = true;
-    current.cancelMode = undefined;
-    await this.facts.closePending(scope, current.session.sessionId, current.id);
-    if (wasStarting) current.status = "cancelled";
+    if (!settled) {
+      this.dropRunInitialPage(current);
+      current.cancelMode = mode;
+      await this.facts.closePending(scope, current.session.sessionId, current.id);
+      if (wasStarting) current.status = "cancelled";
+    }
     await this.facts.update(scope, current);
     return { scope, intent: current, cancelHost, wasStarting };
   }

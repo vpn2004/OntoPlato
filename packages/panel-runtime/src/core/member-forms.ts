@@ -17,6 +17,7 @@ import type { PanelMemberContext } from "./member";
 import type { ProductProjection } from "@ontomato/contracts/product-panels";
 import { PlatformObjectRefusal, type PlatformObjectRefusalDetail } from "./platform-objects";
 import type { PanelOwnerOperationDescriptor } from "@ontomato/contracts/panel-operations";
+import type { PanelOperationReceiptTone } from "@ontomato/contracts/panel-agent";
 import type { FormSubmitOverride } from "./forms";
 import type { MemberOperationsState } from "./member-operations";
 import { serializeActionParamValue } from "./operation-input-schema";
@@ -49,6 +50,7 @@ export interface FormSaveResult {
   readonly data?: RuntimeJsonObject;
   readonly secretGenerated?: boolean;
   readonly message?: string;
+  readonly tone?: PanelOperationReceiptTone;
 }
 
 /** What an owner form asks of where it reads and saves. */
@@ -100,7 +102,7 @@ export function formSave(
 /** A datum the owner did not answer with a value: no permission, or the reason it could not be read. */
 export class MemberDataUnavailable extends Error {
   constructor(readonly state: Exclude<MemberDataState, { status: "ready" }>) {
-    super(state.status === "error" ? state.message : state.status);
+    super(state.status === "error" ? (state.error.message ?? state.error.code) : state.status);
     this.name = "MemberDataUnavailable";
   }
 }
@@ -416,6 +418,20 @@ function structuredRefusalProblems(details: RuntimeJsonObject | undefined): Plat
 
 export class FormSaveCancelled extends Error {}
 
+const formSurfacedErrorKey = Symbol.for("ontomato.panelRuntime.formSurfacedError");
+
+/** Marks an error already rendered on a form or top toast by `ObjectForm` so wrapping triggers do not render it twice. */
+export function markFormSurfacedError(error: unknown): void {
+  if (error !== null && typeof error === "object") {
+    Reflect.set(error, formSurfacedErrorKey, true);
+  }
+}
+
+/** Whether `ObjectForm` has already surfaced this error to the reader. */
+export function isFormSurfacedError(error: unknown): boolean {
+  return error !== null && typeof error === "object" && Reflect.get(error, formSurfacedErrorKey) === true;
+}
+
 export function resolveFormSaveAnswer(
   answer: { readonly decision: "confirm" | "cancel"; readonly response?: import("@ontomato/contracts/panel-agent").PanelHumanOperationDispatchResponse },
   target: PanelFormTarget,
@@ -428,7 +444,12 @@ export function resolveFormSaveAnswer(
   const outcome = response.outcome;
   if (outcome === null) throw new Error("Whether the owner saved is not known");
   if (outcome.kind === "success") {
-    const receipt = { data: outcome.data, message: outcome.message, ...(outcome.secretGenerated && { secretGenerated: true }) };
+    const receipt = {
+      data: outcome.data,
+      message: outcome.message,
+      ...(outcome.tone !== undefined && { tone: outcome.tone }),
+      ...(outcome.secretGenerated && { secretGenerated: true }),
+    };
     if (target.kind === "object") return { primaryKey: target.primaryKey, ...receipt };
     const { created } = outcome;
     const primaryKey = created && (objectType === null || created.objectType === objectType) ? created.primaryKey : null;
@@ -437,7 +458,9 @@ export function resolveFormSaveAnswer(
   if (outcome.kind === "refusal" || outcome.kind === "failure") {
     // Structured problem lists are carried explicitly on `outcome.details.problems`, never synthesized from plain field errors.
     const details = structuredRefusalProblems(outcome.details);
-    throw new PlatformObjectRefusal(outcome.message, fieldMessages(outcome.errors), undefined, outcome.savedFields, details);
+    throw new PlatformObjectRefusal(
+      outcome.message, fieldMessages(outcome.errors), undefined, outcome.savedFields, details, outcome.code, outcome.error,
+    );
   }
   if (outcome.kind === "batch") throw new Error("A form's save is one call, not a batch");
   throw new Error(outcome.message);

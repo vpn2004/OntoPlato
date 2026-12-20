@@ -164,6 +164,10 @@ const inlineRowFieldGridColumns = computed(() => {
  * admits null, and otherwise the empty text, which the owner refuses as it refuses any time it does not accept.
  */
 const setTime = (typed: string) => set(typed === "" && admitsNull(props.field.valueSchema) ? null : typed);
+const clearSelect = () => {
+  if (admitsNull(props.field.valueSchema)) set(null);
+  else controls.remove(props.path);
+};
 const setString = (index: number, next: string) => set(rows.value.map((row, at) => (at === index ? next : row)));
 /**
  * An avatar, as the platform's avatars are chosen and stored (an agent's `icon`): one of its icons on one of its swatches,
@@ -261,7 +265,7 @@ function setFrequency(next: FrequencyDraft) {
       :required="field.required"
       :disabled="off"
       @change="set"
-      @clear="controls.remove(path)"
+      @clear="clearSelect"
     ></form-select-choices>
     <form-choice-matrix
       v-else-if="control.kind === 'choice-matrix'"
@@ -313,7 +317,7 @@ function setFrequency(next: FrequencyDraft) {
       class="sdk-form-code-files"
       :model-value="codeFiles"
       :disabled="off"
-      :read-only="field.readOnly"
+      :read-only="off"
       @update:model-value="setCodeFiles"
     ></file-bundle-editor>
     <form-localized-text v-else-if="control.kind === 'localized-text'" :field="field" :path="path" :disabled="off"></form-localized-text>

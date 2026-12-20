@@ -15,7 +15,7 @@ Read this page to verify the running version, inspect service and run logs, back
 
 To synchronize configuration between different domains on the **same ontology service instance** (for example, exporting from a production domain to a test domain for governance and publishing back to production after acceptance), or to roll a target domain's configuration back to an earlier state from a backup, use `skills/en/ontoplato-domain-config/SKILL.md` in this repository.
 
-The configuration package (format 4; format 3 packages exported by 5.0 still import, with no derived user attribute definitions) covers a fixed set of 21 domain governance tables: raw ontology definitions, actions, packaged functions, published MetricViews and their preset parameter groups, business knowledge and existing vectors, organization tree and positions, members and assignments, roles and permission policies, row/column rules, management operation and entry grants, organization sharing scopes, permission user attributes, and derived user attribute definitions (workflow-generated metrics along with their preset parameter groups and dedicated functions, plus functions registered by product operations, are excluded by default; these retained assets in the target domain remain untouched on import). Underlying databases, business data, data source connections, model configurations, agents, external MCP servers, domain custom skills, task triggers, and user history are not included in the package and must be managed and backed up separately.
+The configuration package (format v5; imports accept v5 only—export a new package after upgrading) covers a fixed set of 22 domain governance tables: raw ontology definitions, actions, packaged functions, published MetricViews and their preset parameter groups, business knowledge and existing vectors, organization tree and positions, members and assignments, roles and permission policies, row/column rules, management operation and entry grants, organization sharing scopes, permission user attributes and derived user attribute definitions, and platform rail defaults, plus the domain's sandbox egress policy (workflow-generated metrics along with their preset parameter groups and dedicated functions, plus functions registered by product operations, are excluded by default; these retained assets in the target domain remain untouched on import). Underlying databases, business data, data source connections, model configurations, agents, external MCP servers, domain custom skills, task triggers, and user history are not included in the package and must be managed and backed up separately.
 
 ### Publish an accepted domain configuration
 
@@ -43,14 +43,15 @@ You must use a backup file generated from the **same domain** (cross-service or 
 
    ```bash
    python3 prepare-env.py .env
-   docker compose pull
+   docker compose pull --policy always
    python3 prepare-env.py .env --sandbox-preflight
    docker compose up -d --wait
    ```
 
+   - The template uses `pull_policy: missing`, so plain `docker compose pull` can skip images already cached locally. Use `--policy always` for manual updates, especially for mutable tags such as `dev`, `rc`, and `latest`; retain the same Compose overlays and project name as the running deployment.
    - `prepare-env.py .env` generates values only for newly added runtime secrets without overwriting existing secrets in `.env`.
    - `agent-runtime` checks the host sandbox policy on every startup; after updating images or changing host policy, always run `--sandbox-preflight` to refresh policy files before `up`.
-4. **Verify**: once `docker compose up -d --wait` returns, open the original access address, confirm as `superAdmin` under **Super Admin Console → System monitoring** that the version has switched, then verify sign-in, permissions, and common queries with a business account (health checks passing do not replace functional verification).
+4. **Verify**: once `docker compose up -d --wait` returns, open the original access address, confirm as `superAdmin` under **Super Admin Console → System monitoring** that both the version and build ID have switched, and check the actual image digest used by every application container. A tag name or healthy process does not prove that all containers loaded the same build. Once they agree, verify sign-in, permissions, and common queries with a business account (health checks passing do not replace functional verification).
 
 If the current instance still has legacy schedules (`platform_task` / `trigger_def`) and needs to move to unified task triggers, run the one-time cutover in [Upgrade existing schedules to unified task triggers](platform-schedules-upgrade.md) before starting the new stack.
 

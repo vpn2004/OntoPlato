@@ -4,6 +4,7 @@ import static io.ontomato.dataengine.service.authorization.AuthorizationTypes.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.ontomato.dataengine.config.ControllerConst;
+import io.ontomato.dataengine.applications.ApplicationShareLinks;
 import io.ontomato.dataengine.panelreads.WorkbenchPanelRead;
 import io.ontomato.dataengine.service.identity.SaTokenIdentityService;
 import io.ontomato.dataengine.service.sys.impl.MemberPrincipalDirectory;
@@ -39,7 +40,7 @@ import org.springframework.web.server.ResponseStatusException;
 public final class ObjectAuthorizationController {
     public static final String DECIDE_BATCH = "/authorization/objects/decide-batch";
     public static final String READ_RANGES = "/authorization/objects/read-ranges";
-    private static final Set<Kind> CATALOGUE_KINDS = Set.of(Kind.PANEL, Kind.PROJECTION, Kind.AGENT);
+    private static final Set<Kind> CATALOGUE_KINDS = Set.of(Kind.PANEL, Kind.PROJECTION, Kind.COMPONENT, Kind.AGENT);
     public static final String FIRST_PUBLICATION = "/authorization/objects/first-publication";
     public static final String FIRST_PUBLICATION_OPTIONS = "/authorization/objects/first-publication-options";
     public static final String SKILL_EDITOR_ACCESS = "/authorization/objects/skill-editor-access";
@@ -49,7 +50,7 @@ public final class ObjectAuthorizationController {
     public static final String DETAIL = "/authorization/objects/detail";
     public static final String CHANGE = "/authorization/objects/change";
 
-    public record DecisionInput(ObjectTarget target, Verb verb, OwnerFacts ownerFacts, Kind create) {}
+    public record DecisionInput(ObjectTarget target, Verb verb, OwnerFacts ownerFacts, Kind save) {}
     public record BatchInput(List<DecisionInput> requests) {}
     public record BatchResult(List<Decision> decisions) {}
     public record RangesInput(Kind kind, Set<Verb> verbs) {}
@@ -67,23 +68,27 @@ public final class ObjectAuthorizationController {
     private final AuthorizationService authorization;
     private final AuthorizationPolicies policies;
     private final ObjectPermissionService objectPermissions;
+    private final ApplicationShareLinks shares;
 
     public ObjectAuthorizationController(WorkbenchServiceAuthentication workbench, SaTokenIdentityService identity,
             AuthorizationService authorization, AuthorizationPolicies policies,
-            ObjectPermissionService objectPermissions) {
+            ObjectPermissionService objectPermissions, ApplicationShareLinks shares) {
         this.workbench = workbench;
         this.identity = identity;
         this.authorization = authorization;
         this.policies = policies;
         this.objectPermissions = objectPermissions;
+        this.shares = shares;
     }
 
     @PostMapping(DECIDE_BATCH)
     public BatchResult decideBatch(HttpServletRequest request, @RequestBody BatchInput input) {
-        var actor = actor(request);
+        var share = request.getHeader(ApplicationShareLinks.HEADER) == null ? null : shares.resolve(request);
+        var actor = share == null ? actor(request) : share.subject().identity();
         if (input.requests() == null) throw badRequest("A requests array is required.");
         var operations = input.requests().stream().map(item -> operation(actor, item)).toList();
-        return new BatchResult(authorization.decideBatch(authorization.resolveSubject(actor), operations));
+        var subject = share == null ? authorization.resolveSubject(actor) : share.subject();
+        return new BatchResult(authorization.decideBatch(subject, operations));
     }
 
     @Owned
@@ -181,7 +186,7 @@ public final class ObjectAuthorizationController {
         if ("draft".equals(input.agentTarget())) {
             if (input.target() != null || input.ownerFacts() != null)
                 throw badRequest("A draft skill editor access check cannot include an object target or owner facts.");
-            operation = new Create(Kind.AGENT);
+            operation = io.ontomato.dataengine.service.authorization.ObjectSave.request(Kind.AGENT);
         } else {
             if (input.target() == null || input.target().kind() != Kind.AGENT || !input.agentTarget().equals(input.target().id()))
                 throw badRequest("An existing agentTarget must identify the same AGENT object target.");
@@ -252,11 +257,11 @@ public final class ObjectAuthorizationController {
 
     private static Request operation(VerifiedIdentity actor, DecisionInput item) {
         if (item == null) throw badRequest("An object operation is required.");
-        if (item.create() != null) {
-            if (item.target() != null || item.verb() != null || item.ownerFacts() != null)
-                throw badRequest("A create operation cannot include an object target, verb or owner facts.");
-            AuthorizationPolicies.requireCreateDecision(item.create());
-            return new Create(item.create());
+        if (item.save() != null) {
+            if (item.target() != null || item.verb() != null || item.ownerFacts() != null
+                    || item.save() == Kind.ENTRY || item.save() == Kind.SKILL)
+                throw badRequest("A save request needs a grantable object kind without target or verb.");
+            return io.ontomato.dataengine.service.authorization.ObjectSave.request(item.save());
         }
         requireFacts(actor, item.target(), item.ownerFacts());
         AuthorizationPolicies.requireObjectDecision(item.target().kind(), item.target().id(), item.verb());

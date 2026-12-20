@@ -23,6 +23,9 @@ import org.springframework.web.server.ResponseStatusException;
 /** All returned facts pass the ordinary ontology query engine; the index is disposable. */
 @Service
 public class EpistemeReadService {
+    @org.springframework.beans.factory.annotation.Autowired private EpistemeSpaceAccess spaceAccess;
+    @org.springframework.beans.factory.annotation.Autowired private EpistemeAuthority authority;
+    @org.springframework.beans.factory.annotation.Autowired private EpistemeSchema schema;
     private final OntologyQueryService ontology;
     private final EmbeddingService embedding;
     private final JdbcTemplate jdbc;
@@ -46,6 +49,7 @@ public class EpistemeReadService {
     }
 
     public JSONArray query(QueryAccessService.Access access, String kind, JSONObject condition, int limit) {
+        if (spaceAccess != null) condition = spaceAccess.resolveCondition(access.user(), kind, condition);
         String type = "episteme_" + kind;
         var fields = EpistemeSchema.TABLES.get(type);
         if (fields == null || limit < 1 || limit > 10000) throw new IllegalArgumentException("Invalid knowledge query");
@@ -66,6 +70,22 @@ public class EpistemeReadService {
         if (result.getBooleanValue("truncated") || page.getBooleanValue("truncated"))
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "Knowledge scope is incomplete");
         var rows = page.getJSONArray("answer");
+        if ("document_relation".equals(kind)) {
+            var visible = new JSONArray();
+            for (Object value : rows) {
+                var row = JSONObject.from(value);
+                try {
+                    one(access, "space", row.getString("space_id"));
+                    var source = one(access, "document", row.getString("document_id"));
+                    var target = one(access, "document", row.getString("target_document_id"));
+                    if (java.util.Objects.equals(source.getString("space_id"), row.getString("space_id"))
+                        && java.util.Objects.equals(target.getString("space_id"), row.getString("space_id"))) visible.add(row);
+                } catch (ResponseStatusException denied) {
+                    if (denied.getStatusCode().value() != 403 && denied.getStatusCode().value() != 404) throw denied;
+                }
+            }
+            return visible;
+        }
         if (List.of("source", "subscription").contains(kind)) {
             var visible = new JSONArray();
             for (Object value : rows) {
@@ -103,33 +123,108 @@ public class EpistemeReadService {
             return visible;
         }
         if (List.of("qa", "article", "evaluation", "evaluation_run", "feedback", "proposal").contains(kind)) {
-            var visible = new JSONArray();
-            for (Object value : rows) {
-                var row = JSONObject.from(value);
-                if ("qa".equals(kind) && row.getString("fact_sources_json") != null && !"[]".equals(row.getString("fact_sources_json"))
-                    && !access.user().getId().equals(row.getString("created_by"))) continue;
-                var sources = "feedback".equals(kind) ? JSONArray.of(JSONObject.of("passage_id", row.get("passage_id"), "document_id", row.get("document_id")))
-                    : row.getString("sources_json") == null ? new JSONArray() : JSONArray.parseArray(row.getString("sources_json"));
-                boolean allowed = true;
-                for (Object source : sources) {
-                    var evidence = JSONObject.from(source);
-                    try {
-                        if ("feedback".equals(kind) && row.getString("qa_id") != null)
-                            one(access, "qa", row.getString("qa_id"));
-                        else {
-                            one(access, "passage", evidence.getString("passage_id"));
-                            one(access, "document", evidence.getString("document_id"));
-                        }
-                    } catch (ResponseStatusException denied) {
-                        if (denied.getStatusCode().value() != 403 && denied.getStatusCode().value() != 404) throw denied;
-                        allowed = false; break;
-                    }
-                }
-                if (allowed) visible.add(row);
-            }
-            return visible;
+            return readableRecords(access, kind, rows);
         }
         return rows;
+    }
+
+    /** Revalidate distinct sources per request, without retaining grants across requests. */
+    private JSONArray readableRecords(QueryAccessService.Access access, String kind, JSONArray rows) {
+        var candidates = new LinkedHashMap<JSONObject, JSONArray>();
+        var passageIds = new HashSet<String>();
+        var documentIds = new HashSet<String>();
+        var questionIds = new HashSet<String>();
+        for (Object value : rows) {
+            var row = JSONObject.from(value);
+            if ("qa".equals(kind) && row.getString("fact_sources_json") != null && !"[]".equals(row.getString("fact_sources_json"))
+                && !access.user().getId().equals(row.getString("created_by"))) continue;
+            if ("feedback".equals(kind) && row.getString("qa_id") != null) {
+                questionIds.add(row.getString("qa_id"));
+                candidates.put(row, new JSONArray());
+                continue;
+            }
+            var sources = "feedback".equals(kind)
+                ? JSONArray.of(JSONObject.of("passage_id", row.get("passage_id"), "document_id", row.get("document_id")))
+                : row.getString("sources_json") == null ? new JSONArray() : JSONArray.parseArray(row.getString("sources_json"));
+            candidates.put(row, sources);
+            for (Object source : sources) {
+                var evidence = JSONObject.from(source);
+                if (evidence.getString("passage_id") != null) passageIds.add(evidence.getString("passage_id"));
+                if (evidence.getString("document_id") != null) documentIds.add(evidence.getString("document_id"));
+            }
+        }
+        var readablePassages = readableRecordSourceIds(access, "passage", passageIds);
+        var readableDocuments = readableRecordSourceIds(access, "document", documentIds);
+        var readableQuestions = readableRecordSourceIds(access, "qa", questionIds);
+        var deletedDocuments = new HashSet<String>();
+        var missingDocuments = new HashSet<>(documentIds);
+        missingDocuments.removeAll(readableDocuments);
+        if (spaceAccess != null && access.grant() == null && !missingDocuments.isEmpty()) {
+            try {
+                for (Object value : deletedDocuments(access, in("id", new ArrayList<>(missingDocuments)), false))
+                    deletedDocuments.add(JSONObject.from(value).getString("id"));
+            } catch (ResponseStatusException denied) {
+                if (denied.getStatusCode().value() != 403 && denied.getStatusCode().value() != 404) throw denied;
+            }
+        }
+        var deletedPassages = deletedDocuments.isEmpty() ? Set.<String>of()
+            : readableDeletedPassageIds(access, deletedDocuments, passageIds);
+        var visible = new JSONArray();
+        for (var entry : candidates.entrySet()) {
+            var row = entry.getKey();
+            if ("feedback".equals(kind) && row.getString("qa_id") != null) {
+                if (readableQuestions.contains(row.getString("qa_id"))) visible.add(row);
+                continue;
+            }
+            boolean allowed = true;
+            var deletedSources = new HashSet<String>();
+            for (Object source : entry.getValue()) {
+                var evidence = JSONObject.from(source);
+                if (deletedDocuments.contains(evidence.getString("document_id")) && deletedPassages.contains(evidence.getString("passage_id"))) {
+                    deletedSources.add(evidence.getString("document_id"));
+                    continue;
+                }
+                if (!readablePassages.contains(evidence.getString("passage_id"))
+                        || !readableDocuments.contains(evidence.getString("document_id"))) {
+                    allowed = false;
+                    break;
+                }
+            }
+            if (allowed) {
+                if (!deletedSources.isEmpty()) row.put("deleted_source_ids", deletedSources);
+                visible.add(row);
+            }
+        }
+        return visible;
+    }
+
+    /** Validate original passage field/row access without making deleted evidence available to retrieval. */
+    Set<String> readableDeletedPassageIds(QueryAccessService.Access access, Set<String> documentIds, Set<String> passageIds) {
+        var scoped = spaceAccess.deletedMetadataAccess(access, false);
+        var permission = scoped.permission();
+        permission.getRequiredRowPermissions().put("episteme_passage", in("document_id", new ArrayList<>(documentIds)));
+        var sourceAccess = new QueryAccessService.Access(scoped.user(), permission, scoped.grant(), scoped.credential(), scoped.expiresAt(),
+            scoped.classNames(), scoped.target(), scoped.executionUserId(), scoped.initiatorUserId(), scoped.originSessionToken());
+        return readableRecordSourceIds(sourceAccess, "passage", passageIds);
+    }
+
+    private Set<String> readableRecordSourceIds(QueryAccessService.Access access, String kind, Set<String> ids) {
+        var readable = new HashSet<String>();
+        var distinct = new ArrayList<>(ids);
+        for (int offset = 0; offset < distinct.size(); offset += 250) {
+            try {
+                for (Object value : query(access, kind, in("id", distinct.subList(offset, Math.min(offset + 250, distinct.size()))), 250))
+                    readable.add(JSONObject.from(value).getString("id"));
+            } catch (ResponseStatusException denied) {
+                if (denied.getStatusCode().value() != 403 && denied.getStatusCode().value() != 404) throw denied;
+            }
+        }
+        return readable;
+    }
+
+    /** Reads only document metadata; deleted source files and passages remain inaccessible. */
+    public JSONArray deletedDocuments(QueryAccessService.Access access, JSONObject condition, boolean managersOnly) {
+        return query(spaceAccess.deletedMetadataAccess(access, managersOnly), "document", condition, 10000);
     }
 
     public JSONObject one(QueryAccessService.Access access, String kind, String id) {
@@ -163,6 +258,29 @@ public class EpistemeReadService {
             "term", names.contains("episteme_term"), "search", names.containsAll(List.of("episteme_document", "episteme_passage")),
             "qa", names.contains("episteme_qa"), "article", names.contains("episteme_article"), "evaluation", names.contains("episteme_evaluation"),
             "objectKnowledge", names.containsAll(List.of("episteme_document", "episteme_passage", "episteme_mention", "episteme_assertion")));
+    }
+
+    /** Readable knowledge space choices for the caller, formatted as panel form select options. */
+    public List<JSONObject> readableSpaceOptions(String domainId, String userId) {
+        if (!schema.isInstalled(domainId)) return List.of();
+        var access = authority.access(new QueryAccessService.GrantUser(userId, domainId));
+        var classes = (List<?>) ontology.rule(access).get("classDef");
+        boolean readable = classes != null && classes.stream()
+            .map(JSONObject::from)
+            .anyMatch(item -> "episteme_space".equals(item.getString("className")));
+        if (!readable) return List.of();
+        var options = new ArrayList<JSONObject>();
+        for (Object value : query(access, "space", null, 10000)) {
+            var row = JSONObject.from(value);
+            var option = new JSONObject();
+            option.put("value", row.getString("id"));
+            option.put("label", row.getString("title"));
+            option.put("description", null);
+            option.put("disabled", false);
+            option.put("disabledReason", null);
+            options.add(option);
+        }
+        return options;
     }
 
     /** Only readable terms in model-eligible spaces can inform natural-language queries. */
@@ -224,6 +342,7 @@ public class EpistemeReadService {
     public List<JSONObject> candidates(QueryAccessService.Access access, String text) {
         if (text == null || text.length() > 4_000_000) throw new IllegalArgumentException("Invalid candidate text");
         var result = new ArrayList<JSONObject>();
+        var identifiers = new HashSet<String>();
         for (Object item : (List<?>) ontology.rule(access).get("classDef")) {
             var definition = JSONObject.from(item);
             String type = definition.getString("className");
@@ -246,12 +365,34 @@ public class EpistemeReadService {
                 var row = JSONObject.from(value);
                 for (String field : java.util.stream.Stream.concat(java.util.stream.Stream.of("id"), names.stream()).toList()) {
                     String alias = row.getString(field);
-                    if (alias != null && alias.length() >= 2 && text.contains(alias))
-                        result.add(JSONObject.of("text", alias, "target_kind", "object", "target_class", type, "target_id", row.getString("id")));
+                    // Bare numeric identifiers in financial tables are not evidence of an ontology object.
+                    // Explicit space terms remain available for intentionally numeric aliases.
+                    if (alias != null && alias.length() >= 2 && !alias.matches("[\\p{N}\\s.,+%/-]+")
+                        && !genericObjectLabel(alias) && EpistemeExtraction.mentionOffset(text, alias, 0) >= 0) {
+                        var candidate = JSONObject.of("text", alias, "target_kind", "object", "target_class", type, "target_id", row.getString("id"));
+                        result.add(candidate);
+                        if (List.of("id", "account", "code").contains(field)) identifiers.add(candidateIdentity(candidate));
+                    }
                 }
             }
         }
+        var targets = new HashMap<String, Set<String>>();
+        for (var candidate : result) targets.computeIfAbsent(candidate.getString("text"), ignored -> new HashSet<>())
+            .add(candidate.getString("target_class") + "\0" + candidate.getString("target_id"));
+        // Highly ambiguous names require an explicit curated term; IDs and codes remain usable.
+        result.removeIf(candidate -> targets.get(candidate.getString("text")).size() > 8 && !identifiers.contains(candidateIdentity(candidate)));
         return result;
+    }
+
+    private static String candidateIdentity(JSONObject candidate) {
+        return candidate.getString("text") + "\0" + candidate.getString("target_class") + "\0" + candidate.getString("target_id");
+    }
+
+    private static boolean genericObjectLabel(String alias) {
+        // Status/category values need a curated space term before they can identify an object.
+        return Set.of("在职", "离职", "离校", "退休", "正常", "异常", "启用", "停用", "是", "否", "其他", "未知",
+            "active", "inactive", "enabled", "disabled", "normal", "unknown", "other", "yes", "no")
+            .contains(alias.strip().toLowerCase(java.util.Locale.ROOT));
     }
 
     public List<JSONObject> objectTypes(QueryAccessService.Access access) {
@@ -329,18 +470,25 @@ public class EpistemeReadService {
         var result = new ArrayList<JSONObject>();
         for (var type : objectTypes(access)) {
             String name = type.getString("name"), primary = type.getString("primaryKey");
-            var ids = mounted.getOrDefault(name, Set.of());
-            var field = JSONObject.of("variable", "member", "field", primary, "function", "count", "distinct", true, "as", "total");
-            var root = queryObject(0, "member", name, primary, null);
-            var rows = businessRows(access, JSONObject.of("objects", List.of(root)), JSONArray.of(field), 1);
-            int total = rows.isEmpty() ? 0 : rows.getJSONObject(0).getIntValue("total");
-            int covered = 0;
-            if (!ids.isEmpty()) {
-                root.put("conditions", JSONObject.of("properties", in(primary, List.copyOf(ids))));
-                var matched = businessRows(access, JSONObject.of("objects", List.of(root)), JSONArray.of(field), 1);
-                if (!matched.isEmpty()) covered = matched.getJSONObject(0).getIntValue("total");
+            try {
+                var ids = mounted.getOrDefault(name, Set.of());
+                var field = JSONObject.of("variable", "member", "field", primary, "function", "count", "distinct", true, "as", "total");
+                var root = queryObject(0, "member", name, primary, null);
+                var rows = businessRows(access, JSONObject.of("objects", List.of(root)), JSONArray.of(field), 1);
+                int total = rows.isEmpty() ? 0 : rows.getJSONObject(0).getIntValue("total");
+                int covered = 0;
+                if (!ids.isEmpty()) {
+                    root.put("conditions", JSONObject.of("properties", in(primary, List.copyOf(ids))));
+                    var matched = businessRows(access, JSONObject.of("objects", List.of(root)), JSONArray.of(field), 1);
+                    if (!matched.isEmpty()) covered = matched.getJSONObject(0).getIntValue("total");
+                }
+                result.add(JSONObject.of("className", name, "label", type.get("label"), "covered", covered, "total", total, "status", "ok"));
+            } catch (RuntimeException error) {
+                var failure = io.ontomato.dataengine.service.impl.LiveInstanceGraph.classifyClassFailure(error);
+                if ("CLASS_READ_FAILED".equals(failure.reasonCode())) throw error;
+                result.add(JSONObject.of("className", name, "label", type.get("label"), "covered", null, "total", null,
+                    "status", failure.status(), "reasonCode", failure.reasonCode()));
             }
-            result.add(JSONObject.of("className", name, "label", type.get("label"), "covered", covered, "total", total));
         }
         return result;
     }
@@ -492,60 +640,114 @@ public class EpistemeReadService {
             passages.addAll(filteredPassages(access, JSONObject.of("space_id", space, "state", state, "version_scope", "all")));
         var docs = new HashMap<String, JSONObject>();
         for (String state : List.of("active", "offline", "draft")) docs.putAll(documentsForSearch(access, space, state));
-        docs.values().forEach(this::requireEgress);
-        return index(access, space, passages, true);
+        return index(access, space, passages, docs.values().stream().filter(this::modelEligible)
+            .map(doc -> doc.getString("id")).collect(java.util.stream.Collectors.toSet()));
     }
 
     public Map<String, Object> updateIndex(QueryAccessService.Access access, String documentId) {
         var document = one(access, "document", documentId);
-        requireEgress(document);
         String space = document.getString("space_id");
         return index(access, space, passages(access, space, null, null).stream()
-            .filter(passage -> documentId.equals(passage.getString("document_id"))).toList(), false);
+            .filter(passage -> documentId.equals(passage.getString("document_id"))).toList(),
+            modelEligible(document) ? Set.of(documentId) : Set.of());
+    }
+
+    public Map<String, Object> indexStatus(QueryAccessService.Access access, String space) {
+        one(access, "space", space);
+        var passages = filteredPassages(access, JSONObject.of("space_id", space)).stream()
+            .filter(EpistemeReadService::searchable).toList();
+        var eligibleDocuments = documentsForSearch(access, space, "active").values().stream().filter(this::modelEligible)
+            .map(doc -> doc.getString("id")).collect(java.util.stream.Collectors.toSet());
+        var eligible = passages.stream().filter(row -> eligibleDocuments.contains(row.getString("document_id"))).toList();
+        var selection = embedding.selection(access.user().getDomainId());
+        String table = EpistemeSchema.table(access.user().getDomainId(), "episteme_index");
+        var exists = jdbc.queryForObject("SELECT to_regclass(?) IS NOT NULL", Boolean.class, table);
+        List<Map<String, Object>> generations = !Boolean.TRUE.equals(exists) || passages.isEmpty() ? List.of()
+            : jdbc.queryForList("SELECT model_ref,dimensions,COUNT(*) AS passages FROM " + table
+                + " WHERE id=ANY(?) GROUP BY model_ref,dimensions", new org.springframework.jdbc.support.SqlArrayValue("text", passages.stream().map(row -> row.getString("id")).toArray()));
+        long indexed = !Boolean.TRUE.equals(exists) || eligible.isEmpty() ? 0 : jdbc.queryForObject(
+            "SELECT COUNT(*) FROM " + table + " WHERE id=ANY(?) AND model_ref=? AND embedding IS NOT NULL", Long.class,
+            new org.springframework.jdbc.support.SqlArrayValue("text", eligible.stream().map(row -> row.getString("id")).toArray()), selection.getModelId());
+        return Map.of("model", selection.getModelId(), "passages", passages.size(), "indexed", indexed,
+            "eligible", eligible.size(), "blockedByPolicy", passages.size() - eligible.size(),
+            "needsRebuild", indexed < eligible.size(), "generations", generations,
+            "scopeLimited", passages.size() >= 10000);
     }
 
     public Map<String, Object> indexVersion(QueryAccessService.Access access, String documentId, String versionId) {
         var document = one(access, "document", documentId);
         var version = one(access, "version", versionId);
         if (!documentId.equals(version.getString("document_id"))) throw new IllegalArgumentException("Version belongs to another document");
-        requireEgress(document);
         var passages = query(access, "passage", and(eq("version_id", versionId), eq("parse_revision", version.get("parse_revision"))), 10000)
             .stream().map(JSONObject::from).toList();
-        return index(access, document.getString("space_id"), passages, false);
+        return index(access, document.getString("space_id"), passages, modelEligible(document) ? Set.of(documentId) : Set.of());
     }
 
-    private Map<String, Object> index(QueryAccessService.Access access, String space, List<JSONObject> passages, boolean replace) {
-        if (embeddingBatchSize < 1 || embeddingBatchSize > 64) throw new IllegalArgumentException("Embedding batch size must be between 1 and 64");
-        var generation = embedding.selection(access.user().getDomainId());
-        var vectors = new ArrayList<float[]>();
-        for (int start = 0; start < passages.size(); start += embeddingBatchSize) {
-            var end = Math.min(start + embeddingBatchSize, passages.size());
-            vectors.addAll(embedding.embedAll(generation, passages.subList(start, end).stream().map(row -> row.getString("text")).toList(), access.user().getDomainId()));
+    private boolean modelEligible(JSONObject document) {
+        try {
+            requireEgress(document);
+            return true;
+        } catch (ResponseStatusException denied) {
+            if (denied.getStatusCode() != HttpStatus.FORBIDDEN) throw denied;
+            return false;
         }
-        String table = EpistemeSchema.table(access.user().getDomainId(), "episteme_index");
+    }
+
+    private static String indexText(JSONObject passage) {
+        return passage.getString("retrieval_text") == null ? passage.getString("text") : passage.getString("retrieval_text");
+    }
+
+    private static boolean searchable(JSONObject passage) {
+        return !"false".equals(passage.getString("retrieval_enabled")) && !"parent".equals(passage.getString("kind"));
+    }
+
+    private Map<String, Object> index(QueryAccessService.Access access, String space, List<JSONObject> source, Set<String> modelDocuments) {
+        if (embeddingBatchSize < 1 || embeddingBatchSize > 64) throw new IllegalArgumentException("Embedding batch size must be between 1 and 64");
+        var passages = source.stream().filter(EpistemeReadService::searchable).toList();
+        var embeddable = passages.stream().filter(row -> modelDocuments.contains(row.getString("document_id"))).toList();
+        String domain = access.user().getDomainId();
+        var generation = embeddable.isEmpty() ? null : embedding.selection(domain);
+        var vectors = new HashMap<String, float[]>();
+        if (generation != null) {
+            for (int start = 0; start < embeddable.size(); start += embeddingBatchSize) {
+                var batch = embeddable.subList(start, Math.min(start + embeddingBatchSize, embeddable.size()));
+                // Recheck all documents about to leave the owner boundary, including changes during a rebuild.
+                batch.stream().map(row -> row.getString("document_id")).distinct()
+                    .forEach(id -> requireEgress(one(access, "document", id)));
+                var embedded = embedding.embedAll(generation, batch.stream().map(EpistemeReadService::indexText).toList(), domain);
+                for (int i = 0; i < batch.size(); i++) vectors.put(batch.get(i).getString("id"), embedded.get(i));
+            }
+            if (!generation.equals(embedding.selection(domain)))
+                throw new IllegalStateException("Embedding model changed before the index could be saved");
+        }
+        String table = EpistemeSchema.table(domain, "episteme_index");
         jdbc.execute("CREATE EXTENSION IF NOT EXISTS vector");
         jdbc.execute("CREATE TABLE IF NOT EXISTS " + table + " (id text PRIMARY KEY,space_id text NOT NULL,version_id text NOT NULL,lexical tsvector NOT NULL,embedding vector,model_ref text,dimensions integer)");
         boolean onnSqlite = jdbc.getDataSource() instanceof io.ontomato.dataengine.core.db.onn.OnnCoreSqliteDataSource;
+        if (!onnSqlite) {
+            jdbc.execute("CREATE INDEX IF NOT EXISTS episteme_index_lexical ON " + table + " USING gin (lexical)");
+        }
+        jdbc.execute("CREATE INDEX IF NOT EXISTS episteme_index_generation ON " + table + " (space_id, model_ref, dimensions, version_id)");
+        var values = new ArrayList<Object[]>();
+        for (var row : passages) {
+            var vector = vectors.get(row.getString("id"));
+            values.add(new Object[] { row.getString("id"), space, row.getString("version_id"), tokenize(indexText(row)),
+                vector == null ? null : (onnSqlite ? com.alibaba.fastjson2.JSON.toJSONString(vector) : new com.pgvector.PGvector(vector)),
+                vector == null ? null : generation.getModelId(),
+                vector == null ? null : vector.length });
+        }
         var tx = new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource()));
-        tx.execute(status -> {
-            if (replace) jdbc.update("DELETE FROM " + table + " WHERE space_id=?", space);
-            for (int i = 0; i < passages.size(); i++) {
-                var row = passages.get(i); var vector = vectors.get(i);
-                if (onnSqlite) {
-                    jdbc.update("INSERT INTO " + table + " (id,space_id,version_id,lexical,embedding,model_ref,dimensions) VALUES (?,?,?,?,?,?,?)"
-                        + " ON CONFLICT(id) DO UPDATE SET lexical=EXCLUDED.lexical,embedding=EXCLUDED.embedding,model_ref=EXCLUDED.model_ref,dimensions=EXCLUDED.dimensions",
-                        row.getString("id"), space, row.getString("version_id"), tokenize(row.getString("text")),
-                        com.alibaba.fastjson2.JSON.toJSONString(vector), generation.getModelId(), vector.length);
-                } else {
-                    jdbc.update("INSERT INTO " + table + " (id,space_id,version_id,lexical,embedding,model_ref,dimensions) VALUES (?,?,?,to_tsvector('simple',?),?::vector,?,?)"
-                        + " ON CONFLICT(id) DO UPDATE SET lexical=EXCLUDED.lexical,embedding=EXCLUDED.embedding,model_ref=EXCLUDED.model_ref,dimensions=EXCLUDED.dimensions",
-                        row.getString("id"), space, row.getString("version_id"), tokenize(row.getString("text")),
-                        new com.pgvector.PGvector(vector), generation.getModelId(), vector.length);
-                }
+        tx.executeWithoutResult(status -> {
+            if (!values.isEmpty()) {
+                String insertSql = onnSqlite
+                    ? "INSERT INTO " + table + " (id,space_id,version_id,lexical,embedding,model_ref,dimensions) VALUES (?,?,?,?,?,?,?)"
+                        + " ON CONFLICT(id) DO UPDATE SET space_id=EXCLUDED.space_id,lexical=EXCLUDED.lexical,embedding=EXCLUDED.embedding,model_ref=EXCLUDED.model_ref,dimensions=EXCLUDED.dimensions"
+                    : "INSERT INTO " + table + " (id,space_id,version_id,lexical,embedding,model_ref,dimensions) VALUES (?,?,?,to_tsvector('simple',?),?::vector,?,?)"
+                        + " ON CONFLICT(id) DO UPDATE SET space_id=EXCLUDED.space_id,lexical=EXCLUDED.lexical,embedding=EXCLUDED.embedding,model_ref=EXCLUDED.model_ref,dimensions=EXCLUDED.dimensions";
+                jdbc.batchUpdate(insertSql, values);
             }
-            return null;
         });
-        return Map.of("passages", passages.size(), "model", generation.getModelId());
+        return Map.of("passages", passages.size(), "model", generation == null ? "" : generation.getModelId());
     }
 
     /** Application-side CJK unigrams/bigrams work without PostgreSQL tokenizer extensions. */
@@ -667,7 +869,7 @@ public class EpistemeReadService {
         String state = input.getString("state"); if (state == null) state = "active";
         var passages = filteredPassages(access, input);
         if (passages.isEmpty()) return new JSONArray();
-        var ids = passages.stream().map(row -> row.getString("id")).toList();
+        var ids = passages.stream().filter(EpistemeReadService::searchable).map(row -> row.getString("id")).toList();
         String table = EpistemeSchema.table(access.user().getDomainId(), "episteme_index");
         String mode = input.getString("mode"); if (mode == null) mode = "hybrid";
         if (!Set.of("keyword", "vector", "hybrid").contains(mode)) throw new IllegalArgumentException("Invalid search mode");
@@ -678,8 +880,8 @@ public class EpistemeReadService {
             var cleanTerms = java.util.Arrays.stream(terms).map(term -> term.replaceAll("[^\\p{L}\\p{N}_]", "")).filter(term -> !term.isBlank()).distinct().toList();
             if (!cleanTerms.isEmpty()) {
                 if (onnSqlite) {
-                    var lexRows = jdbc.queryForList("SELECT id, lexical FROM " + table + " WHERE space_id=? AND id = ANY(?)",
-                        space, new org.springframework.jdbc.support.SqlArrayValue("text", ids.toArray()));
+                    var lexRows = jdbc.queryForList("SELECT id, lexical FROM " + table + " WHERE id = ANY(?)",
+                        new org.springframework.jdbc.support.SqlArrayValue("text", ids.toArray()));
                     var scored = new ArrayList<Map.Entry<String, Integer>>();
                     for (var lr : lexRows) {
                         String lex = lr.get("lexical") == null ? "" : String.valueOf(lr.get("lexical"));
@@ -693,31 +895,40 @@ public class EpistemeReadService {
                     addRanks(scores, scored.stream().limit(250).map(Map.Entry::getKey).toList());
                 } else {
                     String tsquery = String.join(" | ", cleanTerms);
-                    addRanks(scores, jdbc.queryForList("SELECT id FROM " + table + " WHERE space_id=? AND id = ANY(?) AND lexical @@ to_tsquery('simple',?) ORDER BY ts_rank(lexical,to_tsquery('simple',?)) DESC,id LIMIT 250",
-                        String.class, space, new org.springframework.jdbc.support.SqlArrayValue("text", ids.toArray()), tsquery, tsquery));
+                    addRanks(scores, jdbc.queryForList("SELECT id FROM " + table + " WHERE id = ANY(?) AND lexical @@ to_tsquery('simple',?) ORDER BY ts_rank(lexical,to_tsquery('simple',?)) DESC,id LIMIT 250",
+                        String.class, new org.springframework.jdbc.support.SqlArrayValue("text", ids.toArray()), tsquery, tsquery));
                 }
             }
         }
         if (!"keyword".equals(mode)) {
-            documentsForSearch(access, space, state).values().forEach(this::requireEgress);
-            var generation = embedding.selection(access.user().getDomainId());
-            float[] vector = embedding.embedding(query, access.user().getDomainId());
-            if (onnSqlite) {
-                var vecRows = jdbc.queryForList("SELECT id, embedding FROM " + table + " WHERE space_id=? AND id=ANY(?) AND dimensions=? AND model_ref=?",
-                    space, new org.springframework.jdbc.support.SqlArrayValue("text", ids.toArray()), vector.length, generation.getModelId());
-                var scored = new ArrayList<Map.Entry<String, Double>>();
-                for (var vr : vecRows) {
-                    float[] candidate = io.ontomato.dataengine.vector.backend.VectorClassPaths.parseVectorText(
-                        vr.get("embedding") == null ? null : String.valueOf(vr.get("embedding")));
-                    if (candidate != null && candidate.length == vector.length) {
-                        scored.add(Map.entry(String.valueOf(vr.get("id")), cosineSimilarity(vector, candidate)));
+            var eligible = documentsForSearch(access, space, state).values().stream().filter(this::modelEligible)
+                .map(doc -> doc.getString("id")).collect(java.util.stream.Collectors.toSet());
+            var vectorIds = passages.stream().filter(EpistemeReadService::searchable).filter(row -> eligible.contains(row.getString("document_id")))
+                .map(row -> row.getString("id")).toArray();
+            if (vectorIds.length > 0) {
+                var generation = embedding.selection(access.user().getDomainId());
+                float[] vector = embedding.embedWith(generation, query, access.user().getDomainId());
+                int count = jdbc.queryForObject("SELECT COUNT(*) FROM " + table + " WHERE id=ANY(?) AND dimensions=? AND model_ref=?", Integer.class,
+                    new org.springframework.jdbc.support.SqlArrayValue("text", vectorIds), vector.length, generation.getModelId());
+                if (count < vectorIds.length) throw new io.ontomato.dataengine.service.agent.AgentHttpException(409,
+                    "EPISTEME_VECTOR_UNAVAILABLE", "The selected embedding model requires an index rebuild");
+                if (onnSqlite) {
+                    var vecRows = jdbc.queryForList("SELECT id, embedding FROM " + table + " WHERE id=ANY(?) AND dimensions=? AND model_ref=?",
+                        new org.springframework.jdbc.support.SqlArrayValue("text", vectorIds), vector.length, generation.getModelId());
+                    var scored = new ArrayList<Map.Entry<String, Double>>();
+                    for (var vr : vecRows) {
+                        float[] candidate = io.ontomato.dataengine.vector.backend.VectorClassPaths.parseVectorText(
+                            vr.get("embedding") == null ? null : String.valueOf(vr.get("embedding")));
+                        if (candidate != null && candidate.length == vector.length) {
+                            scored.add(Map.entry(String.valueOf(vr.get("id")), cosineSimilarity(vector, candidate)));
+                        }
                     }
+                    scored.sort((a, b) -> { int c = Double.compare(b.getValue(), a.getValue()); return c != 0 ? c : a.getKey().compareTo(b.getKey()); });
+                    addRanks(scores, scored.stream().limit(250).map(Map.Entry::getKey).toList());
+                } else {
+                    addRanks(scores, jdbc.queryForList("SELECT id FROM " + table + " WHERE id=ANY(?) AND dimensions=" + vector.length + " AND model_ref=? ORDER BY embedding <=> ?::vector,id LIMIT 250",
+                        String.class, new org.springframework.jdbc.support.SqlArrayValue("text", vectorIds), generation.getModelId(), new com.pgvector.PGvector(vector)));
                 }
-                scored.sort((a, b) -> { int c = Double.compare(b.getValue(), a.getValue()); return c != 0 ? c : a.getKey().compareTo(b.getKey()); });
-                addRanks(scores, scored.stream().limit(250).map(Map.Entry::getKey).toList());
-            } else {
-                addRanks(scores, jdbc.queryForList("SELECT id FROM " + table + " WHERE space_id=? AND id=ANY(?) AND dimensions=? AND model_ref=? ORDER BY embedding <=> ?::vector,id LIMIT 250",
-                    String.class, space, new org.springframework.jdbc.support.SqlArrayValue("text", ids.toArray()), vector.length, generation.getModelId(), new com.pgvector.PGvector(vector)));
             }
         }
         var result = new JSONArray();

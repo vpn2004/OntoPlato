@@ -116,6 +116,7 @@
   }
 
   .db-graph-canvas {
+    position: relative;
     display: flex;
     flex-direction: column;
     grid-column: 1;
@@ -587,6 +588,23 @@
       overflow: visible;
     }
   }
+  .db-class-filter-row {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+    min-width: 0;
+  }
+  .db-model-scope {
+    width: 112px;
+    flex: 0 0 112px;
+  }
+  .db-graph-class-picker {
+    min-width: 0;
+    flex: 1;
+  }
+  .db-graph-class-picker > .sdk-panel-member {
+    width: 100%;
+  }
 </style>
 <div id="app">
   <section ref="rootRef" class="db-root">
@@ -594,7 +612,7 @@
     <div v-if="isGraphMode" class="db-probe" aria-hidden="true">
       <projection slot="classNamesProbe"></projection>
     </div>
-    <div v-if="isTableMode" class="db-probe" aria-hidden="true">
+    <div v-if="isTableMode && !selectedClassKey" class="db-probe" aria-hidden="true">
       <projection slot="classCatalogProbe"></projection>
     </div>
     <div v-if="isTableMode && selectedClassKey" class="db-probe" aria-hidden="true">
@@ -602,9 +620,13 @@
       <projection slot="detailBinding"></projection>
     </div>
 
-    <page-header :title="t('db.title')" :description="t('db.description')">
+    <div v-if="isTableMode && selectedClassKey && dataSource === 'business'" class="db-probe" aria-hidden="true">
+      <projection slot="selectedClassType"></projection>
+    </div>
+
+    <page-header class="db-page-header" :title="t('db.title')" :description="t('db.description')">
       <template #actions>
-        <div v-if="isGraphMode && (graphStatsLabel || graphDrawingLabel)" class="db-graph-stats-bar">
+      <div v-if="isGraphMode && (graphStatsLabel || graphDrawingLabel)" class="db-graph-stats-bar">
           <span v-if="graphStatsLabel" data-graph-stats-summary>{{ graphStatsLabel }}</span>
           <span v-if="graphDrawingLabel" class="db-graph-progress-pill" data-graph-drawing-progress>
             {{ graphDrawingLabel }}
@@ -652,6 +674,7 @@
           </sdk-popover>
         </div>
         <segmented-control
+          class="db-view-switch"
           state="viewMode"
           default-value="graph"
           :options="viewModeOptions"
@@ -664,12 +687,16 @@
     <div v-if="isGraphMode" class="db-graph-workspace">
       <div class="db-graph-stage">
         <div class="db-graph-canvas">
-          <projection slot="instanceGraph"></projection>
+          <segmented-control v-if="dataSource === 'business'" floating class="db-canvas-tabs" :model-value="modelLayer" :options="modelLayerOptions" :aria-label="t('db.modelLayer.label')" @update:model-value="setModelLayer"></segmented-control>
+          <projection :key="`${dataSource}:${modelLayer}`" slot="instanceGraph"></projection>
         </div>
 
         <aside class="db-inspector" :aria-label="t('db.nodeAttributes')" data-graph-inspector>
           <div class="db-inspector-search">
-            <projection slot="graphSearchClassPicker"></projection>
+            <div class="db-class-filter-row">
+
+              <div class="db-graph-class-picker"><projection slot="graphSearchClassPicker"></projection></div>
+            </div>
             <sdk-input
               v-model="graphQueryInput"
               class="db-graph-search-input"
@@ -794,10 +821,19 @@
                 <code class="db-detail-key" :title="selectedNode?.primaryKey">{{ selectedNode?.primaryKey }}</code>
               </div>
               <div class="db-detail-head-actions">
-                <sdk-button v-if="nodeDetailPath" text size="small" class="db-object-view-entry" @click="openSelectedNodeDetail">
+                <entry-link
+                  v-if="nodeDetailPath"
+                  appearance="button"
+                  button-type="text"
+                  button-size="small"
+                  class="db-object-view-entry"
+                  :to="nodeDetailPath"
+                  hide-when-unavailable
+                  @navigate="openSelectedNodeDetail"
+                >
                   <svg class="db-btn-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>
                   <span>{{ t("db.viewFullDetail") }}</span>
-                </sdk-button>
+                </entry-link>
                 <sdk-button
                   text
                   size="small"
@@ -851,6 +887,9 @@
           @clear-filters="onListClearFilters"
         >
           <template #filters>
+            <sdk-select v-if="dataSource === 'business'" class="db-model-scope" :model-value="modelLayer" :aria-label="t('db.modelLayer.label')" @update:model-value="setModelLayer">
+                <sdk-option v-for="option in modelLayerOptions" :key="option.value" :value="option.value" :label="option.label"></sdk-option>
+              </sdk-select>
             <div class="db-table-class-picker">
               <projection slot="classPicker"></projection>
             </div>
@@ -899,6 +938,9 @@
         </projection>
         <template v-else>
           <div class="db-table-fallback-bar">
+            <sdk-select v-if="dataSource === 'business'" class="db-model-scope" :model-value="modelLayer" :aria-label="t('db.modelLayer.label')" @update:model-value="setModelLayer">
+                <sdk-option v-for="option in modelLayerOptions" :key="option.value" :value="option.value" :label="option.label"></sdk-option>
+              </sdk-select>
             <div class="db-table-class-picker">
               <projection slot="classPicker"></projection>
             </div>
@@ -1019,9 +1061,9 @@
         </div>
         <div class="db-dialog-extras">
           <projection slot="clearDetailPanel" @done="onDetailPanelCleared"></projection>
-          <sdk-button text type="primary" @click="openPanelsDirectory">
+          <entry-link appearance="button" button-type="text" to="/ontology/panels" hide-when-unavailable @navigate="openPanelsDirectory">
             {{ t("db.managePanels") }}
-          </sdk-button>
+          </entry-link>
         </div>
       </div>
     </sdk-dialog>

@@ -13,9 +13,13 @@ const ensureCatalogMock = vi.fn(async () => {});
 const ensureApplicationMock = vi.fn();
 const catalogApplications = ref<Array<Record<string, unknown>>>([]);
 
-vi.mock("@ontomato/panel-runtime", () => ({
-  resolveApplicationEntry: (query: { path?: string }) => resolveApplicationEntryMock(query),
-}));
+vi.mock("@ontomato/panel-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@ontomato/panel-runtime")>();
+  return {
+    ...actual,
+    resolveApplicationEntry: (query: { path?: string }) => resolveApplicationEntryMock(query),
+  };
+});
 vi.mock("../catalog", () => ({
   useApplicationCatalog: () => ({
     ensureCatalog: ensureCatalogMock,
@@ -77,7 +81,7 @@ afterEach(() => {
 
 describe("entry resolution failure handling", () => {
   it("keeps an unknown address in place on an entry read failure instead of redirecting to another application", async () => {
-    resolveApplicationEntryMock.mockRejectedValue(new Error("entry service unavailable"));
+    resolveApplicationEntryMock.mockRejectedValue(new ApiRequestError("upstream connect error or disconnect/reset before headers", 503));
     const router = routerWithGuards();
 
     await router.push("/broken-entry");
@@ -85,7 +89,10 @@ describe("entry resolution failure handling", () => {
 
     expect(router.currentRoute.value.path).toBe("/broken-entry");
     expect(router.currentRoute.value.name).toBe(platformRoutes.unknown.name);
-    expect(entryResolutionFailureFor("/broken-entry")).toContain("entry service unavailable");
+    // The scoped failure is the structured body: the upstream diagnostic stays in collapsed detail, never the headline.
+    const failure = entryResolutionFailureFor("/broken-entry");
+    expect(failure).toMatchObject({ code: "ENTRY_RESOLUTION_FAILED", detail: "upstream connect error or disconnect/reset before headers" });
+    expect(failure?.message).toBeUndefined();
     expect(console.error).toHaveBeenCalled();
 
     const view = mount(EntryResolutionFailure, {
@@ -93,11 +100,18 @@ describe("entry resolution failure handling", () => {
         plugins: [router, createI18n({
           legacy: false,
           locale: "en",
-          messages: { en: { platform: { entryReadFailed: "The entry for this address could not be read" } } },
+          messages: { en: { platform: {
+            entryReadFailed: "The entry for this address could not be read",
+            errorGenericFallback: "The request failed. Try again later.",
+          } } },
         })],
       },
     });
-    expect(view.get("[role=alert]").text()).toContain("entry service unavailable");
+    expect(view.get("[role=alert]").text()).toBe("The request failed. Try again later.");
+    expect(view.get("[role=alert]").text()).not.toContain("upstream connect error");
+    expect(view.find("[data-error-detail-body]").exists()).toBe(false);
+    await view.get("[data-error-details-toggle]").trigger("click");
+    expect(view.get("[data-error-detail-body]").text()).toContain("upstream connect error or disconnect/reset before headers");
     view.unmount();
   });
 
@@ -117,7 +131,7 @@ describe("entry resolution failure handling", () => {
     const router = routerWithGuards();
     await router.push("/late-entry");
     await router.isReady();
-    expect(entryResolutionFailureFor("/late-entry")).toContain("entry service unavailable");
+    expect(entryResolutionFailureFor("/late-entry")).toMatchObject({ code: "ENTRY_RESOLUTION_FAILED", message: "entry service unavailable" });
 
     resolveApplicationEntryMock.mockResolvedValue(resolution("/late-entry"));
     await router.push(platformRoutes.ontology.path);
@@ -130,8 +144,8 @@ describe("entry resolution failure handling", () => {
   });
 
   it("stops trying later landing candidates when the first candidate's detail read fails", async () => {
-    const ontology = { id: "ontology", ownerService: "data-engine", rail: "top", entry: { path: "/ontology", renderer: "ontology" } };
-    const settings = { id: "settings", ownerService: "data-engine", rail: "top", entry: { path: "/settings", renderer: "settings" } };
+    const ontology = { id: "ontology", ownerService: "data-engine", rail: "apps", entry: { path: "/ontology", renderer: "ontology" } };
+    const settings = { id: "settings", ownerService: "data-engine", rail: "bottom", entry: { path: "/settings", renderer: "settings" } };
     catalogApplications.value = [ontology, settings];
     ensureApplicationMock.mockImplementation(async (id: string) => {
       if (id === "ontology") throw new Error("detail service unavailable");
@@ -145,6 +159,6 @@ describe("entry resolution failure handling", () => {
     expect(router.currentRoute.value.path).toBe(platformRoutes.ontology.path);
     expect(ensureApplicationMock).toHaveBeenCalledTimes(1);
     expect(ensureApplicationMock).toHaveBeenCalledWith("ontology");
-    expect(entryResolutionFailureFor(platformRoutes.ontology.path)).toContain("detail service unavailable");
+    expect(entryResolutionFailureFor(platformRoutes.ontology.path)).toMatchObject({ code: "ENTRY_RESOLUTION_FAILED", message: "detail service unavailable" });
   });
 });

@@ -1,5 +1,7 @@
 package io.ontomato.dataengine.schedules;
 
+import io.ontomato.dataengine.service.authorization.ObjectSave;
+import io.ontomato.dataengine.service.authorization.DomainCoauthorValidator;
 import io.ontomato.dataengine.service.identity.ScheduleIdentity;
 
 import static io.ontomato.dataengine.schedules.ScheduleJson.*;
@@ -12,16 +14,18 @@ import io.ontomato.dataengine.core.bean.User;
 import io.ontomato.dataengine.service.identity.SaTokenIdentityService;
 import io.ontomato.dataengine.service.OntologyNeighborFacts.Name;
 import io.ontomato.dataengine.service.PreviewExecution;
-import io.ontomato.dataengine.service.authorization.AuthorizationService.Create;
+import io.ontomato.dataengine.service.authorization.AuthorizationPolicies;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.Management;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.SubjectContext;
 import io.ontomato.dataengine.service.authorization.AuthorizationTypes.Kind;
+import io.ontomato.dataengine.service.authorization.AuthorizationTypes.ObjectTarget;
 import io.ontomato.dataengine.service.authorization.AuthorizationTypes.Verb;
 import io.ontomato.dataengine.service.authorization.CapabilityDefinitions;
 import io.ontomato.dataengine.service.authorization.ManagementOperations;
 import io.ontomato.dataengine.service.identity.UserCredentials;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -42,11 +46,15 @@ import org.springframework.transaction.support.TransactionTemplate;
 @RequiredArgsConstructor
 public class PlatformTasks {
   public static final String CHANGE = "trigger.lifecycle.change";
+  static final String AGENT_TARGET_KIND = "agent";
+  static final String AGENT_APP_ID = "agents";
 
   @org.springframework.stereotype.Component
   static final class Operations implements ManagementOperations.Contributor {
     @Override public List<ManagementOperations.Operation> managementOperations() {
-      return List.of(new ManagementOperations.Operation(CHANGE, "Publish triggers for another member", ManagementOperations.Access.CHANGE));
+      return List.of(new ManagementOperations.Operation(CHANGE,
+          "Publish triggers that run as another member or accept events without sign-in",
+          ManagementOperations.Access.CHANGE));
     }
   }
 
@@ -58,12 +66,24 @@ public class PlatformTasks {
   private final TriggerCapabilities capabilities;
   private final CapabilityDefinitions definitions;
   private final TransactionTemplate transactions;
+  private final DomainCoauthorValidator coauthorValidator;
 
   @Autowired(required = false)
   private TriggerSourceSecrets sourceSecrets;
 
+  @Autowired(required = false)
+  private AuthorizationPolicies authorizationPolicies;
+
   @Value("${SCHEDULE_TIMEZONE:}")
   private String configuredZone;
+
+
+  /** A refusal text localized at the HTTP boundary; {limit} is replaced by the limit. */
+  record LocalizedMessage(String key, int limit) {
+    String in(io.ontomato.dataengine.service.LangService language, String locale) {
+      return language.get(locale, key).replace("{limit}", String.valueOf(limit));
+    }
+  }
 
   public record Created(JsonNode task, boolean created) {}
   private record Prepared(TaskDefinition definition, JsonNode summary) {}
@@ -249,8 +269,15 @@ public class PlatformTasks {
     return panelRows(subject, tasks);
   }
 
+  static String panelTargetKind(TaskDefinition task) {
+    return task.application() && AGENT_APP_ID.equals(task.appId()) ? AGENT_TARGET_KIND : task.targetKind();
+  }
+
   private static boolean matchesScope(TaskDefinition task, String scope) {
-    return scope == null || scope.isEmpty() || scope.equals(task.targetKind()) || scope.equals(task.appId());
+    if (scope == null || scope.isEmpty()) return true;
+    if (AGENT_TARGET_KIND.equals(scope)) return AGENT_TARGET_KIND.equals(panelTargetKind(task));
+    if ("application".equals(scope)) return "application".equals(panelTargetKind(task));
+    return scope.equals(task.targetKind()) || scope.equals(task.appId());
   }
 
   private static boolean matchesWorkspace(Trigger task, String workspace, String selectedTask, String agentId) {
@@ -288,7 +315,7 @@ public class PlatformTasks {
             "count", groups.getOrDefault(key, 0L)));
       return result;
     }
-    var groups = tasks.stream().filter(task -> runs.containsKey(task.id())).map(task -> task.definition().targetKind())
+    var groups = tasks.stream().filter(task -> runs.containsKey(task.id())).map(task -> panelTargetKind(task.definition()))
         .collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
     result.add(object("key", "", "label", label.apply("platformSchedules.panelFields.allApplications"),
         "count", runs.size()));
@@ -298,10 +325,11 @@ public class PlatformTasks {
   }
 
   static List<TargetKindLabel> targetKindLabels(Function<String, String> label) {
-    return List.of(new TargetKindLabel("application", label.apply("platformSchedules.targetKind.application")),
+    return List.of(
+        new TargetKindLabel(AGENT_TARGET_KIND, label.apply("platformSchedules.targetKind.agent")),
+        new TargetKindLabel("application", label.apply("platformSchedules.targetKind.application")),
         new TargetKindLabel("action", label.apply("Trigger.effect.action")),
-        new TargetKindLabel("workflow", label.apply("platformSchedules.targetKind.workflow")),
-        new TargetKindLabel("agentMailbox", "Agent"));
+        new TargetKindLabel("workflow", label.apply("platformSchedules.targetKind.workflow")));
   }
 
   private List<Trigger> readable(SubjectContext subject, String app, String kind, String status) {
@@ -373,24 +401,12 @@ public class PlatformTasks {
     return provider;
   }
 
-  private static List<String> coauthors(JsonNode input, List<String> previous) {
+  private List<String> resolveCoauthors(JsonNode input, String domain, String creator, List<String> previous) {
     if (!input.has("coauthorIds")) return previous;
     var values = input.get("coauthorIds");
     if (!values.isArray()) throw bad("coauthorIds must be a member ID array");
-    return StreamSupport.stream(values.spliterator(), false).map(item -> {
-      if (!item.isTextual() || item.textValue().isBlank()) throw bad("Invalid coauthor member ID");
-      return item.textValue();
-    }).distinct().toList();
-  }
-
-  private void requireNewCoauthors(User actor, List<String> coauthors, List<String> previous) {
-    var existing = Set.copyOf(previous);
-    for (String id : coauthors) {
-      if (existing.contains(id) || actor.getId().equals(id)) continue;
-      var member = identity.creator(actor.getDomainId(), id);
-      if (member == null || !member.isEnable() || !id.equals(member.getId()))
-        throw bad("Coauthor must be an active member of this domain: " + id);
-    }
+    var ids = StreamSupport.stream(values.spliterator(), false).map(JsonNode::textValue).toList();
+    return coauthorValidator.normalizeAndValidate(domain, creator, previous, ids);
   }
 
   private static String executorId(JsonNode input, String creator) {
@@ -400,8 +416,13 @@ public class PlatformTasks {
     return id;
   }
 
-  private String review(User actor, String executor, String author, List<String> coauthors) {
-    if (actor.getId().equals(executor) && (author.equals(executor) || coauthors.contains(executor))) return null;
+  /**
+   * Publishing a trigger that runs as another member, or that a public ingress lets anyone start, needs the
+   * trigger change operation; the publisher is recorded as its reviewer.
+   */
+  private String review(User actor, TaskDefinition definition, String executor, String author, List<String> coauthors) {
+    if (!definition.publicIngress() && actor.getId().equals(executor)
+        && (author.equals(executor) || coauthors.contains(executor))) return null;
     definitions.require(definitions.subject(actor), new Management(CHANGE));
     return actor.getId();
   }
@@ -443,18 +464,19 @@ public class PlatformTasks {
   public Created create(UUID key, JsonNode input, String locale, boolean enabled) {
     var user = current();
     var subject = definitions.subject(user);
-    definitions.require(subject, new Create(Kind.TRIGGER));
+    definitions.require(subject, ObjectSave.request(Kind.TRIGGER));
     var definition = TaskDefinition.input(input, zone(), false);
     String id = key.toString();
     String executor = executorId(input, user.getId());
-    var coauthors = coauthors(input, List.of());
-    String reviewer = enabled ? review(user, executor, user.getId(), coauthors) : null;
+    var previous = store.get(id, false);
+    var previousCoauthors = previous != null && input.has("coauthorIds")
+        ? previous.coauthors() : List.<String>of();
+    var coauthors = resolveCoauthors(input, user.getDomainId(), user.getId(), previousCoauthors);
+    String reviewer = enabled ? review(user, definition, executor, user.getId(), coauthors) : null;
     var secured = sourceSecrets == null
         ? new TriggerSourceSecrets.Prepared(definition, object())
         : sourceSecrets.prepare(id, definition);
-    var previous = store.get(id, false);
     if (previous != null) return replay(previous, user, secured.definition(), executor, coauthors, enabled);
-    requireNewCoauthors(user, coauthors, List.of());
     var prepared = prepare(secured.definition(), user, executor, locale, enabled);
     return transactions.execute(tx -> {
       credentials.lockOwner(user.getDomainId(), user.getId());
@@ -479,16 +501,16 @@ public class PlatformTasks {
 
   public JsonNode update(String id, JsonNode input, String locale) {
     var user = current();
+    definitions.require(definitions.subject(user), ObjectSave.request(Kind.TRIGGER));
     var old = accessible(id, user, Verb.EDIT, false);
     long expected = revision(input);
     checkRevision(old, expected);
     requireIdle(id);
     var definition = TaskDefinition.input(input, zone(), true);
     String executor = executorId(input, old.creator());
-    var coauthors = coauthors(input, old.coauthors());
-    requireNewCoauthors(user, coauthors, old.coauthors());
+    var coauthors = resolveCoauthors(input, old.domain(), old.creator(), old.coauthors());
     boolean publish = Trigger.PUBLISHED.equals(old.status());
-    String reviewer = publish ? review(user, executor, old.creator(), old.coauthors()) : old.reviewer();
+    String reviewer = publish ? review(user, definition, executor, old.creator(), old.coauthors()) : old.reviewer();
     var secured = sourceSecrets == null
         ? new TriggerSourceSecrets.Prepared(definition, object())
         : sourceSecrets.prepare(id, definition);
@@ -533,7 +555,9 @@ public class PlatformTasks {
     String state = status == null ? previous.status() : status;
     if (enabled && !Trigger.PUBLISHED.equals(state)) throw bad("Publish a trigger before enabling it");
     boolean publish = Trigger.PUBLISHED.equals(status);
-    String reviewer = publish || enabled ? review(user, previous.executor(), previous.creator(), previous.coauthors()) : previous.reviewer();
+    String reviewer = publish || enabled
+        ? review(user, previous.definition(), previous.executor(), previous.creator(), previous.coauthors())
+        : previous.reviewer();
     var prepared = publish || enabled ? prepare(previous.definition(), user, previous.executor(), locale, true) : null;
     return transactions.execute(tx -> {
       var task = accessible(id, user, Verb.EDIT, true);
@@ -552,6 +576,9 @@ public class PlatformTasks {
       checkRevision(task, expected);
       requireIdle(id);
       store.jdbc().update("DELETE FROM trigger_def WHERE id=?", id);
+      if (authorizationPolicies != null && task.domain() != null && !task.domain().isBlank()) {
+        authorizationPolicies.retireObject(new ObjectTarget(task.domain(), Kind.TRIGGER, id));
+      }
     });
   }
 
@@ -579,22 +606,61 @@ public class PlatformTasks {
     });
   }
 
-  /** Admit one canonical CloudEvent from an HTTP ingress as the current user. */
-  public JsonNode event(String id, UUID eventId, CloudEvent event, String locale, boolean preview) {
-    return admitEvent(id, event, current(), locale, preview);
+  /**
+   * Admit one CloudEvent sent to the HTTP ingress. A public ingress admits it as the trigger executor whoever sends
+   * it, within its per-minute limit, and answers with the run id and status only; every other trigger admits it as
+   * the signed-in caller.
+   */
+  public JsonNode event(String id, java.io.InputStream input, UUID idempotencyKey, String locale, boolean preview)
+      throws java.io.IOException {
+    var task = store.get(id, false);
+    boolean anonymous = task != null && task.definition().publicIngress();
+    User caller = anonymous ? null : current();
+    JsonNode body;
+    try {
+      if (anonymous) {
+        // Bound the actual wire bytes before parsing, including requests without Content-Length.
+        int limit = task.definition().maxEventKiB();
+        int bytes = limit * 1024;
+        byte[] payload = input.readNBytes(bytes + 1);
+        if (payload.length > bytes)
+          throw new ScheduleException(413, "EVENT_TOO_LARGE", "The event exceeds " + bytes + " bytes",
+              Map.of("message", new LocalizedMessage("platformSchedules.publicEvent.tooLarge", limit)));
+        body = JSON.readTree(payload);
+      } else {
+        body = JSON.readTree(input);
+      }
+    } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+      throw bad("Invalid CloudEvent JSON");
+    }
+    var event = CloudEvent.parse(body, idempotencyKey);
+    if (!anonymous) return admitEvent(id, event, caller, true, locale, preview).wire(caller.getId());
+    var run = admitEvent(id, event, activeExecutor(task), false, task.locale(), preview);
+    return object("id", run.id(), "status", run.status());
   }
 
   /** Admit one broker-sourced CloudEvent as the trigger executor. Called by the MQ ingress supervisor. */
   public JsonNode eventFromIngress(String id, CloudEvent event) {
     var task = store.get(id, false);
     if (task == null) throw missing();
+    var executor = activeExecutor(task);
+    return admitEvent(id, event, executor, false, task.locale(), false).wire(executor.getId());
+  }
+
+  private User activeExecutor(Trigger task) {
     var executor = identity.creator(task.domain(), task.executor());
     if (executor == null || !executor.isEnable())
       throw new ScheduleException(422, "TARGET_UNAVAILABLE", "The Trigger executor is unavailable");
-    return admitEvent(id, event, executor, task.locale(), false);
+    return executor;
   }
 
-  private JsonNode admitEvent(String id, CloudEvent event, User user, String locale, boolean preview) {
+  /**
+   * An event sent from the executor's own signed-in session prepares that member's background credential as a manual
+   * run does. An event admitted on the executor's behalf (a broker or a public HTTP ingress) only checks the target:
+   * dispatch obtains the credential for an active executor.
+   */
+  private TaskStore.Run admitEvent(String id, CloudEvent event, User user, boolean online, String locale,
+      boolean preview) {
     var subject = definitions.subject(user);
     var task = accessible(id, subject, Verb.USE, false);
     if (preview) throw new ScheduleException(422, PreviewExecution.WRITE_CODE, PreviewExecution.WRITE_MESSAGE);
@@ -612,22 +678,29 @@ public class PlatformTasks {
     if (old != null) return replayEvent(id, old, user, trigger);
     var definition = task.definition().withEvent(event);
     String orderingKey = task.definition().orderingKey(event.data());
-    prepare(definition, user, user.getId(), locale, true);
+    if (online) prepare(definition, user, user.getId(), locale, true);
+    else capabilities.authorize(definition, user, locale);
     return transactions.execute(tx -> {
       var locked = accessible(id, subject, Verb.USE, true);
       checkRevision(locked, task.revision());
       var existing = store.run(event.id());
       if (existing != null) return replayEvent(id, existing, user, locked.definition().source().ingressKind());
+      if (locked.definition().publicIngress()) {
+        int limit = locked.definition().maxPerMinute();
+        if (store.admittedInLastMinute(id) >= limit)
+          throw new ScheduleException(429, "RATE_LIMITED", "The trigger admits at most " + limit + " events per minute",
+              Map.of("message", new LocalizedMessage("platformSchedules.publicEvent.rateLimited", limit)));
+      }
       var run = store.admitEvent(locked, user.getId(), event.id(), trigger, definition, orderingKey);
       if (run == null) throw new ScheduleException(409, "IDEMPOTENCY_CONFLICT", "Event id was already used");
-      return run.wire(user.getId());
+      return run;
     });
   }
 
-  private JsonNode replayEvent(String id, TaskStore.Run old, User actor, String trigger) {
+  private TaskStore.Run replayEvent(String id, TaskStore.Run old, User actor, String trigger) {
     if (id.equals(old.taskId()) && trigger.equals(old.trigger())
         && actor.getId().equals(old.snapshot().executorId()))
-      return old.wire(actor.getId());
+      return old;
     throw new ScheduleException(409, "IDEMPOTENCY_CONFLICT", "Event id was already used");
   }
 
@@ -687,8 +760,7 @@ public class PlatformTasks {
       var current = run(locked, runId, user.getId());
       if (List.of("completed", "failed", "skipped", "cancelled").contains(current.status()))
         return current.wire(user.getId());
-      store.cancel(runId,
-          reason == null ? "Cancelled by " + user.getId() : reason);
+      store.cancel(runId);
       return store.run(runId).wire(user.getId());
     });
   }
@@ -800,17 +872,19 @@ public class PlatformTasks {
     return new RunPage(selected, rows.size() > limit ? selected.getLast().id().toString() : null);
   }
 
-  Object panelRunRecords(SubjectContext subject, String id, String cursor, Function<String, String> labels) {
+  Object panelRunRecords(SubjectContext subject, String id, String cursor, Function<String, String> labels,
+      Function<Collection<String>, Map<String, String>> principalNames) {
     var task = accessible(id, subject, Verb.USE, false);
     var member = subject.identity().userId();
     var page = runPage(task, member, cursor, 20);
-    return new TriggerRunRecords(labels).page(page.runs(), page.nextCursor(), member);
+    return new TriggerRunRecords(labels, principalNames).page(page.runs(), page.nextCursor(), member);
   }
 
-  Object panelRunRecord(SubjectContext subject, String id, UUID runId, Function<String, String> labels) {
+  Object panelRunRecord(SubjectContext subject, String id, UUID runId, Function<String, String> labels,
+      Function<Collection<String>, Map<String, String>> principalNames) {
     var task = accessible(id, subject, Verb.USE, false);
     var member = subject.identity().userId();
-    var records = new TriggerRunRecords(labels);
+    var records = new TriggerRunRecords(labels, principalNames);
     if (runId != null) return records.detail(run(task, runId, member), member, null);
     var page = runPage(task, member, null, 1);
     var pause = pauseView(task, member);

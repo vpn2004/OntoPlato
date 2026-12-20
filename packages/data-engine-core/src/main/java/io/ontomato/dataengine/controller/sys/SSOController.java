@@ -4,6 +4,7 @@ import io.ontomato.dataengine.service.authorization.ManagementRequestAccess.Owne
 
 import java.util.List;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import io.ontomato.dataengine.service.sys.impl.DomainMembershipSvc.DomainOption;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
@@ -28,6 +29,7 @@ import io.ontomato.dataengine.service.identityplugin.IdentityPluginRegistry;
 import io.ontomato.dataengine.service.sys.SSOSvc;
 import io.ontomato.dataengine.service.sys.UserSvc;
 import io.ontomato.dataengine.service.sys.bean.UserDetail;
+import io.ontomato.dataengine.service.sys.panel.GovernanceRefusals;
 import io.ontomato.dataengine.util.ApiKeyUtil;
 import io.ontomato.dataengine.util.SystemUtils;
 
@@ -122,6 +124,9 @@ public class SSOController {
                         .filter(d -> restricted.allowedDomains().contains(d.id()))
                         .toList();
             }
+            if (domains.isEmpty()) {
+                throw GovernanceRefusals.authNoAccessibleDomain();
+            }
             return R.of(new LoginResult(true, null, null, null, domains));
         }
         String tk = StpUtil.getTokenInfo().tokenValue;
@@ -136,12 +141,14 @@ public class SSOController {
     public ResponseEntity<R<LoginResult>> verifyTicket(@RequestBody(required = false) TokenParam token, HttpServletRequest request) {
         CredentialDelivery.requireHuman(request);
         if (token == null || token.ticket() == null || token.ticket().isBlank()) {
-            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST, "ticket is required");
+            throw new org.springframework.web.server.ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, GovernanceRefusals.currentCopy().get("auth.error.ticketRequired"));
         }
         SSOSvc.TicketRedemptionResult redeemed = ssoSvc.redeemTicket(
                 token.clientId, token.deviceId, token.ticket, token.domainId);
         if (!redeemed.valid()) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(new R<>(
+                    false, HttpStatus.UNAUTHORIZED.value(), GovernanceRefusals.currentCopy().get("auth.error.ticketInvalid")));
         }
         if (redeemed.requiresDomainSelection()) {
             return ResponseEntity.status(HttpStatus.OK).body(R.of(new LoginResult(
@@ -154,23 +161,46 @@ public class SSOController {
     private static String credential(TokenParam body, HttpServletRequest request, String header) {
         String value = body != null && body.tk() != null && !body.tk().isBlank() ? body.tk() : request.getHeader(header);
         if (value == null || value.isBlank()) {
-            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST, "Credential is required");
+            throw new org.springframework.web.server.ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, GovernanceRefusals.currentCopy().get("auth.error.credentialRequired"));
         }
         return value;
     }
-    @PostMapping("/verify")
-    public ResponseEntity<R<User>> verifyToken(@RequestBody(required = false) TokenParam token, HttpServletRequest request) {
-        User user = ssoSvc.verifyToken(credential(token, request, "tk"));
-        if (user == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+    public static final class VerifiedUser {
+        private final User user;
+        private final boolean interactiveLogin;
+
+        public VerifiedUser(User user, boolean interactiveLogin) {
+            this.user = user;
+            this.interactiveLogin = interactiveLogin;
         }
-        return ResponseEntity.status(HttpStatus.OK).body(R.of(user));
+
+        @JsonUnwrapped
+        public User getUser() {
+            return user;
+        }
+
+        public boolean isInteractiveLogin() {
+            return interactiveLogin;
+        }
+    }
+
+    @PostMapping("/verify")
+    public ResponseEntity<R<VerifiedUser>> verifyToken(@RequestBody(required = false) TokenParam token, HttpServletRequest request) {
+        String rawToken = credential(token, request, "tk");
+        User user = ssoSvc.verifyToken(rawToken);
+        if (user == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(new R<>(
+                    false, HttpStatus.UNAUTHORIZED.value(), GovernanceRefusals.currentCopy().get("auth.error.credentialExpired")));
+        }
+        return ResponseEntity.status(HttpStatus.OK).body(R.of(new VerifiedUser(user, SaTokenSession.isInteractiveToken(rawToken))));
     }
     @PostMapping("/verifyByApiKey")
     public ResponseEntity<R<User>> verifyByApiKey(@RequestBody(required = false) TokenParam apiKey, HttpServletRequest request) {
         UserDetail user = userSvc.getUserByApiKeyHash(ApiKeyUtil.hashApiKey(credential(apiKey, request, "x-api-key")));
         if (user == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(new R<>(
+                    false, HttpStatus.UNAUTHORIZED.value(), GovernanceRefusals.currentCopy().get("auth.error.apiKeyInvalid")));
         }
         return ResponseEntity.status(HttpStatus.OK).body(R.of(userPermissionSvc.populateRoles(user)));
     }
@@ -187,10 +217,14 @@ public class SSOController {
         String token = login == null ? null : login.tk;
         User user = SaTokenSession.getUserByToken(token);
         if (user == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(new R<>(
+                    false, HttpStatus.UNAUTHORIZED.value(), GovernanceRefusals.currentCopy().get("auth.error.credentialExpired")));
         }
         if (user.getDomainId() == null || SaTokenSession.isApiKeySession(token)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(new R<>(
+                    false, HttpStatus.FORBIDDEN.value(),
+                    GovernanceRefusals.currentCopy().get(
+                            user.getDomainId() == null ? "domain.error.contextRequired" : "user.error.credentialInteractiveRequired")));
         }
         return ResponseEntity.ok(R.of(userSvc.issueInternalApiKey(user.getId(), user.getDomainId())));
     }

@@ -281,6 +281,7 @@ function statusText(task: ScheduledTaskSummaryItem): string {
   if (task.lastRunStatus === "failed") return translate("ontology.productHomeTaskFailed", isZh.value ? "执行失败" : "Failed");
   if (task.lastRunStatus === "skipped") return translate("ontology.productHomeTaskSkipped", isZh.value ? "已跳过" : "Skipped");
   if (task.lastRunStatus === "cancelled") return t("platformSchedules.runStatus.cancelled");
+  if (task.lastRunStatus === "queued") return t("platformSchedules.runStatus.queued");
   return translate("ontology.productHomeTaskPending", isZh.value ? "待运行" : "Pending");
 }
 
@@ -367,6 +368,7 @@ function runStatus(task: ScheduledTaskSummaryItem): string {
     return t("platformSchedules.runStatus.workflowStarted");
   }
   switch (status) {
+    case "queued":
     case "running":
     case "completed":
     case "failed":
@@ -395,7 +397,7 @@ function cardOperation(task: ScheduledTaskSummaryItem, name: string) {
   if (rowOperation?.available === false) reason = rowOperation.unavailable?.reason || t("platform.dataForbidden");
   else if (descriptor?.unavailable) reason = descriptor.unavailable.reason || t("platform.memberUnavailable");
   else if (state?.status === "forbidden") reason = state.reason || t("platform.dataForbidden");
-  else if (state?.status === "error") reason = state.message;
+  else if (state?.status === "error") reason = state.error.message || state.error.code;
   else if (state?.status === "loading") reason = t("platformSchedules.notice.loading");
   else if (!descriptor || !binding || target === undefined) reason = t("platform.memberUnavailable");
   else if (name === toggleOperation && (descriptor.effect !== "write" || target?.kind !== "object" || task.revision == null)) {
@@ -483,7 +485,7 @@ async function dispatchCardOperation(task: ScheduledTaskSummaryItem, name: strin
     if (!outcome || outcome.kind === "batch") {
       operationErrors.value[key] = t("platform.operationUnknown", { message: "" });
     } else if (outcome.kind === "success") {
-      panel.notify({ kind: "success", text: formatOperationOutcome(outcome, t) });
+      panel.notify({ kind: outcome.tone ?? "success", text: formatOperationOutcome(outcome, t) });
     } else {
       operationErrors.value[key] = formatOperationOutcome(outcome, t);
     }
@@ -503,7 +505,7 @@ async function dispatchCardOperation(task: ScheduledTaskSummaryItem, name: strin
       :labels="labels"
     />
     <DataState v-slot="{ value }" :result="resolvedData" :labels="labels">
-      <div v-if="presentation === 'cards'" class="sdk-sts-cards" :aria-busy="cardsRefreshing">
+      <div v-if="presentation === 'cards'" class="sdk-card-grid sdk-sts-cards" :aria-busy="cardsRefreshing">
         <article
           v-for="task in value"
           :key="taskKey(task)"
@@ -684,9 +686,7 @@ async function dispatchCardOperation(task: ScheduledTaskSummaryItem, name: strin
 
 <style scoped>
 .sdk-sts-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
-  gap: var(--spacing-md, 12px);
+  --sdk-card-grid-min-width: 290px;
 }
 
 .sdk-sts-card {
@@ -980,3 +980,5 @@ async function dispatchCardOperation(task: ScheduledTaskSummaryItem, name: strin
   color: #fff;
 }
 </style>
+
+<style scoped src="./card-grid.css"></style>

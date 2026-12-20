@@ -106,6 +106,10 @@ beforeAll(async () => {
     res.json(objectDecisions(req.body, request => {
       if (!("target" in request)) return false;
       const { target, ownerFacts, verb } = request;
+      if (target.kind === "COMPONENT") {
+        expect(target).toEqual({ id: "@ontomato/sdk:ObjectForm", domainId: scope.domainId, kind: "COMPONENT" });
+        return verb === "USE" && req.header("tk") === "alice";
+      }
       expect(target).toEqual({ id: projectionId, domainId: scope.domainId, kind: "PROJECTION" });
       expect(ownerFacts).toEqual({ ownerId: "settings-owner", state: "PUBLISHED" });
       if (verb === "USE") calls.push(`grant:${req.header("tk")}:use:${target.id}`);
@@ -183,7 +187,7 @@ it("reads the Vue panel from the working tree", async () => {
 it("rejects a non-author before any context or projection read", async () => {
   const response = await preview(commit, "bob");
   expect(response.status).toBe(404);
-  expect(await response.json()).toMatchObject({ code: "NOT_FOUND" });
+  expect(await response.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
   expect(calls).toEqual([]);
   expect(storageReads).toEqual([]);
 });
@@ -199,7 +203,7 @@ it("rejects a referenced projection when the author has no use Grant", async () 
   allowProjection = false;
   const response = await preview(commit);
   expect(response.status).toBe(403);
-  expect(await response.json()).toMatchObject({ code: "OBJECT_FORBIDDEN" });
+  expect(await response.json()).toMatchObject({ error: { code: "OBJECT_FORBIDDEN" } });
   expect(storageReads).toEqual([[scope.domainId, projectionId]]);
 });
 

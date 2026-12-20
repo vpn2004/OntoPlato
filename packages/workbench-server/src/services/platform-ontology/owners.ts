@@ -842,7 +842,7 @@ export class PlatformOntologyOwnerReaders {
         return { facts: [fact], read: async results => ownerCountField(await source.read(results), "total") };
       }
       case WORKFLOW: return total("/workflow/query");
-      case USER: return total("/workflow/subjects", countCall(ONTOLOGY_TYPE, "subjectsCount"));
+      case USER: return total("/platform/governance/members", countCall(ONTOLOGY_TYPE, "subjectsCount"));
       case PERMISSION_POLICY: return total("/platform/governance/policies", countCall(ONTOLOGY_TYPE, "policyCount"));
       case BUSINESS_KNOWLEDGE: return total("/admin/getBussinessKnowledge");
       case ROLE: return this.planRoleCount();
@@ -930,8 +930,9 @@ export class PlatformOntologyOwnerReaders {
   }
 
   subjects(): Promise<OwnerReadResult<RawSubject[]>> {
-    return this.memo("java:/workflow/subjects", async () => {
-      const rows = asArray(await this.postDataEngine("/workflow/subjects", {}));
+    return this.memo("java:/platform/governance/members", async () => {
+      const data = asRecord(await this.postDataEngine("/platform/governance/members", {})) ?? {};
+      const rows = asArray(data.members);
       return rows.flatMap((row) => {
         const member = parseMemberIdentity(row);
         if (!member) return [];
@@ -957,19 +958,14 @@ export class PlatformOntologyOwnerReaders {
     return this.memo("java:/authorization/policies/graph-facts", () => readAuthorizationGraphFacts(this.credentials));
   }
 
-  async policyCreateKinds() {
-    const facts = await this.authorizationGraphFacts();
-    return facts.ok ? { ok: true as const, data: facts.data.policyGrants.filter(grant => grant.verb === "CREATE") } : facts;
-  }
-
   platformAccess(): Promise<OwnerReadResult<RawPlatformAccess[]>> {
     return this.memo("java:/workflow/platform-access", async () => {
       const rows = asArray(await this.postDataEngine("/workflow/platform-access", {}));
       return rows.map((row) => ({
         roleId: asString(row.roleId) ?? null,
         roleCode: asString(row.roleCode) ?? null,
-        apiPermissions: Array.isArray(row.apiPermissions)
-          ? row.apiPermissions.flatMap((p) => {
+        apiPermissions: Array.isArray(row.managementOperations)
+          ? row.managementOperations.flatMap((p) => {
               const s = asString(p);
               return s ? [s] : [];
             })
@@ -1207,10 +1203,9 @@ export class PlatformOntologyOwnerReaders {
   private parseProductProjection(row: { id: string; definition: unknown }): RawProductProjection | undefined {
     const parsed = (isBuiltinProductId(row.id) ? builtinProductProjectionInputSchema : productProjectionInputSchema).safeParse(row.definition);
     if (!parsed.success) {
-      logger.warn("skipping invalid product projection definition in platform ontology query", {
-        domainId: this.owner.domainId,
-        projectionId: row.id,
-      });
+      logger.warn(
+        `skipping invalid product projection definition in platform ontology query domainId=${this.owner.domainId} projectionId=${row.id}`,
+      );
       return;
     }
     const def = parsed.data;
@@ -1261,10 +1256,9 @@ export class PlatformOntologyOwnerReaders {
     for (const row of rows) {
       const parsed = (isBuiltinProductId(row.id) ? builtinProductPanelInputSchema : productPanelInputSchema).safeParse(row.definition);
       if (!parsed.success) {
-        logger.warn("skipping invalid product panel definition in platform ontology query", {
-          domainId: this.owner.domainId,
-          panelId: row.id,
-        });
+        logger.warn(
+          `skipping invalid product panel definition in platform ontology query domainId=${this.owner.domainId} panelId=${row.id}`,
+        );
         continue;
       }
       panels.push({

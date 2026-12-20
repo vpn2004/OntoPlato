@@ -12,6 +12,7 @@ import io.ontomato.dataengine.dao.sys.SysRoleDao;
 import io.ontomato.dataengine.dao.WorkflowDao;
 import io.ontomato.dataengine.service.WorkflowService;
 import io.ontomato.dataengine.service.authorization.ActionAuthorization;
+import io.ontomato.dataengine.service.authorization.DomainMemberPolicy;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -22,7 +23,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class EpistemeWorkflow {
     static final String V2_SCHEMA = "ontomato.workflow.v2";
-    static final List<String> INGESTION_OPERATIONS = List.of("submit-parsed", "submit-extracted", "index", "publish");
+    static final List<String> INGESTION_OPERATIONS = List.of("submit-parsed", "index", "publish", "submit-extracted");
     static final List<String> APPROVAL_OPERATIONS = List.of("adopt-claim", "adopt-proposal", "apply-schema-proposal");
 
     /** Outcome of reconciling Episteme workflows for one domain. */
@@ -60,10 +61,10 @@ public class EpistemeWorkflow {
 
     public String install(User user) {
         var userRoles = authorization.subject(user).roles().effectiveRoleIds();
-        String role = roles.queryList(CSysRole.builder().domainIdEqual(user.getDomainId()).build()).stream()
+        roles.queryList(CSysRole.builder().domainIdEqual(user.getDomainId()).build()).stream()
             .filter(value -> Integer.valueOf(1).equals(value.getRoleType()) && userRoles.contains(value.getId())).map(SysRole::getRoleName).findFirst()
             .orElseThrow(() -> new IllegalArgumentException("An ingestion role is required"));
-        installIngestionForRole(user.getDomainId(), user.getId(), role);
+        installIngestionForRole(user.getDomainId(), user.getId(), DomainMemberPolicy.ROLE_NAME);
         return id(user.getDomainId());
     }
 
@@ -73,7 +74,7 @@ public class EpistemeWorkflow {
      */
     public ReconcileResult reconcile(String domainId, String actorUserId, Set<String> availableApprovalOperations) {
         String roleName = resolveDomainAdminRoleName(domainId);
-        boolean ingestionUpdated = installIngestionForRole(domainId, actorUserId, roleName);
+        boolean ingestionUpdated = installIngestionForRole(domainId, actorUserId, DomainMemberPolicy.ROLE_NAME);
         List<String> approvalsCreated = new ArrayList<>();
         if (availableApprovalOperations != null) {
             for (String operation : APPROVAL_OPERATIONS) {
@@ -188,7 +189,10 @@ public class EpistemeWorkflow {
             .toList();
     }
 
-    /** Canonical v2 graph for the four-stage Episteme document ingestion pipeline. */
+    /**
+     * Canonical ingestion runs admit domain members; every native action still checks the requester's
+     * ontology policy and source space write access before reading or mutating document data.
+     */
     static JSONObject ingestionDefinition(String domainId, String roleCode) {
         var nodes = new JSONArray();
         var transitions = new JSONArray();

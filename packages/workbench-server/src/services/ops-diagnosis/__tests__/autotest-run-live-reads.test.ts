@@ -538,7 +538,7 @@ describe("AutotestRun live panel reads, operations, and ops-test-run panel", () 
   it("validates ops-test-run builtin panel source, authoring rules, and 8-locale parity", async () => {
     const repoRoot = path.resolve(__dirname, "../../../../../..");
     const { checkBuiltinPanelSource } = await import(
-      path.resolve(repoRoot, "skills/en/ontoplato-app-builder/scripts/panel-check.mjs")
+      path.resolve(repoRoot, "skills/en/ontoplato-panel-builder/scripts/panel-check.mjs")
     );
     const typeMap = platformTypeEntries();
     const draftReadOperationIds = [...typeMap.values()].flatMap(({ operations = [] }) =>

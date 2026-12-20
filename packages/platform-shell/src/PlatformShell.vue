@@ -30,7 +30,13 @@ const props = withDefaults(
   { collapsed: undefined, brand: undefined },
 );
 
-const emit = defineEmits<{ selectApp: [id: string]; "update:collapsed": [value: boolean] }>();
+const emit = defineEmits<{
+  selectApp: [id: string];
+  "update:collapsed": [value: boolean];
+  reorderPersonal: [ids: string[]];
+  pin: [id: string];
+  unpin: [id: string];
+}>();
 
 const RAIL_KEY = "ontomato.platform.railCollapsed";
 
@@ -87,6 +93,9 @@ const collapsed = computed({
         :collapsed="collapsed"
         @select-app="emit('selectApp', $event)"
         @update:collapsed="collapsed = $event"
+        @reorder-personal="emit('reorderPersonal', $event)"
+        @pin="emit('pin', $event)"
+        @unpin="emit('unpin', $event)"
       />
     </div>
     <!-- The application: one surface on the rail's ground, filling the rest of the page. -->
@@ -137,8 +146,9 @@ const collapsed = computed({
   margin: 0;
   box-sizing: border-box;
   border: 1px solid var(--shell-app-edge);
-  border-right: 0;
-  border-radius: var(--shell-app-radius) 0 0 var(--shell-app-radius);
+  border-inline-end: 0;
+  border-start-start-radius: var(--shell-app-radius);
+  border-end-start-radius: var(--shell-app-radius);
   background: var(--shell-workspace-bg);
   overflow: hidden;
 }

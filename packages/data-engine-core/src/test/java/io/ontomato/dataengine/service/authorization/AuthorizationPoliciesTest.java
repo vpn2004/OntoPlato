@@ -8,8 +8,6 @@ import static org.mockito.Mockito.*;
 import io.ontomato.dataengine.bean.action.Action;
 import io.ontomato.dataengine.bean.action.ActionTarget;
 import io.ontomato.dataengine.bean.workflow.GrantScope;
-import io.ontomato.dataengine.bean.metricView.MetricView;
-import io.ontomato.dataengine.dao.MetricViewDao;
 import io.ontomato.dataengine.dao.ActionDao;
 import io.ontomato.dataengine.service.AdminService;
 import io.ontomato.dataengine.service.sys.impl.MemberCapabilityGrantLookup;
@@ -31,7 +29,6 @@ class AuthorizationPoliciesTest {
     private final JdbcAuthorizationStore store = mock(JdbcAuthorizationStore.class);
     private final ActionDao actions = mock(ActionDao.class);
     private final AdminService admin = mock(AdminService.class);
-    private final MetricViewDao metrics = mock(MetricViewDao.class);
     private final ManagementOperations operations = new ManagementOperations(List.of(
             new AuthorizationPolicies.Operations(),
             () -> List.of(
@@ -43,7 +40,7 @@ class AuthorizationPoliciesTest {
                             ManagementOperations.Access.CHANGE))));
     private final AuthorizationService authorization = new AuthorizationService(
             subjects, store, operations, mock(MemberCapabilityGrantLookup.class), mock(UserPermissionSvc.class));
-    private final AuthorizationPolicies policies = new AuthorizationPolicies(store, operations, authorization, actions, admin, null, metrics, null);
+    private final AuthorizationPolicies policies = new AuthorizationPolicies(store, operations, authorization, actions, admin);
 
     private SubjectContext adminCtx;
     private SubjectContext readOnlyCtx;
@@ -61,38 +58,30 @@ class AuthorizationPoliciesTest {
                 new RoleResolution(Set.of("viewer-role"), Set.of("viewer-role"), List.of(), Set.of(), Map.of(), false));
         when(store.policies(DOMAIN, Set.of("viewer-role"))).thenReturn(
                 List.of(new PolicyRef("viewer-role", "mgmt-read", PolicyKind.MANAGEMENT)));
-        when(store.managementGroups(DOMAIN, Set.of("mgmt-read")))
-                .thenReturn(Map.of("authorization", ManagementOperations.Access.READ));
+        when(store.managementOperations(DOMAIN, Set.of("mgmt-read")))
+                .thenReturn(Set.of(AuthorizationPolicies.READ));
         readOnlyCtx = authorization.resolveSubject(viewerIdentity);
     }
 
     @Test
-    void firstOpeningUsesOwnershipAndReportsNotGrantedDefinitions() {
+    void firstOpeningWithoutGovernanceChangeGrantsNeitherTheEntryNorDependencies() {
         var fixture = openingCandidates();
-        var borrower = new SubjectContext(readOnlyCtx.identity(), readOnlyCtx.roles(), Map.of(),
-                Set.of("borrowed-use"), readOnlyCtx.managementPolicyIds());
-        when(store.objectGrantsForVerbs(fixture.metric().target(), Set.of(Verb.USE, Verb.EDIT), borrower.objectPolicyIds()))
-                .thenReturn(List.of(new ObjectGrant("borrowed-use", fixture.metric().target(), Verb.USE, null)));
-        assertTrue(authorization.decide(borrower, new ObjectAccess(fixture.metric().target(), Verb.USE,
-                new OwnerFacts("someone-else", DefinitionState.PUBLISHED))).allowed());
-        var receipt = policies.grantInitialEntries(borrower, Set.of(fixture.entry().id()), fixture.candidates());
-
-        assertEquals(List.of("Runs the report"), receipt.granted());
-        assertEquals(List.of("Borrowed metric"), receipt.notGranted());
-        verify(store).grantObject(new ObjectGrant(POLICY, fixture.entry(), Verb.ENTER, null));
-        verify(store).grantObject(fixture.action());
-        verify(store, never()).grantObject(fixture.metric());
+        var failure = assertThrows(ResponseStatusException.class,
+                () -> policies.grantInitialEntries(readOnlyCtx, Set.of(fixture.entry().id()), fixture.candidates()));
+        assertEquals(HttpStatus.FORBIDDEN, failure.getStatusCode());
+        verify(store, never()).grantObject(any());
     }
 
     @Test
     void firstOpeningWithGovernanceChangeGrantsTheSameTree() {
         var fixture = openingCandidates();
-        when(store.managementGroups(DOMAIN, readOnlyCtx.managementPolicyIds()))
-                .thenReturn(Map.of("authorization", ManagementOperations.Access.CHANGE));
+        when(store.managementOperations(DOMAIN, readOnlyCtx.managementPolicyIds()))
+                .thenReturn(Set.of(AuthorizationPolicies.CHANGE));
         var receipt = policies.grantInitialEntries(readOnlyCtx, Set.of(fixture.entry().id()), fixture.candidates());
 
         assertEquals(List.of("Runs the report", "Borrowed metric"), receipt.granted());
         assertTrue(receipt.notGranted().isEmpty());
+        verify(store).grantObject(new ObjectGrant(POLICY, fixture.entry(), Verb.ENTER, null));
         verify(store).grantObject(fixture.action());
         verify(store).grantObject(fixture.metric());
     }
@@ -110,69 +99,38 @@ class AuthorizationPoliciesTest {
         action.setCreatedBy("viewer");
         when(actions.queryById(action.getId())).thenReturn(new Object[] {action});
         when(admin.getJSONRule(DOMAIN)).thenReturn(Map.of());
-        var metric = new MetricView();
-        metric.setId("shared-metric");
-        metric.setDomainId(DOMAIN);
-        metric.setCreatedBy("someone-else");
-        when(metrics.queryById(metric.getId(), DOMAIN)).thenReturn(new Object[] {metric});
+        var metricId = "shared-metric";
         var scope = new GrantScope(GrantScope.Kind.all, null, null);
         var candidates = List.of(new AuthorizationPolicies.EntryContentCandidates(entry.id(), List.of(
-                new AuthorizationPolicies.EntryContentFact(Kind.ACTION, action.getId(), Verb.EXECUTE, false, scope, null, "Runs the report"),
-                new AuthorizationPolicies.EntryContentFact(Kind.METRIC, metric.getId(), Verb.USE, false, null, null, "Borrowed metric"))));
+                new AuthorizationPolicies.EntryContentFact(Kind.ACTION, action.getId(), Verb.EXECUTE, scope, null, "Runs the report"),
+                new AuthorizationPolicies.EntryContentFact(Kind.METRIC, metricId, Verb.USE, null, null, "Borrowed metric"))));
         return new OpeningFixture(entry,
                 new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.ACTION, action.getId()), Verb.EXECUTE, scope),
-                new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.METRIC, metric.getId()), Verb.USE, null), candidates);
+                new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.METRIC, metricId), Verb.USE, null), candidates);
     }
 
     @Test
-    void listsGroupCatalogAndReplacesManagementGroupsAtomically() {
-        var copy = GovernancePanelCopy.of("en");
-        var catalog = policies.managementGroupCatalog(copy);
-        assertEquals(List.of("member-api-keys", "authorization", "mcp", "production-environment"),
-                catalog.stream().map(AuthorizationPolicies.ManagementGroupCatalogEntry::groupId).toList());
-        assertEquals(List.of(ManagementOperations.Access.CHANGE), catalog.get(0).levels());
-        assertEquals(copy.get("policy.opGroupDesc.member-api-keys"), catalog.get(0).description());
-        assertEquals(List.of(ManagementOperations.Access.READ, ManagementOperations.Access.CHANGE),
-                catalog.get(1).levels());
-        assertNull(catalog.get(1).description());
-        assertEquals(List.of(ManagementOperations.Access.READ), catalog.get(2).levels());
-        assertNull(catalog.get(2).description());
-        assertEquals(List.of(ManagementOperations.Access.CHANGE), catalog.get(3).levels());
-        assertNull(catalog.get(3).description());
-
-        when(store.managementGroups(DOMAIN, Set.of(POLICY))).thenReturn(Map.of(
-                "authorization", ManagementOperations.Access.READ,
-                "mcp", ManagementOperations.Access.READ));
-
-        assertEquals(Map.of(
-                "authorization", ManagementOperations.Access.READ,
-                "mcp", ManagementOperations.Access.READ),
-                policies.listManagementGroups(readOnlyCtx, POLICY));
-
-        policies.replaceManagementGroups(adminCtx, POLICY, Map.of(
-                "authorization", ManagementOperations.Access.CHANGE));
-        verify(store).revokeManagementGroup(DOMAIN, POLICY, "mcp");
-        verify(store).grantManagementGroup(DOMAIN, POLICY, "authorization", ManagementOperations.Access.CHANGE);
-        verify(store, never()).revokeManagementGroup(DOMAIN, POLICY, "authorization");
-
-        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
-                () -> policies.replaceManagementGroups(adminCtx, POLICY,
-                        Map.of("unknown-group", ManagementOperations.Access.READ))).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
-                () -> policies.replaceManagementGroups(adminCtx, POLICY,
-                        Map.of("mcp", ManagementOperations.Access.CHANGE))).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
-                () -> policies.replaceManagementGroups(adminCtx, POLICY,
-                        Map.of("production-environment", ManagementOperations.Access.READ))).getStatusCode());
-
-        var forbidden = assertThrows(ResponseStatusException.class,
-                () -> policies.replaceManagementGroups(readOnlyCtx, POLICY,
-                        Map.of("authorization", ManagementOperations.Access.READ)));
-        assertEquals(HttpStatus.FORBIDDEN, forbidden.getStatusCode());
+    void replacesManagementOperationsAsAnExactSet() {
+        when(store.managementOperations(DOMAIN, Set.of(POLICY))).thenReturn(Set.of(AuthorizationPolicies.READ));
+        policies.replaceManagementOperations(adminCtx, POLICY, List.of(AuthorizationPolicies.CHANGE));
+        verify(store).revokeManagementOperation(DOMAIN, POLICY, AuthorizationPolicies.READ);
+        verify(store).grantManagementOperation(DOMAIN, POLICY, AuthorizationPolicies.CHANGE);
+        assertThrows(ResponseStatusException.class, () -> policies.replaceManagementOperations(adminCtx, POLICY,
+                List.of("unknown.operation")));
+        policies.replaceManagementOperations(adminCtx, POLICY, List.of(AuthorizationPolicies.READ, AuthorizationPolicies.READ));
+        verify(store, never()).grantManagementOperation(DOMAIN, POLICY, AuthorizationPolicies.READ);
     }
 
     @Test
-    void replacesObjectGrantsValidatingActionScopesAndClassLevelCreate() {
+    void rejectsEditGrantsOnBuiltins() {
+        var target = new ObjectTarget(DOMAIN, Kind.PANEL, "builtin-product-frame");
+        assertThrows(ResponseStatusException.class,
+                () -> policies.grantObject(adminCtx, new ObjectGrant(POLICY, target, Verb.EDIT, null)));
+        verify(store, never()).grantObject(any());
+    }
+
+    @Test
+    void replacesObjectGrantsValidatingActionScopes() {
         var ticketAction = new Action();
         ticketAction.setId("approve");
         ticketAction.setDomainId(DOMAIN);
@@ -188,11 +146,12 @@ class AuthorizationPoliciesTest {
 
         var newEntry = new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.ENTRY, "app-a/new"), Verb.ENTER, null);
         var agentView = new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.AGENT, "agent-1"), Verb.VIEW, null);
-        var createAgent = new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.AGENT, ""), Verb.CREATE, null);
         var scopedAction = new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.ACTION, "approve"), Verb.EXECUTE,
                 new GrantScope(GrantScope.Kind.assigned_to_self, "Ticket", "assignee"));
 
-        policies.replaceObjectGrants(adminCtx, POLICY, List.of(keptAgentUse, newEntry, agentView, createAgent, scopedAction));
+        when(store.registeredTarget(newEntry.target())).thenReturn(true);
+        when(store.registeredTarget(agentView.target())).thenReturn(true);
+        policies.replaceObjectGrants(adminCtx, POLICY, List.of(keptAgentUse, newEntry, agentView, scopedAction));
 
         // Ladder normalization keeps only the highest explicit tier (VIEW) for agent-1, revoking the lower USE.
         verify(store).revokeObject(oldEntry);
@@ -200,7 +159,6 @@ class AuthorizationPoliciesTest {
         verify(store, never()).grantObject(keptAgentUse);
         verify(store).grantObject(newEntry);
         verify(store).grantObject(agentView);
-        verify(store).grantObject(createAgent);
         verify(store).grantObject(scopedAction);
     }
 
@@ -229,10 +187,65 @@ class AuthorizationPoliciesTest {
         var entry = new ObjectTarget(DOMAIN, Kind.ENTRY, "app-a/approval");
         var panelGrant = new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.PANEL, "panel-1"), Verb.USE, null);
 
+        when(store.registeredTarget(entry)).thenReturn(true);
+        when(store.registeredTarget(panelGrant.target())).thenReturn(true);
         policies.grantEntries(adminCtx, POLICY, List.of(entry), List.of(panelGrant), GovernancePanelCopy.of("en"));
 
         verify(store).grantObject(new ObjectGrant(POLICY, entry, Verb.ENTER, null));
         verify(store).grantObject(panelGrant);
+    }
+
+    @Test
+    void directWritesCannotPromoteStaleTargetsOrGrantScopedActionWildcards() {
+        var stale = new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.WRITE_FUNCTION, "missing"), Verb.EDIT, null);
+        var wrongDirection = new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.WRITE_FUNCTION, "reader"), Verb.EDIT, null);
+        when(store.policyObjectGrants(DOMAIN, POLICY)).thenReturn(List.of(stale));
+        policies.replaceObjectGrants(adminCtx, POLICY, List.of(stale));
+        assertThrows(AuthorizationPolicies.InvalidGrantTarget.class, () -> policies.grantObject(adminCtx, wrongDirection));
+        assertThrows(AuthorizationPolicies.InvalidGrantTarget.class,
+                () -> policies.applyObjectGrantChanges(adminCtx, POLICY, Set.of(stale), List.of(wrongDirection)));
+
+        var scoped = new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.ACTION, "*"), Verb.EXECUTE,
+                new GrantScope(GrantScope.Kind.assigned_to_self, "Ticket", "assignee"));
+        var glob = new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.PANEL, "panel-*"), Verb.USE, null);
+        assertThrows(ResponseStatusException.class, () -> policies.grantObject(adminCtx, scoped));
+        assertThrows(ResponseStatusException.class, () -> policies.grantObject(adminCtx, glob));
+        verify(store, never()).grantObject(any());
+        verify(store, never()).replaceObjectLevel(any(), any(), any());
+
+        policies.replaceObjectGrants(adminCtx, POLICY, List.of());
+        verify(store).revokeObject(stale);
+    }
+
+    @Test
+    void onlyApplicationEntriesCanMatchEntryWildcards() {
+        var global = new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.ENTRY, "*"), Verb.ENTER, null);
+        var perApp = new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.ENTRY, "app/*"), Verb.ENTER, null);
+        var valid = new ObjectTarget(DOMAIN, Kind.ENTRY, "app/future");
+        var detail = new ObjectTarget(DOMAIN, Kind.ENTRY, "object-detail:Customer");
+        assertTrue(AuthorizationWildcards.matches(valid, global));
+        assertTrue(AuthorizationWildcards.matches(valid, perApp));
+        assertFalse(AuthorizationWildcards.matches(detail, global));
+        assertFalse(AuthorizationWildcards.matches(detail, perApp));
+        assertThrows(ResponseStatusException.class, () -> policies.grantObject(adminCtx,
+                new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.ENTRY, "object-detail/*"), Verb.ENTER, null)));
+        assertThrows(AuthorizationPolicies.InvalidGrantTarget.class, () -> policies.grantObject(adminCtx, perApp));
+        when(store.registeredTarget(new ObjectTarget(DOMAIN, Kind.APPLICATION, "app"))).thenReturn(true);
+        policies.grantObject(adminCtx, perApp);
+        verify(store).grantObject(perApp);
+    }
+
+    @Test
+    void wildcardCannotApplyDependencyGrantsToADeletedEntry() {
+        var globalEntry = new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.ENTRY, "*"), Verb.ENTER, null);
+        when(store.policyObjectGrants(DOMAIN, POLICY)).thenReturn(List.of(globalEntry));
+        var deleted = new ObjectTarget(DOMAIN, Kind.ENTRY, "app/deleted");
+        when(store.registeredTarget(deleted)).thenReturn(false);
+        var dependent = new ObjectGrant(POLICY, new ObjectTarget(DOMAIN, Kind.PANEL, "panel"), Verb.USE, null);
+
+        assertThrows(AuthorizationPolicies.InvalidGrantTarget.class, () -> policies.grantEntries(adminCtx, POLICY,
+                List.of(), List.of(dependent), deleted.id(), GovernancePanelCopy.of("en")));
+        verify(store, never()).grantObject(any());
     }
 
     @Test

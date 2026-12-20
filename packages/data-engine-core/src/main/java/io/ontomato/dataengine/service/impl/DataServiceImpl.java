@@ -19,11 +19,14 @@ import io.ontomato.dataengine.bean.DslExecutionResult;
 import io.ontomato.dataengine.config.BusinessConfig;
 import io.ontomato.dataengine.config.DataRagConfig;
 import io.ontomato.dataengine.dao.VectorResourceDao;
+import io.ontomato.dataengine.dataAdapter.AdapterQueryContext;
 import io.ontomato.dataengine.dataAdapter.DataAdapter;
 import io.ontomato.dataengine.dataAdapter.DataAdapterRegistry;
+import io.ontomato.dataengine.dataAdapter.DataAdapterUpstreamAuthException;
 import io.ontomato.dataengine.dataAdapter.DslContractViolationException;
 import io.ontomato.dataengine.service.AdminService;
 import io.ontomato.dataengine.service.BusinessConfigService;
+import io.ontomato.dataengine.service.DataAdapterQueryContexts;
 import io.ontomato.dataengine.service.DataService;
 import io.ontomato.dataengine.service.ExecutionTarget;
 import io.ontomato.dataengine.service.LangService;
@@ -43,35 +46,47 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @Service
 public class DataServiceImpl implements DataService {
-	
+
 	@Autowired
     DataRagConfig dataRagConfig;
 
 	@Autowired
 	private DataAdapterRegistry dataAdapterRegistry;
-	
+
 	@Autowired
 	private BusinessConfigService businessConfigService;
-	
+
 	@Autowired
 	private VectorResourceDao vectorResourceDao;
-	
+
 	@Autowired
 	private AdminService adminService;
-	
+
 	@Autowired
 	private LangService langService;
-	
+
 	@Autowired
 	private LiveInstanceGraph liveInstanceGraph;
-	
+
 	@Override
 	public JSONObject queryInstanceGraph(String operation, JSONObject request, UserDataPermission permission, String domainId, ExecutionTarget target) {
 		return liveInstanceGraph.query(operation, request, permission, domainId, target);
 	}
-	
+
+	@Override
+	public JSONObject queryInstanceGraph(String operation, JSONObject request, UserDataPermission permission, String domainId,
+			ExecutionTarget target, AdapterQueryContext queryContext) {
+		return liveInstanceGraph.query(operation, request, permission, domainId, target, queryContext);
+	}
+
 	@Override
 	public JSONObject queryInfoByNode(JSONObject node, String lang, UserDataPermission permission, String domainId) {
+		return queryInfoByNode(node, lang, permission, domainId, null);
+	}
+
+	@Override
+	public JSONObject queryInfoByNode(JSONObject node, String lang, UserDataPermission permission, String domainId,
+			AdapterQueryContext queryContext) {
 		JSONObject ret = new JSONObject();
 		BusinessConfig businessConfig = businessConfigService.get(domainId);
 		try {
@@ -84,7 +99,7 @@ public class DataServiceImpl implements DataService {
 					break;
 				}
 			}
-			
+
 			if (classDef == null) {
 				ret.put("code", "OBJECT_NOT_FOUND");
 				ret.put("message", langService.get(lang, "Data.object.notExist"));
@@ -96,11 +111,11 @@ public class DataServiceImpl implements DataService {
 			} catch (IllegalArgumentException invalid) {
 				throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, invalid.getMessage(), invalid);
 			}
-			
+
 			// The instance graph names a node className:primaryKeyValue.
 			String pkField = DslUtil.getPrimaryKey(classDef);
 			String pkValue = node.getString("id").substring(node.getString("class").length() + 1);
-			
+
 			JSONArray dsls = new JSONArray();
 			JSONObject dsl = new JSONObject();
 			dsl.put("problem", "");
@@ -146,10 +161,14 @@ public class DataServiceImpl implements DataService {
 			answer.put("steps", steps);
 			dsl.put("answer", answer);
 			dsls.add(dsl);
-			DslExecutionResult[] results = HttpRequestUtil.executeDsl(dataRagConfig, dataAdapterRegistry.create(businessConfig, jsonRule), JSON.toJSONString(dsls, Feature.WriteMapNullValue), UUID.randomUUID().toString(), false, jsonRule, vectorResourceDao, permission, DslExecutionMode.OPTIMIZED, domainId);
+			AdapterQueryContext effectiveContext = DataAdapterQueryContexts.forDomainOrFallback(
+					queryContext, domainId, businessConfig.getDataAdapter());
+			DslExecutionResult[] results = HttpRequestUtil.executeDsl(dataRagConfig, dataAdapterRegistry.create(businessConfig, jsonRule), JSON.toJSONString(dsls, Feature.WriteMapNullValue), UUID.randomUUID().toString(), false, jsonRule, vectorResourceDao, permission, DslExecutionMode.OPTIMIZED, domainId, effectiveContext);
+			rethrowUpstreamAuthFailure(results[1]);
+			rethrowUpstreamAuthFailure(results[0]);
 			Map<String, Object> dataMap = results[0].rawResponse();
 			Map<String, Object> rowPermissionDataMap = results[1].rawResponse();
-			
+
 			if (dataMap.get("data") != null 
 					&& ((List)dataMap.get("data")).size() > 0 
 					&& ((Map)((List)dataMap.get("data")).get(0)).get("answer") != null
@@ -175,7 +194,7 @@ public class DataServiceImpl implements DataService {
 				ret.put("message", langService.get(lang, "Data.object.notExist"));
 				ret.put("success", false);
 			}
-		} catch (ResponseStatusException refusal) {
+		} catch (DataAdapterUpstreamAuthException | ResponseStatusException refusal) {
 			throw refusal;
 		} catch (Exception e) {
 			log.error(e.getMessage(), e);
@@ -183,27 +202,33 @@ public class DataServiceImpl implements DataService {
 			ret.put("message", langService.get(lang, "Data.query.error"));
 			ret.put("success", false);
 		}
-		
+
 		return ret;
 	}
 
 	@Override
 	public JSONObject fullTextSearch(JSONObject textSearch, String lang, UserDataPermission permission, String domainId) {
+		return fullTextSearch(textSearch, lang, permission, domainId, null);
+	}
+
+	@Override
+	public JSONObject fullTextSearch(JSONObject textSearch, String lang, UserDataPermission permission, String domainId,
+			AdapterQueryContext queryContext) {
 		JSONObject ret = new JSONObject();
 		BusinessConfig businessConfig = businessConfigService.get(domainId);
 		String term = textSearch.get("term").toString();
 		String limit = textSearch.get("limit").toString();
 		int iLimit = Integer.parseInt(limit);
-		
+
 		Map<String, Object> jsonRule = adminService.getJSONRule(domainId);
 		List<Map<String, Object>> classDefs = (List<Map<String, Object>>)jsonRule.get("classDef");
-		
+
 		JSONArray allQueryData = new JSONArray();
 		for(Map<String, Object> classDef : classDefs){
 			String classDesc = (String)classDef.get("showName");
 			String className = (String)classDef.get("className");
 			String pk = DslUtil.getPrimaryKey(classDef);
-			
+
 			FieldPermission fieldPermission = permission.getFieldPermissionByClassName(className);
 			if (permission.isFullData() || fieldPermission != null && !fieldPermission.isEmpty()) {
 				String sessionId = UUID.randomUUID().toString();
@@ -313,8 +338,11 @@ public class DataServiceImpl implements DataService {
 	            answer.put("steps", steps);
 	            dsl.put("answer", answer);
 	            dsls.add(dsl);
-	            
-	            DslExecutionResult[] results = HttpRequestUtil.executeDsl(dataRagConfig, dataAdapterRegistry.create(businessConfig, jsonRule), JSON.toJSONString(dsls, Feature.WriteMapNullValue), sessionId, true, jsonRule, vectorResourceDao, permission, DslExecutionMode.OPTIMIZED, domainId);
+
+	            AdapterQueryContext effectiveContext = DataAdapterQueryContexts.forDomainOrFallback(
+	                    queryContext, domainId, businessConfig.getDataAdapter());
+	            DslExecutionResult[] results = HttpRequestUtil.executeDsl(dataRagConfig, dataAdapterRegistry.create(businessConfig, jsonRule), JSON.toJSONString(dsls, Feature.WriteMapNullValue), sessionId, true, jsonRule, vectorResourceDao, permission, DslExecutionMode.OPTIMIZED, domainId, effectiveContext);
+	            rethrowUpstreamAuthFailure(results[1]);
 	            Map<String, Object> rowPermissionDataMap = results[1].rawResponse();
 	            JSONArray rows = new JSONArray();
 	            if (rowPermissionDataMap.get("data") != null 
@@ -349,7 +377,13 @@ public class DataServiceImpl implements DataService {
 
 	@Override
 	public JSONObject getClassAndCount(String lang, UserDataPermission permission, String domainId) {
-		JSONObject reply = liveInstanceGraph.query("statistics", new JSONObject(), permission, domainId, ExecutionTarget.LIVE);
+		return getClassAndCount(lang, permission, domainId, null);
+	}
+
+	@Override
+	public JSONObject getClassAndCount(String lang, UserDataPermission permission, String domainId,
+			AdapterQueryContext queryContext) {
+		JSONObject reply = liveInstanceGraph.query("statistics", new JSONObject(), permission, domainId, ExecutionTarget.LIVE, queryContext);
 		if (!reply.getBooleanValue("success")) {
 			return reply;
 		}
@@ -393,7 +427,7 @@ public class DataServiceImpl implements DataService {
 		ret.put("success", true);
 		return ret;
 	}
-	
+
 	static JSONObject buildClassQueryObject(String className, String searchTerm) {
 		JSONObject object = new JSONObject();
 		object.put("idx", 0);
@@ -413,7 +447,7 @@ public class DataServiceImpl implements DataService {
 	}
 
 	private Integer getCountByClassName(JSONObject queryObject, String pk, Map<String, Object> jsonRule,
-			UserDataPermission permission, String domainId) {
+			UserDataPermission permission, String domainId, AdapterQueryContext queryContext) {
 		String sessionId = UUID.randomUUID().toString();
 		JSONArray dsls = new JSONArray();
         JSONObject dsl = new JSONObject();
@@ -446,15 +480,18 @@ public class DataServiceImpl implements DataService {
         answer.put("steps", steps);
         dsl.put("answer", answer);
         dsls.add(dsl);
-        
+
         BusinessConfig businessConfig = businessConfigService.get(domainId);
-		DslExecutionResult[] results = HttpRequestUtil.executeDsl(dataRagConfig, dataAdapterRegistry.create(businessConfig, jsonRule), JSON.toJSONString(dsls, Feature.WriteMapNullValue), sessionId, true, jsonRule, vectorResourceDao, permission, DslExecutionMode.OPTIMIZED, domainId);
+        AdapterQueryContext effectiveContext = DataAdapterQueryContexts.forDomainOrFallback(
+                queryContext, domainId, businessConfig.getDataAdapter());
+		DslExecutionResult[] results = HttpRequestUtil.executeDsl(dataRagConfig, dataAdapterRegistry.create(businessConfig, jsonRule), JSON.toJSONString(dsls, Feature.WriteMapNullValue), sessionId, true, jsonRule, vectorResourceDao, permission, DslExecutionMode.OPTIMIZED, domainId, effectiveContext);
 		JSONArray rows = classPageRows(results[1]);
 		return rows.isEmpty() ? 0 : rows.getJSONObject(0).getIntValue("count_id");
 	}
 
 	private static JSONArray classPageRows(DslExecutionResult result) {
 		if (result.failed()) {
+			rethrowUpstreamAuthFailure(result);
 			Throwable cause = result.failure().cause();
 			if (cause instanceof DslContractViolationException violation) {
 				throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, ErrorText.queryError(violation), violation);
@@ -462,6 +499,17 @@ public class DataServiceImpl implements DataService {
 			throw new IllegalStateException("Class data query failed", cause);
 		}
 		return result.data().getJSONArray("data").getJSONObject(0).getJSONArray("answer");
+	}
+
+	private static void rethrowUpstreamAuthFailure(DslExecutionResult result) {
+		if (result == null || !result.failed()) {
+			return;
+		}
+		for (Throwable current = result.failure().cause(); current != null; current = current.getCause()) {
+			if (current instanceof DataAdapterUpstreamAuthException auth) {
+				throw auth;
+			}
+		}
 	}
 
 	private static ResponseStatusException invalidClassPage(String reason) {
@@ -539,19 +587,32 @@ public class DataServiceImpl implements DataService {
 
 	@Override
 	public JSONObject getClassDataByPage(JSONObject classSearch, String lang, UserDataPermission permission, String domainId) {
-		return getClassDataByPage(classSearch, lang, permission, true, domainId);
-	}
-	
-	@Override
-	public JSONObject getWholeClassDataByPage(JSONObject classSearch, String lang, UserDataPermission permission, String domainId) {
-		return getClassDataByPage(classSearch, lang, permission, false, domainId);
+		return getClassDataByPage(classSearch, lang, permission, true, domainId, null);
 	}
 
-	private JSONObject getClassDataByPage(JSONObject classSearch, String lang, UserDataPermission permission, boolean withBizzKey, String domainId) {
+	@Override
+	public JSONObject getClassDataByPage(JSONObject classSearch, String lang, UserDataPermission permission, String domainId,
+			AdapterQueryContext queryContext) {
+		return getClassDataByPage(classSearch, lang, permission, true, domainId, queryContext);
+	}
+
+	@Override
+	public JSONObject getWholeClassDataByPage(JSONObject classSearch, String lang, UserDataPermission permission, String domainId) {
+		return getClassDataByPage(classSearch, lang, permission, false, domainId, null);
+	}
+
+	@Override
+	public JSONObject getWholeClassDataByPage(JSONObject classSearch, String lang, UserDataPermission permission, String domainId,
+			AdapterQueryContext queryContext) {
+		return getClassDataByPage(classSearch, lang, permission, false, domainId, queryContext);
+	}
+
+	private JSONObject getClassDataByPage(JSONObject classSearch, String lang, UserDataPermission permission, boolean withBizzKey,
+			String domainId, AdapterQueryContext queryContext) {
 		BusinessConfig businessConfig = businessConfigService.get(domainId);
-		
+
 		JSONObject ret = new JSONObject();
-		
+
 		String className = classSearch.get("classname").toString();
 		String searchTerm = classSearch.getString("search");
 		if (searchTerm != null ) {
@@ -660,7 +721,7 @@ public class DataServiceImpl implements DataService {
         		field0.put("as", pk);
         		fields0.add(field0);
             }
-            
+
             output0.put("fields", fields0);
             output0.put("sort", JSONObject.of("fields", sortFields));
             JSONObject limit0 = new JSONObject();
@@ -680,10 +741,12 @@ public class DataServiceImpl implements DataService {
                 throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, ErrorText.queryError(violation), violation);
             }
             dsls.add(dsl);
-            
-			DslExecutionResult[] results = HttpRequestUtil.executeDsl(dataRagConfig, dataAdapterRegistry.create(businessConfig, jsonRule), JSON.toJSONString(dsls, Feature.WriteMapNullValue), sessionId, true, jsonRule, vectorResourceDao, permission, DslExecutionMode.OPTIMIZED, domainId);
+
+			AdapterQueryContext effectiveContext = DataAdapterQueryContexts.forDomainOrFallback(
+					queryContext, domainId, businessConfig.getDataAdapter());
+			DslExecutionResult[] results = HttpRequestUtil.executeDsl(dataRagConfig, dataAdapterRegistry.create(businessConfig, jsonRule), JSON.toJSONString(dsls, Feature.WriteMapNullValue), sessionId, true, jsonRule, vectorResourceDao, permission, DslExecutionMode.OPTIMIZED, domainId, effectiveContext);
             JSONArray rows = classPageRows(results[1]);
-			Integer totalCount = getCountByClassName(queryObject, pk, jsonRule, permission, domainId);
+			Integer totalCount = getCountByClassName(queryObject, pk, jsonRule, permission, domainId, effectiveContext);
             int totalPage = totalCount % pagecount == 0 ? totalCount / pagecount : totalCount / pagecount + 1;
             rows = io.ontomato.dataengine.service.QueryPermissions.mask(rows, analysis, permission);
             ret.put("data", rows);
@@ -699,15 +762,21 @@ public class DataServiceImpl implements DataService {
 			ret.put("message", langService.get(lang, "Data.dataPermission.noPermission"));
 			ret.put("success", false);
 		}
-		
+
 		return ret;
 	}
-	
+
 	@Override
 	public List<String> queryDistinctAttrValue(String className, String attrName, String query, UserDataPermission permission, String domainId) throws Exception {
+		return queryDistinctAttrValue(className, attrName, query, permission, domainId, null);
+	}
+
+	@Override
+	public List<String> queryDistinctAttrValue(String className, String attrName, String query, UserDataPermission permission,
+			String domainId, AdapterQueryContext queryContext) throws Exception {
         io.ontomato.dataengine.service.QueryPermissions.requireField(permission, className, attrName, io.ontomato.dataengine.service.QueryPermissions.Use.GROUP);
 		List<String> values = new ArrayList<String>();
-		
+
 		Map<String, Object> jsonRule = adminService.getJSONRule(domainId);
 		List<Map<String, Object>> classDefs = (List<Map<String, Object>>)jsonRule.get("classDef");
 		Map<String, Object> classDef = null;
@@ -774,9 +843,12 @@ public class DataServiceImpl implements DataService {
 			        answer.put("steps", steps);
 			        dsl.put("answer", answer);
 			        dsls.add(dsl);
-			        
+
 			        BusinessConfig businessConfig = businessConfigService.get(domainId);
-			        DslExecutionResult[] results = HttpRequestUtil.executeDsl(dataRagConfig, dataAdapterRegistry.create(businessConfig, jsonRule), JSON.toJSONString(dsls, Feature.WriteMapNullValue), sessionId, true, jsonRule, vectorResourceDao, permission, DslExecutionMode.OPTIMIZED, domainId);
+			        AdapterQueryContext effectiveContext = DataAdapterQueryContexts.forDomainOrFallback(
+			                queryContext, domainId, businessConfig.getDataAdapter());
+			        DslExecutionResult[] results = HttpRequestUtil.executeDsl(dataRagConfig, dataAdapterRegistry.create(businessConfig, jsonRule), JSON.toJSONString(dsls, Feature.WriteMapNullValue), sessionId, true, jsonRule, vectorResourceDao, permission, DslExecutionMode.OPTIMIZED, domainId, effectiveContext);
+			        rethrowUpstreamAuthFailure(results[1]);
 			        Map<String, Object> rowPermissionDataMap = results[1].rawResponse();
 			        if (rowPermissionDataMap.get("data") != null 
 			        		&& ((List)rowPermissionDataMap.get("data")).size() > 0 
@@ -792,7 +864,7 @@ public class DataServiceImpl implements DataService {
 				}
 			}
 		}
-		
+
 		return values;
 	}
 }

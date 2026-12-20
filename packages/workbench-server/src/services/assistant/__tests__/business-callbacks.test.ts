@@ -35,6 +35,10 @@ vi.mock("../../../config/environment", () => ({
 vi.mock("../../../config/query-settings", () => ({ getQueryTimeoutMs: () => 900_000 }));
 vi.mock("../skills", () => ({
   prepareAssistantSkills: mocks.skills,
+  prepareSystemAgentSkills: async (_domainId: string, builtIn: unknown[], _extra: unknown[], credentials: { locale?: string }) => {
+    const published = await mocks.publishPlatform(builtIn, credentials?.locale);
+    return { ...published, pageControl: published.callbacks.has("page-control"), currentPage: null };
+  },
   publishPlatformSkillsForLocale: mocks.publishPlatform,
   validateCurrentPageContext: async () => null,
 }));
@@ -53,7 +57,7 @@ import { prepareAnalystRun, type AssistantPreparation } from "../prepare";
 import { prepareAppBuilderRun } from "../../app-builder/prepare";
 import { executionBusinessCallbacks } from "../execution-callback";
 import { unwrapCallbackCredential } from "../../agent-runtime/callback-credential";
-import { skillRegistryManager } from "../../../core/skills/registry/manager";
+import { skillRegistryManager } from "../../skills/registry-manager";
 import type { RuntimeSkillRef } from "@ontomato/contracts/agent-runtime-skills";
 
 const sessionId = "11111111-1111-4111-8111-111111111111";
@@ -351,8 +355,8 @@ it("keeps platform-mode URLs from page.mjs, dashboard-skill and app-builder insi
     await runNodeScript(dashboardScript, ["read", "--dashboard-id", "d1"], sessionEnv);
 
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../../..");
-    const { currentSdkClient } = await import(path.resolve(repoRoot, "skills/en/ontoplato-app-builder/scripts/current-sdk.mjs"));
-    const { panelRegistrationClient } = await import(path.resolve(repoRoot, "skills/en/ontoplato-app-builder/scripts/panel-registration.mjs"));
+    const { currentSdkClient } = await import(path.resolve(repoRoot, "skills/en/ontoplato-panel-builder/scripts/current-sdk.mjs"));
+    const { panelRegistrationClient } = await import(path.resolve(repoRoot, "skills/en/ontoplato-panel-builder/scripts/panel-registration.mjs"));
     const sdk = currentSdkClient({ workbenchUrl: sessionEnv.ONTOMATO_WORKBENCH_URL, headers: { tk: sessionEnv.ONTOMATO_TK } });
     await sdk.current();
     await sdk.read({ publicBasePath: "", sdkBasePath: "/apps-sdk/current" }, "sdk.json");

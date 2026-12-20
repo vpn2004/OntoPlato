@@ -3,12 +3,14 @@ package io.ontomato.dataengine.productstorage;
 import static io.ontomato.dataengine.productstorage.ProductStorageTypes.*;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -20,12 +22,29 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 @Repository
-@DependsOn("governedProductStorageSchema")
+@DependsOn({"governedProductStorageSchema", "applicationCatalogUpgrade"})
 class GovernedProductStore {
-    private static final String OBJECTS = " FROM governed_product_object o ";
+    private static final String OBJECTS_DIRECT = " FROM governed_product_object o ";
+    private static final String OBJECTS = """
+             FROM governed_product_object o
+             LEFT JOIN sys_application a
+               ON o.owner_app_id IS NOT NULL AND a.domain_id = o.domain_id AND a.id = o.owner_app_id
+            """;
     private static final String METADATA = """
-            SELECT o.domain_id, o.kind, o.id, o.owner_id, o.name, o.status, o.revision,
-                   o.xmin::text AS storage_version, o.created_at, o.updated_at
+            SELECT o.domain_id, o.kind, o.id, o.owner_id,
+                   o.coauthor_ids::text AS coauthor_ids_json, o.owner_app_id,
+                   a.owner_user_id AS app_owner_id, a.coauthor_ids::text AS app_coauthor_ids_json,
+                   o.name, o.status, o.revision,
+                   CASE WHEN a.id IS NULL THEN o.xmin::text ELSE o.xmin::text || ':' || a.xmin::text END AS storage_version,
+                   o.created_at, o.updated_at
+            """;
+    private static final String METADATA_DIRECT = """
+            SELECT o.domain_id, o.kind, o.id, o.owner_id,
+                   o.coauthor_ids::text AS coauthor_ids_json, o.owner_app_id,
+                   NULL::text AS app_owner_id, NULL::text AS app_coauthor_ids_json,
+                   o.name, o.status, o.revision,
+                   o.xmin::text AS storage_version,
+                   o.created_at, o.updated_at
             """;
     private static final String REFERENCES = """
             , (SELECT coalesce(jsonb_agg(jsonb_build_object(
@@ -35,14 +54,21 @@ class GovernedProductStore {
                WHERE (r.domain_id, r.source_kind, r.source_id) = (o.domain_id, o.kind, o.id))::text
                AS references_json
             """;
+    private static final String REFERENCES_SQLITE = """
+            , COALESCE((SELECT json_group_array(json_object(
+                       'targetKind', r.target_kind, 'targetId', r.target_id, 'usage', r.usage))
+               FROM (SELECT target_kind, target_id, usage FROM governed_product_reference
+                     WHERE domain_id = o.domain_id AND source_kind = o.kind AND source_id = o.id
+                     ORDER BY target_kind, target_id, usage) r), '[]')
+               AS references_json
+            """;
     private static final String KEY = "o.domain_id = :domain AND o.kind = :kind AND o.id = :id";
     private static final String INSERT = """
             INSERT INTO governed_product_object
-                (domain_id, kind, id, owner_id, name, status, revision, definition, created_at, updated_at)
-            VALUES (:domain, :kind, :id, :owner, :name, :status, :revision, CAST(:definition AS jsonb),
+                (domain_id, kind, id, owner_id, owner_app_id, name, status, revision, definition, created_at, updated_at)
+            VALUES (:domain, :kind, :id, :owner, :ownerApp, :name, :status, :revision, CAST(:definition AS jsonb),
                     coalesce(:created, now()), coalesce(:updated, now()))
             """;
-    private static final String NAME_BUCKET = "CASE WHEN btrim(o.name) = '' THEN 1 ELSE 0 END";
 
     private final JdbcTemplate db;
     private final NamedParameterJdbcTemplate sql;
@@ -51,7 +77,12 @@ class GovernedProductStore {
     GovernedProductStore(JdbcTemplate db, ObjectMapper json) {
         this.db = db;
         this.sql = new NamedParameterJdbcTemplate(db);
-        this.json = json;
+        // A 20 MiB single binary file in a skill package becomes ~26.7 MiB of Base64 in JSONB.
+        this.json = json.copy();
+        this.json.getFactory().setStreamReadConstraints(StreamReadConstraints.builder()
+                .maxStringLength(32 * 1024 * 1024)
+                .maxDocumentLength(64L * 1024 * 1024)
+                .build());
     }
 
     void lockDomain(String domain) {
@@ -59,7 +90,13 @@ class GovernedProductStore {
     }
 
     boolean exists(Key key) {
-        return sql.queryForObject("SELECT EXISTS (SELECT 1" + OBJECTS + "WHERE " + KEY + ")", params(key), Boolean.class);
+        return sql.queryForObject("SELECT EXISTS (SELECT 1" + OBJECTS_DIRECT + "WHERE " + KEY + ")", params(key), Boolean.class);
+    }
+
+    boolean domainApplicationExists(String domainId, String appId) {
+        return Boolean.TRUE.equals(db.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM sys_application WHERE domain_id = ? AND id = ?)",
+                Boolean.class, domainId, appId));
     }
 
     boolean sharedIdTaken(Key key) {
@@ -67,6 +104,13 @@ class GovernedProductStore {
                 SELECT EXISTS (SELECT 1 FROM governed_product_object
                 WHERE domain_id = ? AND id = ? AND kind IN ('PANEL', 'PROJECTION', 'COMPONENT'))
                 """, Boolean.class, key.domainId(), key.id());
+    }
+
+    boolean isDomainComponentPackageMember(String domain, String componentId) {
+        return Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM domain_component_package_member
+                WHERE domain_id = ? AND component_id = ?)
+                """, Boolean.class, domain, componentId));
     }
 
     StoredRecord find(Key key, boolean definition, boolean references) {
@@ -90,7 +134,7 @@ class GovernedProductStore {
     ListResult list(ListInput input) {
         if ((input.ids() != null && input.ids().isEmpty()) || (input.ownerIds() != null && input.ownerIds().isEmpty())
                 || (input.targetFilter() != null && input.targetFilter().targetIds().isEmpty())) {
-            return new ListResult(List.of(), 0, null);
+            return new ListResult(List.of(), 0);
         }
 
         var filters = new ArrayList<String>();
@@ -98,10 +142,18 @@ class GovernedProductStore {
         filter(filters, values, "o.kind = :kind", "kind", input.kind().name());
         if (!input.allDomains()) filter(filters, values, "o.domain_id = :domain", "domain", input.domainId());
         filter(filters, values, "o.id IN (:ids)", "ids", input.ids());
-        filter(filters, values, "o.owner_id IN (:owners)", "owners", input.ownerIds());
-        filter(filters, values, "o.status = :status", "status", input.status());
-        filter(filters, values, "(strpos(lower(o.name), lower(:query)) > 0 OR strpos(lower(o.id), lower(:query)) > 0)",
-                "query", input.query());
+        boolean onnSqlite = db.getDataSource() instanceof io.ontomato.dataengine.core.db.onn.OnnCoreSqliteDataSource;
+        filter(filters, values, onnSqlite ? """
+                (o.owner_id IN (:owners)
+                 OR EXISTS (SELECT 1 FROM json_each(COALESCE(o.coauthor_ids, '[]')) AS c WHERE c.value IN (:owners))
+                 OR (a.id IS NOT NULL AND (a.owner_user_id IN (:owners)
+                     OR EXISTS (SELECT 1 FROM json_each(COALESCE(a.coauthor_ids, '[]')) AS ac WHERE ac.value IN (:owners)))))
+                """ : """
+                (o.owner_id IN (:owners)
+                 OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(o.coauthor_ids) AS c(id) WHERE c.id IN (:owners))
+                 OR (a.id IS NOT NULL AND (a.owner_user_id IN (:owners)
+                     OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(a.coauthor_ids) AS ac(id) WHERE ac.id IN (:owners)))))
+                """, "owners", input.ownerIds());
         if (input.targetFilter() != null) {
             var target = input.targetFilter();
             values.put("targetKind", target.targetKind().name());
@@ -116,61 +168,35 @@ class GovernedProductStore {
         }
         String where = "WHERE " + String.join(" AND ", filters);
         long total = sql.queryForObject("SELECT count(*)" + OBJECTS + where, values, Long.class);
-        if (total == 0) return new ListResult(List.of(), 0, null);
+        if (total == 0) return new ListResult(List.of(), 0);
 
-        boolean byName = input.sort() == Sort.name;
-        String key = byName ? "lower(o.name)" : "o.updated_at";
-        String order = byName ? NAME_BUCKET + " ASC, " + key + " ASC, o.id ASC" : key + " DESC, o.id DESC";
-        String domainColumn = input.allDomains() ? ", o.domain_id" : "";
-        String domainParam = input.allDomains() ? ", :cursorDomain" : "";
-        if (input.allDomains()) order += domainColumn + (byName ? " ASC" : " DESC");
-
-        if (input.cursor() != null) {
-            var cursor = input.cursor();
-            String cursorKey = cursor.key();
-            if (input.allDomains()) {
-                int split = cursorKey.indexOf('\n');
-                if (split <= 0) throw badRequest("Invalid cross-domain cursor.");
-                values.put("cursorDomain", cursorKey.substring(0, split));
-                cursorKey = cursorKey.substring(split + 1);
-            }
-            values.put("cursorKey", cursorKey);
-            values.put("cursorId", cursor.id());
-            where += byName
-                    ? " AND (" + NAME_BUCKET + ", lower(o.name), o.id" + domainColumn + ") > "
-                      + "(CASE WHEN btrim(:cursorKey) = '' THEN 1 ELSE 0 END, :cursorKey, :cursorId" + domainParam + ")"
-                    : " AND (o.updated_at, o.id" + domainColumn + ") < (CAST(:cursorKey AS timestamptz), :cursorId" + domainParam + ")";
-        }
+        String order = input.allDomains() ? "o.domain_id ASC, o.id ASC" : "o.id ASC";
         String page = "";
         if (input.limit() != null) {
-            values.put("limit", input.limit().longValue() + 1);
-            page += " LIMIT :limit";
+            values.put("limit", input.limit());
+            page = " LIMIT :limit";
         }
-        if (input.offset() != null) {
-            values.put("offset", input.offset());
-            page += " OFFSET :offset";
-        }
-        var rows = sql.query(select(input.includeDefinition(), input.includeReferences())
-                        .replace(METADATA, METADATA + ", " + key + "::text AS cursor_key")
-                        + where + " ORDER BY " + order + page,
-                values, (rs, row) -> new PageRow(mapper(input.includeDefinition(), input.includeReferences()).mapRow(rs, row),
-                        byName ? rs.getString("cursor_key") : rs.getObject("updated_at", OffsetDateTime.class).toInstant().toString()));
-        Cursor next = null;
-        if (input.limit() != null && rows.size() > input.limit()) {
-            rows = rows.subList(0, input.limit());
-            var last = rows.getLast();
-            next = new Cursor((input.allDomains() ? last.record().domainId() + "\n" : "") + last.key(), last.record().id());
-        }
-        return new ListResult(rows.stream().map(PageRow::record).toList(), total, next);
+        var rows = sql.query(select(input.includeDefinition(), input.includeReferences()) + where + " ORDER BY " + order + page,
+                values, mapper(input.includeDefinition(), input.includeReferences()));
+        return new ListResult(rows, total);
     }
-
-    private record PageRow(StoredRecord record, String key) {}
 
     record GraphRow(StoredRecord record, Boolean template) {}
 
+    private boolean isOnnSqlite() {
+        return db.getDataSource() instanceof io.ontomato.dataengine.core.db.onn.OnnCoreSqliteDataSource;
+    }
+
+    private String referencesSql() {
+        return isOnnSqlite() ? REFERENCES_SQLITE : REFERENCES;
+    }
+
     List<GraphRow> graphRecords(String domain) {
-        return sql.query((METADATA + ", CASE WHEN o.kind = 'PANEL' THEN o.definition -> 'template' = 'true'::jsonb END AS template"
-                + REFERENCES + OBJECTS) + """
+        String templateExpr = isOnnSqlite()
+                ? "CASE WHEN o.kind = 'PANEL' THEN (json_extract(o.definition, '$.template') = 1 OR json_extract(o.definition, '$.template') = 'true') END"
+                : "CASE WHEN o.kind = 'PANEL' THEN o.definition -> 'template' = 'true'::jsonb END";
+        return sql.query((METADATA + ", " + templateExpr + " AS template"
+                + referencesSql() + OBJECTS) + """
                 WHERE o.domain_id = :domain AND o.kind IN ('PANEL', 'PROJECTION', 'OBJECT_DETAIL')
                 ORDER BY o.kind, o.id
                 """, Map.of("domain", domain), (rs, row) ->
@@ -190,12 +216,32 @@ class GovernedProductStore {
                 """ + domain + ") ORDER BY o.domain_id, o.kind, o.id", values, mapper(false, false));
     }
 
+    List<StoredRecord> referringAny(String domain, TargetKind targetKind, List<String> targetIds) {
+        if (targetIds.isEmpty()) return List.of();
+        return sql.query(select(false, false) + """
+                WHERE EXISTS (SELECT 1 FROM governed_product_reference r
+                WHERE (r.domain_id, r.source_kind, r.source_id) = (o.domain_id, o.kind, o.id)
+                AND r.domain_id = :domain AND r.target_kind = :kind AND r.target_id IN (:ids))
+                ORDER BY o.domain_id, o.kind, o.id
+                """, Map.of("domain", domain, "kind", targetKind.name(), "ids", targetIds), mapper(false, false));
+    }
+
+    List<StoredRecord> referringAnyAllDomains(TargetKind targetKind, List<String> targetIds) {
+        if (targetIds.isEmpty()) return List.of();
+        return sql.query(select(false, false) + """
+                WHERE EXISTS (SELECT 1 FROM governed_product_reference r
+                WHERE (r.domain_id, r.source_kind, r.source_id) = (o.domain_id, o.kind, o.id)
+                AND r.target_kind = :kind AND r.target_id IN (:ids))
+                ORDER BY o.domain_id, o.kind, o.id
+                """, Map.of("kind", targetKind.name(), "ids", targetIds), mapper(false, false));
+    }
+
     List<String> domainIds() {
         return db.queryForList("SELECT id FROM sys_domain ORDER BY id", String.class);
     }
 
     List<StoredRecord> presetAgents(String domain, List<String> kinds) {
-        return sql.query(select(true, false) + """
+        return sql.query(METADATA_DIRECT + ", o.definition::text AS definition_json" + OBJECTS_DIRECT + """
                 WHERE o.domain_id = :domain AND o.kind = 'AGENT' AND o.definition ->> 'kind' IN (:kinds)
                 """, Map.of("domain", domain, "kinds", kinds), mapper(true, false));
     }
@@ -207,12 +253,12 @@ class GovernedProductStore {
         return sql.update("""
                 UPDATE governed_product_object o SET definition = jsonb_set(
                     jsonb_set(definition, '{sortOrder}', to_jsonb(CAST(:sortOrder AS integer))),
-                    '{applicationId}', to_jsonb(CAST(:applicationId AS text))),
+                    '{applicationId}', COALESCE(to_jsonb(CAST(:applicationId AS text)), 'null'::jsonb)),
                     revision = revision + 1, updated_at = now()
                 WHERE
                 """ + KEY + """
                  AND (definition -> 'sortOrder' IS DISTINCT FROM to_jsonb(CAST(:sortOrder AS integer))
-                  OR definition -> 'applicationId' IS DISTINCT FROM to_jsonb(CAST(:applicationId AS text)))
+                  OR definition -> 'applicationId' IS DISTINCT FROM COALESCE(to_jsonb(CAST(:applicationId AS text)), 'null'::jsonb))
                 """, values);
     }
 
@@ -232,7 +278,12 @@ class GovernedProductStore {
 
     int insert(Key key, String owner, String name, String status, int revision, String definition,
             Instant created, Instant updated, boolean migrate) {
-        var values = writeParams(key, owner, name, status, definition);
+        return insert(key, owner, null, name, status, revision, definition, created, updated, migrate);
+    }
+
+    int insert(Key key, String owner, String ownerAppId, String name, String status, int revision, String definition,
+            Instant created, Instant updated, boolean migrate) {
+        var values = writeParams(key, owner, ownerAppId, name, status, definition);
         values.put("revision", revision);
         values.put("created", created == null ? null : created.atOffset(ZoneOffset.UTC));
         values.put("updated", updated == null ? null : updated.atOffset(ZoneOffset.UTC));
@@ -240,11 +291,47 @@ class GovernedProductStore {
     }
 
     void update(Key key, String owner, String name, String status, String definition) {
+        update(key, owner, null, name, status, definition);
+    }
+
+    void update(Key key, String owner, String ownerAppId, String name, String status, String definition) {
         sql.update("""
-                UPDATE governed_product_object o SET owner_id = :owner, name = :name, status = :status,
+                UPDATE governed_product_object o SET owner_id = :owner, owner_app_id = :ownerApp, name = :name, status = :status,
                     revision = revision + 1, definition = CAST(:definition AS jsonb), updated_at = now()
                 WHERE
-                """ + KEY, writeParams(key, owner, name, status, definition));
+                """ + KEY, writeParams(key, owner, ownerAppId, name, status, definition));
+    }
+
+    void updateCoauthors(Key key, List<String> coauthorIds) {
+        var values = new LinkedHashMap<>(params(key));
+        try {
+            values.put("coauthors", json.writeValueAsString(coauthorIds == null ? List.of() : coauthorIds));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Failed to serialize coauthor IDs", e);
+        }
+        sql.update("""
+                UPDATE governed_product_object o
+                SET coauthor_ids = CAST(:coauthors AS jsonb), updated_at = now()
+                WHERE
+                """ + KEY, values);
+    }
+
+    int setOwnerAppIfNull(Key key, String ownerAppId) {
+        var values = new LinkedHashMap<>(params(key));
+        values.put("ownerApp", ownerAppId);
+        return sql.update("""
+                UPDATE governed_product_object o
+                SET owner_app_id = :ownerApp, updated_at = now()
+                WHERE
+                """ + KEY + " AND o.owner_app_id IS NULL", values);
+    }
+
+    int clearOwnerApp(String domainId, String appId) {
+        return db.update("""
+                UPDATE governed_product_object
+                SET owner_app_id = NULL, updated_at = now()
+                WHERE domain_id = ? AND owner_app_id = ?
+                """, domainId, appId);
     }
 
     void delete(Key key) {
@@ -278,25 +365,35 @@ class GovernedProductStore {
         return Map.of("domain", key.domainId(), "kind", key.kind().name(), "id", key.id());
     }
 
-    private static Map<String, Object> writeParams(Key key, String owner, String name, String status, String definition) {
+    private static Map<String, Object> writeParams(Key key, String owner, String ownerAppId, String name, String status, String definition) {
         var values = new LinkedHashMap<>(params(key));
         values.put("owner", owner);
+        values.put("ownerApp", ownerAppId);
         values.put("name", name);
         values.put("status", status);
         values.put("definition", definition);
         return values;
     }
 
-    private static String select(boolean definition, boolean references) {
+    private String select(boolean definition, boolean references) {
         return METADATA + (definition ? ", o.definition::text AS definition_json" : "")
-                + (references ? REFERENCES : "") + OBJECTS;
+                + (references ? referencesSql() : "") + OBJECTS;
     }
 
     private RowMapper<StoredRecord> mapper(boolean definition, boolean references) {
         return (rs, row) -> {
             try {
+                String ownerId = rs.getString("owner_id");
+                List<String> coauthorIds = parseStringList(rs.getString("coauthor_ids_json"));
+                String ownerAppId = rs.getString("owner_app_id");
+                var effective = new LinkedHashSet<String>(coauthorIds);
+                String appOwnerId = rs.getString("app_owner_id");
+                if (appOwnerId != null && !appOwnerId.isBlank()) effective.add(appOwnerId);
+                effective.addAll(parseStringList(rs.getString("app_coauthor_ids_json")));
+                if (ownerId != null && !ownerId.isBlank()) effective.remove(ownerId);
                 return new StoredRecord(rs.getString("domain_id"), Kind.valueOf(rs.getString("kind")), rs.getString("id"),
-                        rs.getString("owner_id"), rs.getString("name"), rs.getString("status"), rs.getInt("revision"),
+                        ownerId, coauthorIds, List.copyOf(effective), ownerAppId,
+                        rs.getString("name"), rs.getString("status"), rs.getInt("revision"),
                         rs.getString("storage_version"), rs.getObject("created_at", OffsetDateTime.class).toInstant().toString(),
                         rs.getObject("updated_at", OffsetDateTime.class).toInstant().toString(),
                         definition ? json.readTree(rs.getString("definition_json")) : null,
@@ -306,5 +403,16 @@ class GovernedProductStore {
                 throw new IllegalStateException("Invalid persisted governed product JSON", e);
             }
         };
+    }
+
+    private List<String> parseStringList(String raw) throws JsonProcessingException {
+        if (raw == null || raw.isBlank()) return List.of();
+        List<String> parsed = json.readValue(raw, json.getTypeFactory().constructCollectionType(List.class, String.class));
+        if (parsed == null || parsed.isEmpty()) return List.of();
+        var clean = new LinkedHashSet<String>();
+        for (String item : parsed) {
+            if (item != null && !item.isBlank()) clean.add(item);
+        }
+        return List.copyOf(clean);
     }
 }

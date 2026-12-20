@@ -12,6 +12,7 @@ import {
   AssignmentError,
   assertEligible,
   buildRoleDirectory,
+  canonicalizePrincipal,
   directoryFromStepCandidates,
   parseAssignee,
   reportCandidates,
@@ -50,6 +51,7 @@ const createRunSchema = z.object({
   goalText: z.string().nullish(),
   triggerRef: z.string().nullish(),
   triggerKey: z.string().nullish(),
+  requestId: z.string().trim().min(1).max(128).optional(),
   schemaRef: z.string().nullish(),
   branchId: z.string().optional(),
   actsOn: z
@@ -76,6 +78,10 @@ const decideSchema = z.object({
   decider: z.string().min(1),
   verdict: z.enum(["approve", "reject"]),
   comment: z.string().nullish(),
+});
+
+const workItemDecideSchema = decideSchema.extend({
+  retryInterrupted: z.boolean().optional(),
 });
 
 const assignSchema = z.object({
@@ -296,7 +302,7 @@ export function createApp(
     templateRef: string,
     templateVersion: number | null | undefined,
     stepRef: string,
-  ): { workflowId: string; version: number; stepNo: number } | null {
+  ): { workflowId: string; version: number; step: number } | null {
     if (!templateRef.startsWith("workflow:") || !templateVersion || templateVersion < 1) {
       return null;
     }
@@ -305,12 +311,44 @@ export function createApp(
     return {
       workflowId: templateRef.slice("workflow:".length),
       version: templateVersion,
-      stepNo,
+      step: stepNo,
     };
   }
 
   function actorCredentialOf(caller: VerifiedCaller | null) {
     return caller ? { credential: caller.credential, principal: caller.loginCode, userId: caller.id } : undefined;
+  }
+
+  async function writeCaseAndContinue(
+    request: express.Request,
+    runtime: DomainRuntime,
+    mode: "submit" | "fill",
+    role: "requester" | "assignee",
+  ) {
+    const input = caseWriteSchema.parse(request.body);
+    const caller = await requireCaller(request, runtime.provider);
+    const actor = claimedSubject(caller, input.actor, role);
+    const runId = request.params.id;
+    if (!runId) throw new Error("Run not found");
+    const saved = await ledger.withRunLock(runId, async () => {
+      const result = await ledger.writeCase(
+        runId,
+        actor,
+        input.payload ?? {},
+        mode,
+      );
+      if (caller && options.backgroundSecret && runtime.backgroundWorker) {
+        await ledger.scheduleBackground(
+          runId,
+          sealJson(actorCredentialOf(caller), options.backgroundSecret),
+        );
+      }
+      return result;
+    });
+    if (caller && options.backgroundSecret && runtime.backgroundWorker) {
+      void runtime.backgroundWorker.drain().catch(() => undefined);
+    }
+    return saved;
   }
 
   function triggerDispatchId(request: express.Request): string | undefined {
@@ -330,17 +368,15 @@ export function createApp(
 
   async function stepDirectory(
     runtime: DomainRuntime,
-    coords: { workflowId: string; version: number; stepNo: number } | null,
-    caller: VerifiedCaller | null,
+    coords: { workflowId: string; version: number; step: number | string } | null,
   ): Promise<RoleDirectory> {
-    if (!coords || !caller) {
+    if (!coords) {
       return EMPTY_DEGRADED_DIRECTORY(runtime.singleSubject);
     }
     const result = await runtime.provider.stepCandidates(
       coords.workflowId,
       coords.version,
-      coords.stepNo,
-      caller.credential,
+      coords.step,
     );
     return directoryFromStepCandidates(result, runtime.singleSubject);
   }
@@ -350,16 +386,17 @@ export function createApp(
     run: RunRecord,
     node: TaskNode,
     assignedActor: string | null,
-    caller: VerifiedCaller | null,
   ): Promise<RoleDirectory> {
     const eligible = node.actor?.eligible;
-    if (!caller || assignedActor || !eligible || (eligible.kind !== "role" && eligible.kind !== "any")) {
+    if (
+      assignedActor ||
+      !eligible ||
+      (eligible.kind !== "role" && eligible.kind !== "any" && eligible.kind !== "principal")
+    ) {
       return EMPTY_DEGRADED_DIRECTORY(runtime.singleSubject);
     }
-    if (eligible.kind === "role") {
-      return stepDirectory(runtime, modelStepCoordinates(run, node), caller);
-    }
-    return buildRoleDirectory(await runtime.provider.subjects(caller.credential), [], runtime.singleSubject);
+    const { workflowId, version } = modelStepCoordinates(run, node);
+    return stepDirectory(runtime, { workflowId, version, step: node.id });
   }
 
   /**
@@ -386,13 +423,14 @@ export function createApp(
     for (const step of humanSteps) {
       const expression = parseAssignee(step.assignee);
       const needsLookup =
-        (expression.kind === "role" || expression.kind === "any") &&
-        (Boolean(input.assignments?.[step.id]) || Boolean(runtime.singleSubject));
+        ((expression.kind === "role" || expression.kind === "any") &&
+          (Boolean(input.assignments?.[step.id]) || Boolean(runtime.singleSubject))) ||
+        (expression.kind === "principal" && Boolean(input.assignments?.[step.id]));
       const coords = template.model && template.version
-        ? { workflowId: template.ref.slice("workflow:".length), version: template.version, stepNo: step.ordinal }
+        ? { workflowId: template.ref.slice("workflow:".length), version: template.version, step: step.id }
         : stepCoordsOf(template.ref, template.version, step.id);
       const directory = needsLookup
-        ? await stepDirectory(runtime, coords, caller)
+        ? await stepDirectory(runtime, coords)
         : EMPTY_DEGRADED_DIRECTORY(runtime.singleSubject);
       const resolved = resolveAssignment(step, {
         requester: input.requester,
@@ -400,23 +438,27 @@ export function createApp(
         directory,
       });
       if (resolved.assignedTo) {
+        const canonical = canonicalizePrincipal(resolved.assignedTo, directory);
         if (resolved.source === "explicit") {
           if (!caller && requireCredential) {
             throw new CredentialRequired("A platform credential is required to assign a step");
           }
           if (caller) {
             const authority = await runtime.provider.canAssign(
-              resolved.assignedTo,
+              canonical,
               caller.credential,
             );
             if (!authority.allowed) {
               throw new AssignmentError(
-                `Cannot assign step ${step.id} to ${resolved.assignedTo}: ${authority.reason ?? "outside your organization scope"}`,
+                `Cannot assign step ${step.id} to ${canonical}: ${authority.reason ?? "outside your organization scope"}`,
               );
             }
           }
+          if (input.assignments && Object.hasOwn(input.assignments, step.id)) {
+            input.assignments[step.id] = canonical;
+          }
         }
-        step.assignedTo = resolved.assignedTo;
+        step.assignedTo = canonical;
       }
     }
   }
@@ -439,6 +481,9 @@ export function createApp(
       const runtime = await runtimeOf(request);
       const caller = requireMember(await requireCaller(request, runtime.provider));
       const triggerRunId = triggerDispatchId(request);
+      if (input.requestId && (triggerRunId || input.triggerRef || input.triggerKey)) {
+        throw new PlatformHttpError(400, "A start request ID may only be used for an ordinary Run");
+      }
       if (input.background && (!options.backgroundSecret || input.auto === false)) {
         response.status(422).json({ error: "Background execution requires configured encryption and a verified caller" });
         return;
@@ -446,7 +491,30 @@ export function createApp(
       // A verified trigger dispatch preserves its business requester separately from its executor.
       if (!triggerRunId) input.requester = claimedSubject(caller, input.requester, "requester");
       const runId = triggerRunId ?? crypto.randomUUID();
-      const admit = async () => {
+      const prepare = async () => {
+        const workflow = await runtime.provider.workflow(
+          input.workflowId,
+          caller.credential,
+        );
+        if (typeof workflow.version !== "number" || workflow.version < 1) {
+          throw new PlatformHttpError(400, "Active workflow revision has no version");
+        }
+        const acceptLanguage = request.header("accept-language")?.trim();
+        await runtime.provider.authorizeStart(
+          workflow.id,
+          workflow.version,
+          caller.id,
+          acceptLanguage && acceptLanguage !== "*" ? acceptLanguage : undefined,
+        );
+        const actsOn = input.actsOn?.length
+          ? input.actsOn
+          : inferRunTarget(workflow, input.inputs);
+        if (input.requestId && actsOn.length !== 1) {
+          throw new PlatformHttpError(400, "A start request ID requires exactly one business target");
+        }
+        return { workflow, actsOn };
+      };
+      const admit = async (prepared?: Awaited<ReturnType<typeof prepare>>) => {
         if (triggerRunId) {
           const existing = await ledger.getRun(runId, runtime.domainId);
           if (existing) {
@@ -457,19 +525,37 @@ export function createApp(
             return existing;
           }
         }
-        const workflow = await runtime.provider.workflow(
-          input.workflowId,
-          caller.credential,
-        );
+        const { workflow, actsOn } = prepared ?? await prepare();
+        const target = actsOn[0];
+        if (!triggerRunId && target) {
+          const matches = await ledger.listRuns(runtime.domainId, {
+            workflowId: workflow.id,
+            targetClass: target.targetClass,
+            targetId: target.targetId,
+            ...(input.requestId ? { requestId: input.requestId } : {}),
+            limit: 2,
+          });
+          if (matches.length > 1) {
+            throw new PlatformHttpError(
+              409,
+              "Multiple runs already exist for this workflow and business target; resolve them before retrying",
+            );
+          }
+          if (matches[0]) {
+            const existing = await ledger.getRun(matches[0].id, runtime.domainId);
+            if (!existing) throw new Error(`Run not found: ${matches[0].id}`);
+            if (input.requestId && !samePrincipalLoose(existing.requester, input.requester)) {
+              throw new PlatformHttpError(409, "The start request already belongs to another requester");
+            }
+            return existing;
+          }
+        }
         const template = await compileWorkflow(workflow, runtime.provider, {
           schemaRef: input.schemaRef,
           credential: caller.credential,
         });
         applyInputs(template, input.inputs);
         await applyAssignments(input, template, runtime, caller);
-        const actsOn = input.actsOn?.length
-          ? input.actsOn
-          : inferRunTarget(workflow, input.inputs);
 
         if (!triggerRunId) await runtime.provider.registerCaller({ runId }, caller.credential);
         await ledger.createRun(
@@ -486,6 +572,7 @@ export function createApp(
             branchId: input.branchId ?? "main",
             actsOn,
             runtimeInputs: {
+              ...(input.requestId ? { startRequestId: input.requestId } : {}),
               variables: input.variables ?? {},
               nodeInputs: input.inputs ?? {},
               items: input.items ?? [],
@@ -499,7 +586,21 @@ export function createApp(
         return null;
       };
 
-      const existing = triggerRunId ? await ledger.withRunLock(runId, admit) : await admit();
+      let existing: RunRecord | null;
+      if (triggerRunId) {
+        existing = await ledger.withRunLock(runId, () => admit());
+      } else {
+        const prepared = await prepare();
+        const target = prepared.actsOn[0];
+        existing = target
+          ? await ledger.withRunStartLock(
+              runtime.domainId,
+              prepared.workflow.id,
+              input.requestId ? { ...target, requestId: input.requestId } : target,
+              () => admit(prepared),
+            )
+          : await admit(prepared);
+      }
       if (existing) {
         response.status(200).json(existing);
         return;
@@ -548,13 +649,7 @@ export function createApp(
   app.post("/runs/:id/case/submit", async (request, response) => {
     try {
       const runtime = await runtimeOf(request, { runId: request.params.id });
-      const input = caseWriteSchema.parse(request.body);
-      const actor = claimedSubject(
-        await requireCaller(request, runtime.provider),
-        input.actor,
-        "requester",
-      );
-      response.json(await ledger.writeCase(request.params.id, actor, input.payload ?? {}, "submit"));
+      response.json(await writeCaseAndContinue(request, runtime, "submit", "requester"));
     } catch (error) {
       sendError(response, error);
     }
@@ -563,13 +658,7 @@ export function createApp(
   app.post("/runs/:id/case/fill", async (request, response) => {
     try {
       const runtime = await runtimeOf(request, { runId: request.params.id });
-      const input = caseWriteSchema.parse(request.body);
-      const actor = claimedSubject(
-        await requireCaller(request, runtime.provider),
-        input.actor,
-        "assignee",
-      );
-      response.json(await ledger.writeCase(request.params.id, actor, input.payload ?? {}, "fill"));
+      response.json(await writeCaseAndContinue(request, runtime, "fill", "assignee"));
     } catch (error) {
       sendError(response, error);
     }
@@ -658,7 +747,6 @@ export function createApp(
         ? await stepDirectory(
             runtime,
             stepCoordsOf(step.runTemplateRef, step.runTemplateVersion, step.stepRef),
-            caller,
           )
         : EMPTY_DEGRADED_DIRECTORY(runtime.singleSubject);
       const runId = step.runId;
@@ -687,7 +775,7 @@ export function createApp(
   app.post("/runs/:id/work-items/:workItemId/decide", async (request, response) => {
     try {
       const runtime = await runtimeOf(request, { runId: request.params.id });
-      const input = decideSchema.parse(request.body);
+      const input = workItemDecideSchema.parse(request.body);
       const caller = requireMember(await requireCaller(request, runtime.provider));
       input.decider = claimedSubject(caller, input.decider, "decider");
       const run = await ledger.getRun(request.params.id);
@@ -696,9 +784,12 @@ export function createApp(
       if (!item) return response.status(404).json({ error: "Work item not found" });
       const node = run.model?.nodes.find((candidate) => candidate.id === item.nodeId);
       if (!node) return response.status(400).json({ error: "Work item has no canonical task node" });
-      const loaded = await workItemDirectory(runtime, run, node, item.actor, caller);
-      await ledger.withRunLock(run.id, async () => {
-        await ledger.recordWorkItemDecision(
+      if (input.retryInterrupted && node.performer !== "human") {
+        return response.status(400).json({ error: "Only human decisions support interrupted retry" });
+      }
+      const loaded = await workItemDirectory(runtime, run, node, item.actor);
+      const outcome = await ledger.withRunLock(run.id, async () => {
+        const result = await ledger.recordWorkItemDecision(
           run.id,
           item.id,
           input.decider,
@@ -706,9 +797,14 @@ export function createApp(
           input.comment ?? null,
           (subject) =>
             workItemEligibility(node, subject.actor, input.decider, subject.requester, loaded),
+          input.retryInterrupted,
         );
-        await runtime.provider.registerCaller({ runId: run.id, workItemId: item.id }, caller.credential);
+        if (result !== "unchanged") {
+          await runtime.provider.registerCaller({ runId: run.id, workItemId: item.id }, caller.credential);
+        }
+        return result;
       });
+      if (outcome === "unchanged") return response.json(await ledger.getRun(run.id));
       response.json(await runtime.engine.tick(run.id, actorCredentialOf(caller)));
     } catch (error) {
       sendError(response, error);
@@ -749,7 +845,7 @@ export function createApp(
           }
         }
       }
-      const loaded = await workItemDirectory(runtime, run, node, null, caller);
+      const loaded = await workItemDirectory(runtime, run, node, null);
       const eligibility = workItemEligibility(
         node,
         null,
@@ -760,7 +856,8 @@ export function createApp(
       if (!eligibility.ok) {
         return response.status(403).json({ error: eligibility.reason ?? "Not eligible" });
       }
-      await ledger.assignWorkItem(run.id, item.id, input.principal, assigner);
+      const canonical = canonicalizePrincipal(input.principal, loaded);
+      await ledger.assignWorkItem(run.id, item.id, canonical, assigner);
       response.json(await runtime.engine.tick(run.id, actorCredentialOf(caller)));
     } catch (error) {
       sendError(response, error);
@@ -786,7 +883,7 @@ export function createApp(
       }
       const node = run.model?.nodes.find((candidate) => candidate.id === item.nodeId);
       if (!node) return response.status(400).json({ error: "Work item has no canonical task node" });
-      const loaded = await workItemDirectory(runtime, run, node, item.actor, caller);
+      const loaded = await workItemDirectory(runtime, run, node, item.actor);
       const eligibility = workItemEligibility(
         node,
         item.actor,
@@ -830,6 +927,7 @@ export function createApp(
         }
         reassignmentAdmin = true;
       }
+      let targetPrincipal = input.principal ?? null;
       if (input.principal) {
         if (caller) {
           const authority = await runtime.provider.canAssign(input.principal, caller.credential);
@@ -844,12 +942,12 @@ export function createApp(
           }
         }
         const expression = parseAssignee(step.assignee);
-        const needsDirectory = expression.kind === "role" || expression.kind === "any";
+        const needsDirectory =
+          expression.kind === "role" || expression.kind === "any" || expression.kind === "principal";
         const loaded = needsDirectory
           ? await stepDirectory(
               runtime,
               stepCoordsOf(step.runTemplateRef, step.runTemplateVersion, step.stepRef),
-              caller,
             )
           : EMPTY_DEGRADED_DIRECTORY(runtime.singleSubject);
         const check = assertEligible(
@@ -860,8 +958,9 @@ export function createApp(
         if (!check.ok) {
           return response.status(400).json({ error: check.reason ?? "Not eligible" });
         }
+        targetPrincipal = canonicalizePrincipal(input.principal, loaded);
       }
-      await ledger.assignStep(request.params.id, input.principal ?? null, assigner);
+      await ledger.assignStep(request.params.id, targetPrincipal, assigner);
       const run = await ledger.getRun(step.runId);
       response.json(run);
     } catch (error) {
@@ -873,18 +972,17 @@ export function createApp(
   app.get("/steps/:id/candidates", async (request, response) => {
     try {
       const runtime = await runtimeOf(request, { stepId: request.params.id });
-      const caller = await requireCaller(request, runtime.provider);
+      await requireCaller(request, runtime.provider);
       const step = await ledger.getStep(request.params.id);
       if (!step) return response.status(404).json({ error: "Step not found" });
       const expression = step.assignee ?? null;
       const roleCode = expression?.startsWith("role:") ? expression.slice(5) : null;
       const coords = stepCoordsOf(step.runTemplateRef, step.runTemplateVersion, step.stepRef);
-      if (coords && caller) {
+      if (coords) {
         const result = await runtime.provider.stepCandidates(
           coords.workflowId,
           coords.version,
-          coords.stepNo,
-          caller.credential,
+          coords.step,
         );
         return response.json({
           stepId: step.id,
@@ -991,7 +1089,7 @@ export function createApp(
               workItem.actor,
               assignee,
               full.requester,
-              await workItemDirectory(runtime, full, node, workItem.actor, caller),
+              await workItemDirectory(runtime, full, node, workItem.actor),
             );
             if (!eligibility.ok) continue;
           }
@@ -1031,18 +1129,17 @@ export function createApp(
                       directory: EMPTY_DEGRADED_DIRECTORY(runtime.singleSubject),
                     },
                   ).ok;
-                } else if (caller && full) {
+                } else if (full) {
                   const coords = stepCoordsOf(full.templateRef, full.templateVersion, step.stepRef);
                   if (coords) {
-                    const key = `${coords.workflowId}:${coords.version}:${coords.stepNo}`;
+                    const key = `${coords.workflowId}:${coords.version}:${coords.step}`;
                     let result = stepCandidateCache.get(key);
                     if (result === undefined) {
                       try {
                         result = await runtime.provider.stepCandidates(
                           coords.workflowId,
                           coords.version,
-                          coords.stepNo,
-                          caller.credential,
+                          coords.step,
                         );
                       } catch {
                         // A superseded or deactivated workflow version cannot be resolved; skip it

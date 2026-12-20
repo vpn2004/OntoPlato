@@ -6,6 +6,21 @@ export type { PlatformShownPage } from "./PlatformLayout.vue";
 export { appAt, railApp, type PlatformAppDeclaration } from "./apps";
 export { appDeclarations, type AppPartition } from "./partition";
 export { startWorkbenchWeb, type WorkbenchWebOptions } from "./start";
+export { startShareWeb, type ShareWebOptions } from "./share/start-share";
+export { default as CreateShareLinkDialog } from "./share/CreateShareLinkDialog.vue";
+export {
+  createShareLink,
+  createShareTransport,
+  fetchShareLinkOptions,
+  isShareDocumentPath,
+  readShareToken,
+  shareLinkUrl,
+  type ShareClientTransport,
+  type ShareFatalKind,
+  type ShareLinkCreateInput,
+  type ShareLinkCreated,
+  type ShareLinkOptions,
+} from "./share/share-api";
 export { unknownAddressRoute } from "./panel-entries";
 export { platformLayoutRoute } from "./layout-route";
 export {
@@ -32,7 +47,7 @@ export type { NativeLayout } from "./native-layouts";
 export { useApplicationCatalog } from "./catalog";
 export { resolveApplicationEntry } from "@ontomato/panel-runtime";
 export { installKeptPageAddressGuard } from "./kept-page-address";
-export { catalogueEntryAccess, hasOntologyServiceEntry, installCatalogueEntryGuard } from "./entry-access";
+export { catalogueEntryAccess, installCatalogueEntryGuard } from "./entry-access";
 export {
   createBrowserLocalDraftStore,
   draftUserScope,
@@ -42,12 +57,6 @@ export {
 export { configurePlatformPanelRuntime } from "./panel-runtime-setup";
 
 export { installWorkbenchContent, workbenchContent, type WorkbenchContent, type WorkbenchFixedText } from "./content";
-export {
-  ontologyServiceAccessKey,
-  openOntologyServiceAccess,
-  useOntologyServiceAccess,
-  type OntologyServiceAccess,
-} from "./ontology-service";
 export { installWorkbenchGuards } from "./workbench-guard";
 export {
   BusinessWorkbench,

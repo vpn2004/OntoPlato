@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import type { HomeItemRef, HomePinnedObject } from "@ontomato/contracts/platform-home";
+import { homePinnedObjectSchema, type HomeItemRef, type HomePinnedObject } from "@ontomato/contracts/platform-home";
 
 const storeState = vi.hoisted(() => ({
   favorites: [] as HomeItemRef[],
@@ -29,6 +29,10 @@ vi.mock("../store", () => ({
 vi.mock("../../assistant/store", () => ({
   assistantStore: { recentConversations: async () => [] },
 }));
+vi.mock("../../../utils/backend-client", () => ({
+  buildBackendHeaders: () => ({}),
+  backendGet: vi.fn(async () => ({ text: JSON.stringify({ success: true, data: { items: [{ kind: "application", id: "dashboards" }] } }) })),
+}));
 
 import {
   addHomeFavorite, addPinnedObject, readHome, readPinnedObjects, removeHomeFavorite, removePinnedObject,
@@ -43,12 +47,13 @@ beforeEach(() => {
 
 it("reads and writes personal favorites and dashboards directly in platformHomeStore without touching legacy assets", async () => {
   const owner = { domainId: "domain", userId: "reader" };
-  expect((await readHome(owner)).favorites).toEqual([{ kind: "application", id: "ontology" }]);
+  const credentials = { token: "reader" } as Parameters<typeof readHome>[1];
+  expect((await readHome(owner, credentials)).favorites).toEqual([{ kind: "application", id: "ontology" }]);
 
   await addHomeFavorite(owner, { kind: "application", id: "dashboards" });
   // Adding an already pinned item is idempotent and preserves order.
   await addHomeFavorite(owner, { kind: "application", id: "ontology" });
-  expect((await readHome(owner)).favorites).toEqual([
+  expect((await readHome(owner, credentials)).favorites).toEqual([
     { kind: "application", id: "ontology" },
     { kind: "application", id: "dashboards" },
   ]);
@@ -56,45 +61,46 @@ it("reads and writes personal favorites and dashboards directly in platformHomeS
   await removeHomeFavorite(owner, { kind: "application", id: "ontology" });
   // Removing an absent item is idempotent.
   await removeHomeFavorite(owner, { kind: "application", id: "ontology" });
-  expect((await readHome(owner)).favorites).toEqual([{ kind: "application", id: "dashboards" }]);
+  expect((await readHome(owner, credentials)).favorites).toEqual([{ kind: "application", id: "dashboards" }]);
 
   await saveFavorites(owner, [{ kind: "application", id: "schedules" }]);
   await saveDashboards(owner, ["board-2"]);
-  expect(await readHome(owner)).toMatchObject({
+  expect(await readHome(owner, credentials)).toMatchObject({
     favorites: [{ kind: "application", id: "schedules" }],
     dashboardIds: ["board-2"],
+    railDefaults: [{ kind: "application", id: "dashboards" }],
   });
 });
 
-it("manages pinned objects deduplicated by className + primaryKey in platformHomeStore", async () => {
+it("manages pinned objects as reference-only entries deduplicated by className + primaryKey in platformHomeStore", async () => {
   const owner = { domainId: "domain", userId: "reader" };
   expect(await readPinnedObjects(owner)).toEqual([]);
 
-  await addPinnedObject(owner, { className: "Order", primaryKey: "ord-1", title: "Order #1" });
-  await addPinnedObject(owner, { className: "Order", primaryKey: "ord-1", title: "Order #1" });
-  await addPinnedObject(owner, { className: "Customer", primaryKey: "cust-1", title: "Acme" });
+  await addPinnedObject(owner, { className: "Order", primaryKey: "ord-1" });
+  await addPinnedObject(owner, { className: "Order", primaryKey: "ord-1" });
+  await addPinnedObject(owner, { className: "Customer", primaryKey: "cust-1" });
   expect(await readPinnedObjects(owner)).toEqual([
-    { className: "Order", primaryKey: "ord-1", title: "Order #1" },
-    { className: "Customer", primaryKey: "cust-1", title: "Acme" },
+    { className: "Order", primaryKey: "ord-1" },
+    { className: "Customer", primaryKey: "cust-1" },
   ]);
 
-  await addPinnedObject(owner, { className: "Order", primaryKey: "ord-1", title: "Order #1 Updated" });
-  expect(await readPinnedObjects(owner)).toEqual([
-    { className: "Order", primaryKey: "ord-1", title: "Order #1 Updated" },
-    { className: "Customer", primaryKey: "cust-1", title: "Acme" },
-  ]);
+  // Legacy persisted entries that still carry a saved title strip down to the reference only.
+  expect(homePinnedObjectSchema.parse({ className: "Order", primaryKey: "ord-1", title: "Legacy title" })).toEqual({
+    className: "Order",
+    primaryKey: "ord-1",
+  });
 
   await removePinnedObject(owner, { className: "Order", primaryKey: "ord-1" });
   await removePinnedObject(owner, { className: "Order", primaryKey: "ord-1" });
   expect(await readPinnedObjects(owner)).toEqual([
-    { className: "Customer", primaryKey: "cust-1", title: "Acme" },
+    { className: "Customer", primaryKey: "cust-1" },
   ]);
 
   await savePinnedObjects(owner, [
-    { className: "Order", primaryKey: "ord-2", title: "Order #2" },
-    { className: "Order", primaryKey: "ord-2", title: "Duplicate" },
+    { className: "Order", primaryKey: "ord-2" },
+    { className: "Order", primaryKey: "ord-2" },
   ]);
   expect(await readPinnedObjects(owner)).toEqual([
-    { className: "Order", primaryKey: "ord-2", title: "Order #2" },
+    { className: "Order", primaryKey: "ord-2" },
   ]);
 });

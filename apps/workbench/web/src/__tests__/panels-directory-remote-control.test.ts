@@ -1,3 +1,4 @@
+import { productProjectionSchema } from "@ontomato/contracts/product-panels";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineComponent, h, nextTick } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
@@ -66,7 +67,7 @@ const objectTypes = Object.fromEntries(
       ...entry,
       operations: entry.operations?.map((id) => {
         const form = id.endsWith(".save") || id.endsWith(".create");
-        const untargeted = id === "permissionPolicies.changeObjectPermission";
+        const untargeted = id === "permissionPolicies.changeObjectPermission" || id === "objectCoauthors.update";
         return {
           id,
           kind: form ? "form.save" : "action",
@@ -109,7 +110,7 @@ function buildPanelFixture(
         typeTable: { objectTypes },
         components: catalogue,
       });
-      projections.set(definition.id!, {
+      projections.set(definition.id!, productProjectionSchema.parse({
         ...projection,
         id: definition.id!,
         name: memberName,
@@ -121,7 +122,7 @@ function buildPanelFixture(
         revision: 1,
         createdAt: "2026-11-23T00:00:00Z",
         updatedAt: "2026-11-23T00:00:00Z",
-      });
+      }));
       return [memberName, { ...placement, target: { projectionId: definition.id! } }];
     }),
   );
@@ -606,13 +607,11 @@ async function mountPanelsApp(options: HarnessOptions = {}) {
             id: key,
             name: `Panel ${key}`,
             canManage: true,
-            fixedDistribution: false,
             kindDescriptor: {
               kind: "PANEL",
               label: "Panel",
               action: false,
               supportsDomainWide: true,
-              creatable: true,
               levels: [
                 { id: "USE", label: "Use" },
                 { id: "EDIT", label: "Edit" },
@@ -628,7 +627,6 @@ async function mountPanelsApp(options: HarnessOptions = {}) {
               hint: null,
             },
             authorRow: { authors: [{ id: "u-1", name: "Alice" }], levelLabel: "Edit", userCount: 1 },
-            platformBuiltinRow: null,
             policies: [],
             candidatePolicies: [{ id: "pol-1", name: "Analysts", roles: [{ id: "r-1", name: "Analyst" }], affectedUserCount: 4 }],
             scopes: [],
@@ -798,6 +796,7 @@ async function mountPanelsApp(options: HarnessOptions = {}) {
       entry: { path: "/ontology", renderer: "panels" },
       scheduleAdapter: null,
       releaseId: null,
+      entryPaths: [catalogUse.path, detailUse.path, "/ontology/projections/detail", "/ontology/applications", "/ontology/applications/detail"],
       panelUses: [catalogUse, detailUse],
     },
   ];

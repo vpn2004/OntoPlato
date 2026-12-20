@@ -31,7 +31,10 @@ it('injects stored delegation targets for analyst assistants',async()=>{
 
 it('keeps the initiator identity for caller ownership and native skills in self mode',async()=>{
  const input=request();const run=await prepareAnalystRun(input);
- expect(run.definition.engine).toBe('pi');
+ expect(run.definition.engine).toBeUndefined();
+ input.a.engine='codex';
+ expect((await prepareAnalystRun(input)).definition.engine).toBe('codex');
+ input.a.engine=null;
  expect(run.definition.skills).toEqual([{skill:analyst,digest}]);expect(run.definition.externalMcp).toEqual([{id:'external'}]);
  expect(mocks.skills).toHaveBeenCalledWith('domain',input.a,input.credentials,undefined,input.owner.userId);
  expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({executionUserId:null,classNames:['Person']}),input.credentials);
@@ -86,6 +89,11 @@ it('opens a retrieval caller even when the run carries only the page operator',a
  await prepareAnalystRun(input);
  expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({classNames:['Person'],executionUserId:null}),input.credentials);
  expect(mocks.record).toHaveBeenCalledWith('run',input.owner,'run');
+});
+it('freezes selected knowledge scopes on the trusted retrieval caller',async()=>{
+ const input=request(); input.a.knowledge_space_ids=['scenario-1'];
+ await prepareAnalystRun(input);
+ expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({knowledgeSpaceIds:['scenario-1']}),input.credentials);
 });
 
 it('states the configured class scope only when the agent has one',async()=>{

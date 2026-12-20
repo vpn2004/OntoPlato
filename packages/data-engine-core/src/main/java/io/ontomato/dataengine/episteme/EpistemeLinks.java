@@ -41,6 +41,9 @@ public class EpistemeLinks {
         var document = reads.one(access, "document", required(input, "document_id"));
         String versionId = input.getString("version_id");
         if (versionId == null || versionId.isBlank()) versionId = document.getString("current_version_id");
+        if (versionId == null || versionId.isBlank()) return JSONObject.of("objects", List.of(), "relations",
+            directRelations(access, document.getString("space_id")).stream().filter(row ->
+                document.getString("id").equals(row.getString("sourceId")) || document.getString("id").equals(row.getString("targetId"))).toList());
         var version = reads.one(access, "version", versionId);
         if (!document.getString("id").equals(version.getString("document_id")))
             throw new IllegalArgumentException("Version belongs to another document");
@@ -69,7 +72,8 @@ public class EpistemeLinks {
             }
             groups.get(key).getJSONArray("links").addAll(links);
         }
-        return JSONObject.of("objects", groups.values());
+        return JSONObject.of("objects", groups.values(), "relations", directRelations(access, document.getString("space_id")).stream()
+            .filter(row -> document.getString("id").equals(row.getString("sourceId")) || document.getString("id").equals(row.getString("targetId"))).toList());
     }
 
     private JSONObject object(QueryAccessService.Access access, String type, String id) {
@@ -89,11 +93,12 @@ public class EpistemeLinks {
     /** Return incidence data rather than a quadratic expansion of document pairs. */
     public JSONObject documentGraph(QueryAccessService.Access access, JSONObject input) {
         String space = required(input, "space_id");
-        reads.one(access, "space", space);
+        var scope = reads.one(access, "space", space);
+        boolean scenario = scope != null && "scenario".equals(scope.getString("scope_type"));
         var documents = new LinkedHashMap<String, JSONObject>();
         for (var value : reads.query(access, "document", eq("space_id", space), 10000)) {
             var doc = JSONObject.from(value);
-            if (space.equals(doc.getString("space_id"))) documents.put(doc.getString("id"), doc);
+            if (scenario || space.equals(doc.getString("space_id"))) documents.put(doc.getString("id"), doc);
         }
         var passages = new LinkedHashMap<String, JSONObject>();
         for (var passage : reads.filteredPassages(access, JSONObject.of("space_id", space))) {
@@ -132,7 +137,25 @@ public class EpistemeLinks {
         }
         return JSONObject.of("documents", documents.values().stream().map(doc -> JSONObject.of("id", doc.get("id"),
             "title", doc.get("title"), "documentType", doc.get("document_type"), "state", doc.get("state"))).toList(),
-            "objects", groups.values());
+            "objects", groups.values(), "relations", directRelations(access, space));
+    }
+
+    private List<JSONObject> directRelations(QueryAccessService.Access access, String space) {
+        var result = new ArrayList<JSONObject>();
+        com.alibaba.fastjson2.JSONArray rows;
+        try { rows = reads.query(access, "document_relation", and(eq("space_id", space), eq("state", "active")), 10000); }
+        catch (ResponseStatusException denied) {
+            if (denied.getStatusCode().value() != 403 && denied.getStatusCode().value() != 404) throw denied;
+            return result;
+        }
+        for (Object item : rows) {
+            var row = JSONObject.from(item);
+            var source = reads.one(access, "document", row.getString("document_id"));
+            var target = reads.one(access, "document", row.getString("target_document_id"));
+            result.add(JSONObject.of("id", row.get("id"), "sourceId", source.get("id"), "targetId", target.get("id"),
+                "sourceTitle", source.get("title"), "targetTitle", target.get("title"), "kind", row.get("kind"), "note", row.get("note")));
+        }
+        return result;
     }
 
     private void addLink(List<JSONObject> links, JSONObject mention, List<JSONObject> passages, Map<String, JSONObject> documents) {

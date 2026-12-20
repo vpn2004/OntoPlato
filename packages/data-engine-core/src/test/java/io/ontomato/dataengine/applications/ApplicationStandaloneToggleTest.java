@@ -107,7 +107,8 @@ class ApplicationStandaloneToggleTest {
         var access = mock(ApplicationAccess.class);
         var authorization = EntryAuthorizationFixture.allowEntries();
         var grants = mock(MemberPrincipalDirectory.class);
-        var catalog = spy(new ApplicationCatalog(db, transactions, access, "{}", mock(ApplicationIconCatalog.class), mock(SaTokenIdentityService.class), grants, authorization));
+        var catalog = spy(new ApplicationCatalog(db, transactions, access, "{}", mock(ApplicationIconCatalog.class),
+            mock(SaTokenIdentityService.class), grants, authorization, EntryAuthorizationFixture.allPanelsPresent()));
 
         var user = mock(User.class);
         when(user.getId()).thenReturn("u-1");
@@ -154,8 +155,12 @@ class ApplicationStandaloneToggleTest {
             return null;
         }).when(transactions).executeWithoutResult(any());
         var access = mock(ApplicationAccess.class);
+        var registry = new io.ontomato.dataengine.service.sys.ApplicationRegistry();
+        when(access.extendBuiltinDeclaration(eq(settings.id()), any())).thenAnswer(inv ->
+                registry.extendBuiltinDeclaration(inv.getArgument(0), inv.getArgument(1)));
         var authorization = EntryAuthorizationFixture.allowEntries();
-        var catalog = spy(new ApplicationCatalog(db, transactions, access, "{}", mock(ApplicationIconCatalog.class), mock(SaTokenIdentityService.class), mock(MemberPrincipalDirectory.class), authorization));
+        var catalog = spy(new ApplicationCatalog(db, transactions, access, "{}", mock(ApplicationIconCatalog.class),
+            mock(SaTokenIdentityService.class), mock(MemberPrincipalDirectory.class), authorization, EntryAuthorizationFixture.allPanelsPresent()));
 
         var existingSettings = JSONObject.of(
             "id", "settings",
@@ -174,7 +179,7 @@ class ApplicationStandaloneToggleTest {
         // Verify the upsert SQL updates allow_standalone on conflict with false for an existing stored built-in row.
         verify(db).update(
             argThat((String sql) -> sql.contains("ON CONFLICT(id) DO UPDATE SET") && sql.contains("allow_standalone=excluded.allow_standalone")),
-            eq("settings"), isNull(), eq("data-engine"), isNull(), eq("native"),
+            eq("settings"), isNull(), eq("data-engine"), isNull(), eq("[]"), eq("native"),
             any(), any(), eq("settings"), eq("bottom"), eq("admin"), eq(20),
             any(), isNull(), isNull(), any(), eq("/settings"), any(), any(), eq(false), isNull());
     }

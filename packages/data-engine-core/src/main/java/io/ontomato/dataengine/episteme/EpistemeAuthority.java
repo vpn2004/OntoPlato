@@ -43,10 +43,13 @@ public class EpistemeAuthority {
     }
 
     public QueryAccessService.Access access(User user) {
-        return new QueryAccessService.Access(user, permissions.getDataPermission(user.getId(), user.getDomainId()), null, null, null);
+        return new QueryAccessService.Access(user, permissions.getDataPermission(user.getId(), user.getDomainId()), null, null, null)
+            .withOriginSessionToken(io.ontomato.dataengine.util.SaTokenSession.currentInteractiveTokenFor(user.getId(), user.getDomainId()));
     }
 
     public void requireMember(User user, String memberId) {
+        // A newly selected collaborator need not have appeared in an earlier request lookup.
+        if (!user.getId().equals(memberId)) permissions.resolveRoles(memberId, user.getDomainId());
         if (!user.getId().equals(memberId) && !permissions.hasResolvedDomainMember(memberId, user.getDomainId()))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "The responsible person must belong to this domain");
     }

@@ -39,9 +39,12 @@ export function managementPanel(type, checks, typeTable, {
 
   const title = type.split(":").at(-1).replace(/([a-z0-9])([A-Z])/gu, "$1 $2");
   const object = { kind: "object", objectType: type };
-  const catalogState = {};
+  const catalogState = { detailPath: { type: text, external: true, default: "" } };
   const catalogMembers = {};
-  const detailState = { selected: { type: object, deepLink: true } };
+  const detailState = {
+    catalogPath: { type: text, external: true, default: "" },
+    selected: { type: object, deepLink: true },
+  };
   const detailMembers = {};
 
   const search = Object.hasOwn(list.params, "search");
@@ -161,13 +164,11 @@ export function managementPanel(type, checks, typeTable, {
     ...(create ? ['import { computed } from "vue";'] : []),
     'import { mountPanel, panelAddress, usePanelContext } from "@ontomato/sdk/panel";',
     "",
-    `const DETAIL_PATH = "${detailPath}";`,
-    "",
     "await mountPanel({",
     "  setup() {",
-    `    const { ${create || shareSearch ? "instance, " : ""}navigate } = usePanelContext();`,
+    "    const { instance, navigate } = usePanelContext();",
     "    function openDetail({ primaryKey }) {",
-    `      return navigate(panelAddress(DETAIL_PATH, { selected: primaryKey${shareSearch ? ", search: instance.state.values.value.search" : ""} }));`,
+    `      return navigate(panelAddress(instance.state.values.value.detailPath, { selected: primaryKey${shareSearch ? ", search: instance.state.values.value.search" : ""} }));`,
     "    }",
     ...(create ? [
       "    const creating = computed({",
@@ -229,8 +230,6 @@ export function managementPanel(type, checks, typeTable, {
     'import { computed } from "vue";',
     `import { ${imports.join(", ")} } from "@ontomato/sdk/panel";`,
     "",
-    `const CATALOG_PATH = "${catalogPath}";`,
-    "",
     "await mountPanel({",
     "  setup() {",
     "    const { instance, navigateBack } = usePanelContext();",
@@ -240,7 +239,7 @@ export function managementPanel(type, checks, typeTable, {
       '    const ready = computed(() => status.value === "ready");',
     ] : []),
     ...(edit ? [`    const formDraft = usePanelFormDraft("form", { when: ${record ? "ready" : "selectedKey"} });`] : []),
-    `    return { selectedKey${record ? ", status, ready" : ""}${edit ? ", formDraft" : ""}, goBack: () => navigateBack(CATALOG_PATH) };`,
+    `    return { selectedKey${record ? ", status, ready" : ""}${edit ? ", formDraft" : ""}, goBack: () => navigateBack(instance.state.values.value.catalogPath) };`,
     "  },",
     "});",
     "",
@@ -268,14 +267,17 @@ export function managementPanel(type, checks, typeTable, {
       "detail.missing": "The record is missing.",
     }),
   });
-  const use = (entry, path, name) => ({
-    id: `${id}-${entry}-use`, pageKey: `${id}-${entry}`, panelId: `${id}-${entry}`, path, names: { en: name },
+  const use = (entry, path, name, inputs) => ({
+    id: `${id}-${entry}-use`, pageKey: `${id}-${entry}`, panelId: `${id}-${entry}`, path, inputs, names: { en: name },
   });
   const application = {
     entry: { path: catalogPath, renderer: "panels" },
     initialOpenEntryIds: [`${id}-catalog-use`, `${id}-detail-use`],
     declaration: { names: { en: title }, descriptions: { en: `Manage ${title}` }, icon: "app-window", groups: [] },
-    panelUses: [use("catalog", catalogPath, title), { ...use("detail", detailPath, `${title} detail`), inMenu: false }],
+    panelUses: [
+      use("catalog", catalogPath, title, { detailPath: { literal: detailPath } }),
+      { ...use("detail", detailPath, `${title} detail`, { catalogPath: { literal: catalogPath } }), inMenu: false },
+    ],
   };
   return { application, panels: [catalog, detail], entry: catalogPath };
 }

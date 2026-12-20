@@ -3,11 +3,6 @@ package io.ontomato.dataengine.service.agent;
 import static io.ontomato.dataengine.service.agent.OntologyAgentStore.*;
 
 import com.alibaba.fastjson2.*;
-import io.ontomato.dataengine.service.authorization.AuthorizationService;
-import io.ontomato.dataengine.service.authorization.AuthorizationService.Create;
-import io.ontomato.dataengine.service.authorization.AuthorizationService.CredentialLimit;
-import io.ontomato.dataengine.service.authorization.AuthorizationService.VerifiedIdentity;
-import io.ontomato.dataengine.service.authorization.AuthorizationTypes.Kind;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
@@ -21,22 +16,21 @@ public class OntologyAgentHost {
   private final AgentRuntimeClient runtime;
   private final OntologyRetrievalService retrieval;
   private final OntologyGenerationService generation;
-  private final ActionCreationService actionCreation;
-  private final AuthorizationService authorization;
+  private final OntologyAgentDefinitions definitions;
 
   public OntologyAgentHost(
       OntologyAgentStore store,
       AgentRuntimeClient runtime,
       OntologyRetrievalService retrieval,
       OntologyGenerationService generation,
-      ActionCreationService actionCreation, OntologyAgentLabels labels, AuthorizationService authorization) {
+      OntologyAgentLabels labels,
+      OntologyAgentDefinitions definitions) {
     this.labels=labels;
     this.store = store;
     this.runtime = runtime;
     this.retrieval = retrieval;
     this.generation = generation;
-    this.actionCreation = actionCreation;
-    this.authorization = authorization;
+    this.definitions = definitions;
   }
 
   private boolean isRetrieval(String session, Owner owner) {
@@ -44,9 +38,6 @@ public class OntologyAgentHost {
   }
 
   public void delete(String session, Owner owner) throws Exception {
-    if (ActionCreationService.AGENT.equals(store.session(session,owner).getString("agent_id"))) {
-      actionCreation.delete(session,owner);return;
-    }
     if (isRetrieval(session, owner)) {
       retrieval.delete(session, owner);
       return;
@@ -80,15 +71,15 @@ public class OntologyAgentHost {
   public JSONObject agents(Owner caller, String language) {
     var agents = new JSONArray();
     if (retrieval.canUse(caller)) {
-      agents.add(labels.localize(RETRIEVER, JSONObject.of("id", RETRIEVER, "name", "Data retrieval",
-          "description", "Answer a data question using the ontology", "icon", null, "enabled", true, "applicationId", null), language));
-    }
-    var subject = authorization.resolveSubject(
-        new VerifiedIdentity(caller.domainId(), caller.userId(), CredentialLimit.UNRESTRICTED));
-    if (authorization.decide(subject, new Create(Kind.ACTION)).allowed()) {
-      agents.add(labels.localize(ActionCreationService.AGENT, JSONObject.of("id", ActionCreationService.AGENT,
-          "name", "Action creation", "description", "Describe a write action in conversation; the agent drafts and tests it",
-          "icon", null, "enabled", true, "applicationId", null), language));
+      var stored = definitions.readRetrieverDefinition(caller.domainId());
+      var entry = new JSONObject();
+      entry.put("id", RETRIEVER);
+      entry.put("name", stored.getString("name"));
+      entry.put("description", stored.containsKey("description") ? stored.getString("description") : null);
+      entry.put("icon", stored.get("icon"));
+      entry.put("enabled", true);
+      entry.put("applicationId", null);
+      agents.add(labels.localize(RETRIEVER, entry, language));
     }
     return JSONObject.of("agents", agents);
   }
@@ -144,12 +135,8 @@ public class OntologyAgentHost {
   }
 
   public JSONObject create(String id, String agent, Owner owner) throws Exception {
-    if (!RETRIEVER.equals(agent)
-        && !ActionCreationService.AGENT.equals(agent)) throw AgentHttpException.missing();
-    boolean replayed =
-        RETRIEVER.equals(agent)
-            ? retrieval.createSession(id, owner)
-            : actionCreation.create(id, owner);
+    if (!RETRIEVER.equals(agent)) throw AgentHttpException.missing();
+    boolean replayed = retrieval.createSession(id, owner);
     return JSONObject.of("session", snapshot(id, owner).get("session"), "replayed", replayed);
   }
 
@@ -194,19 +181,14 @@ public class OntologyAgentHost {
       throws Exception {
     if (message == null || message.isBlank())
       throw AgentHttpException.invalid("Message is required");
-    var accepted = isRetrieval(session, context.owner())
-      ? retrieval.send(session,key,message,replyTo,selectedOption,context,preview)
-      : actionCreation.send(session,key,message,replyTo,selectedOption,context,preview);
+    if (!isRetrieval(session, context.owner())) throw AgentHttpException.missing();
+    var accepted = retrieval.send(session,key,message,replyTo,selectedOption,context,preview);
     var delivery=accepted.getJSONObject("delivery");
     accepted.put("snapshot","run".equals(delivery.getString("delivery")) && "running".equals(delivery.getString("status")) ? run(session,delivery.getString("runId"),context.owner()) : null);
     return accepted;
   }
 
   public JSONObject cancel(String session, String run, Owner owner) throws Exception {
-    if (ActionCreationService.AGENT.equals(store.session(session,owner).getString("agent_id"))) {
-      actionCreation.cancel(session,run,owner);
-      return JSONObject.of("run",publicRun(runtime.run(owner.domainId(),run).getJSONObject("run")));
-    }
     store.closeRun(session, run, owner);
     if (!isRetrieval(session, owner)) {
       generation.cancel(session, run, owner);
@@ -225,8 +207,7 @@ public class OntologyAgentHost {
   }
 
   public JSONObject list(String agent, int limit, String cursor, Owner owner) throws Exception {
-    if (!RETRIEVER.equals(agent)
-        && !ActionCreationService.AGENT.equals(agent)) throw AgentHttpException.missing();
+    if (!RETRIEVER.equals(agent)) throw AgentHttpException.missing();
     if (limit < 1 || limit > 100) throw AgentHttpException.invalid("Limit must be from 1 to 100");
     JSONObject after = null;
     if (cursor != null) {

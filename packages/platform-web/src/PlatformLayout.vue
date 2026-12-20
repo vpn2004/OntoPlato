@@ -1,20 +1,37 @@
 <script setup lang="ts">
 import { computed, provide, ref, shallowRef, watch } from "vue";
-import { clearExternalLinkTab, externalLinkTab, rememberExternalLinkTab } from "./external-link";
-import { allowsStandalone } from "@ontomato/contracts/platform-identity";
-import type { PanelCurrentUser } from "@ontomato/contracts/panel-host";
-import type { ApplicationOpenResponse } from "@ontomato/contracts/product-panels";
+import { Share2 } from "lucide-vue-next";
+import { clearExternalLinkTab, externalLinkOf, externalLinkTab, rememberExternalLinkTab } from "./external-link";
+import { allowsStandalone, isPanelApplication } from "@ontomato/contracts/platform-identity";
+import { panelUsePath, type PanelCurrentUser } from "@ontomato/contracts/panel-host";
+import { isApplicationPanelUse, type ApplicationOpenResponse } from "@ontomato/contracts/product-panels";
 import { useRoute, useRouter, RouterView, RouterLink } from "vue-router";
-import { platformRoutes } from "@ontomato/platform-shell/routes";
 import type { PanelThemeOverrides } from "@ontomato/contracts/panel-manifest";
 import { workbenchAuth } from "@ontomato/platform-core/utils/auth";
 import { PlatformPageHeader, PlatformShell, useAppTheme, type AppMenuGroup, type PlatformAccount, type PlatformBrand, type PlatformPageActions, type PlatformPreferences, type PlatformShellLabels, type PlatformShortcutReadFailure } from "@ontomato/platform-shell";
 import { panelOverlayContainerKey, platformCurrentUserKey } from "@ontomato/panel-runtime";
 import ApplicationFrameHost, { type ApplicationFrameSpec } from "./ApplicationFrameHost.vue";
+import type { HomeItemRef } from "@ontomato/contracts/platform-home";
+import { agentAvatar, avatarIcon } from "@ontomato/agent-shell-ui";
 import type { PlatformAppDeclaration } from "./apps";
 import { railApp } from "./apps";
-import {applicationShortcuts} from './application-shortcuts';
+import {
+  canUseAsTemporaryRailItem,
+  nextRailEntryOrigin,
+  railCurrentAgent,
+  railEntries,
+  railTemporaryOwner,
+  readRailEntryOrigin,
+  readTemporaryRailItems,
+  rememberRailEntryOrigin,
+  rememberTemporaryRailItem,
+  type RailAgent,
+  type RailEntryOrigin,
+} from "./application-shortcuts";
+import type { ConversationAgent } from "./conversation-agent";
+import { useApplicationCatalog } from "./catalog";
 import { routeEntryPath, routeOpenedEntry } from "./panel-entries";
+import CreateShareLinkDialog from "./share/CreateShareLinkDialog.vue";
 
 /**
  * The page the current address shows: its words, and whether it draws its own header. Which application it belongs to is
@@ -30,8 +47,13 @@ export interface PlatformShownPage {
 const props = defineProps<{
   /** The applications the account may see, in rail order. */
   apps: readonly PlatformAppDeclaration[];
-  dynamicAppIds?:readonly string[];
-  pinnedAppIds?:readonly string[];
+  /** The agent platform's agents the reader may talk to; the rail shows those the defaults or favorites name. */
+  agents?: readonly RailAgent[];
+  /** What the domain shows everyone, ahead of the reader's own favorites. */
+  railDefaults?: readonly HomeItemRef[];
+  favorites?: readonly HomeItemRef[];
+  /** The agent a conversation on the page is talking to, as that conversation reports it. */
+  conversationAgent?: ConversationAgent | null;
   shortcutReadFailure?: PlatformShortcutReadFailure;
   loading?: boolean;
   /** Where the address belongs and what it shows; null on an address that is no page (a conversation). */
@@ -69,7 +91,13 @@ const appBody = ref<HTMLElement | null>(null);
 useAppTheme(appBody, () => props.appTheme, () => props.preferences.theme);
 provide(panelOverlayContainerKey, appBody);
 
-const emit = defineEmits<{ selectApp: [id: string]; railVisible: [visible: boolean] }>();
+const emit = defineEmits<{
+  selectApp: [id: string];
+  railVisible: [visible: boolean];
+  reorderFavorites: [kind: HomeItemRef["kind"], ids: string[]];
+  pinFavorite: [item: HomeItemRef];
+  unpinFavorite: [item: HomeItemRef];
+}>();
 
 /** The application whose prefix holds an address, the longest match winning: the rail's current row follows the address. */
 function appFor(path: string): PlatformAppDeclaration | null {
@@ -84,13 +112,119 @@ function appFor(path: string): PlatformAppDeclaration | null {
 
 const route = useRoute();
 const router = useRouter();
-// Keep the workspace directly accessible while its navigation entry is temporarily hidden.
-const railApps = computed(() => applicationShortcuts(props.apps??[],props.dynamicAppIds??[],props.pinnedAppIds??[],activeAppId.value).map(app => {
-  // An application the reader opens from the rail opens in the platform; its external link is copied from its header.
-  return railApp(app, () => emit('selectApp', app.id));
-}));
+const catalog = useApplicationCatalog();
+/** An agent's rail row is keyed apart from the applications'. */
+const AGENT_ROW = "agent:";
 const activeAppId = computed(() => appFor(route.path)?.id ?? null);
 const activeApp = computed(() => props.apps.find((app) => app.id === activeAppId.value) ?? null);
+/** The agent the current conversation reports, only while the address still belongs to its application. */
+const reportedAgentId = computed(() => {
+  const agent = props.conversationAgent;
+  return agent && agent.applicationId === activeAppId.value ? agent.agentId : null;
+});
+
+function credentialForTemporaryOwner() {
+  try {
+    return workbenchAuth.getToken() ?? workbenchAuth.getApiKey();
+  } catch {
+    return null;
+  }
+}
+const temporaryOwner = railTemporaryOwner(credentialForTemporaryOwner());
+/** How the reader came into the current application; the rail marks what they clicked (see `RailEntryOrigin`). */
+const entryOrigin = ref<RailEntryOrigin | null>(readRailEntryOrigin(temporaryOwner));
+function setEntryOrigin(origin: RailEntryOrigin | null) {
+  if (origin?.applicationId === entryOrigin.value?.applicationId && origin?.via === entryOrigin.value?.via) return;
+  entryOrigin.value = origin ? rememberRailEntryOrigin(temporaryOwner, origin) : null;
+}
+watch(
+  () => [activeAppId.value, route.query.agentId] as const,
+  ([applicationId, agentId]) => {
+    setEntryOrigin(nextRailEntryOrigin(entryOrigin.value, applicationId, typeof agentId === "string" && agentId ? agentId : null));
+  },
+  { immediate: true },
+);
+/** The agent the rail treats as current: only one the reader came in through, or switched to after coming in that way. */
+const currentAgentId = computed(() => railCurrentAgent(entryOrigin.value, activeAppId.value, reportedAgentId.value));
+const temporaryItems = ref(readTemporaryRailItems(temporaryOwner));
+const railFacts = () => ({
+  apps: props.apps ?? [],
+  agents: props.agents ?? [],
+  defaults: props.railDefaults ?? [],
+  favorites: props.favorites ?? [],
+});
+function rememberOpenedTemporary(kind: HomeItemRef["kind"], id: string | null) {
+  if (!id || !props.favorites || temporaryItems.value[kind] === id) return;
+  if (!canUseAsTemporaryRailItem(railFacts(), { kind, id } as HomeItemRef)) return;
+  temporaryItems.value = rememberTemporaryRailItem(temporaryOwner, kind, id);
+}
+watch(
+  () => [activeAppId.value, currentAgentId.value, props.apps, props.agents, props.railDefaults, props.favorites] as const,
+  () => {
+    rememberOpenedTemporary("application", activeAppId.value);
+    rememberOpenedTemporary("agent", currentAgentId.value);
+  },
+  { immediate: true },
+);
+
+const entries = computed(() => railEntries({
+  ...railFacts(),
+  ...(props.favorites
+    ? {
+        temporary: temporaryItems.value,
+        current: { applicationId: activeAppId.value, agentId: currentAgentId.value },
+      }
+    : {}),
+}));
+const railApps = computed(() =>
+  entries.value.map(entry => {
+    if (entry.kind === "application") {
+      // An application the reader opens from the rail opens in the platform; its external link is copied from its header.
+      return {
+        ...railApp(entry.app, entry.section, entry.personal, () => emit("selectApp", entry.app.id)),
+        ...(entry.temporary ? { temporary: true } : {}),
+      };
+    }
+    return {
+      id: AGENT_ROW + entry.agent.id,
+      label: entry.agent.name,
+      icon: avatarIcon(agentAvatar(entry.agent.icon).key),
+      rail: entry.section,
+      personal: entry.personal,
+      ...(entry.agent.standaloneAddress ? { standaloneHref: externalLinkOf(entry.agent.standaloneAddress) } : {}),
+      ...(entry.temporary ? { temporary: true } : {}),
+    };
+  }),
+);
+function reorderRows(ids: string[]) {
+  const agents = ids.filter(id => id.startsWith(AGENT_ROW));
+  if (agents.length) emit("reorderFavorites", "agent", agents.map(id => id.slice(AGENT_ROW.length)));
+  else emit("reorderFavorites", "application", ids);
+}
+function favoriteOfRow(id: string): HomeItemRef {
+  return id.startsWith(AGENT_ROW)
+    ? { kind: "agent", id: id.slice(AGENT_ROW.length) }
+    : { kind: "application", id };
+}
+/** A click on an application's own row says the reader came in through the application, even from one of its agents. */
+function selectRailRow(id: string) {
+  if (!id.startsWith(AGENT_ROW)) setEntryOrigin({ applicationId: id, via: "application" });
+  emit("selectApp", id);
+}
+function pinRow(id: string) {
+  emit("pinFavorite", favoriteOfRow(id));
+}
+function unpinRow(id: string) {
+  emit("unpinFavorite", favoriteOfRow(id));
+}
+/**
+ * The row the rail marks: the agent the reader came in through (or switched to after coming in that way), when the rail
+ * shows it; otherwise the current application, which stays marked while its own agent picker switches agents.
+ */
+const activeRowId = computed(() => {
+  const row = currentAgentId.value ? AGENT_ROW + currentAgentId.value : null;
+  return row && railApps.value.some(app => app.id === row) ? row : activeAppId.value;
+});
 /**
  * An external link's tab (big main's ruling, 2026-11-21): an address the reader opened with `standalone=1` shows the
  * application without the platform's rail (and so without its account area); everything else - the menu or the
@@ -184,6 +318,44 @@ const headerLabels = computed(() => ({
   discard: props.labels.discard,
   unsavedChanges: props.labels.unsavedChanges,
 }));
+
+const shareDialogOpen = ref(false);
+const shareTarget = computed<{ applicationId: string; startAddress: string } | null>(() => {
+  if (props.blocked) return null;
+  const opened = currentOpenedEntry.value;
+  if (opened && !isApplicationPanelUse(opened.use)) return null;
+  const app = activeApp.value;
+  let applicationId: string;
+  if (app) {
+    if (!app.built || !allowsStandalone(opened ?? app)) return null;
+    applicationId = app.id;
+  } else if (opened) {
+    if (!opened.allowStandalone) return null;
+    const catalogApp = catalog.applicationById(opened.applicationId);
+    const domainPanelApp = catalogApp
+      ? catalogApp.kind === "product" && isPanelApplication(catalogApp)
+      : route.path.startsWith("/applications/");
+    if (!domainPanelApp) return null;
+    applicationId = opened.applicationId;
+  } else {
+    return null;
+  }
+  const basePath = opened && isApplicationPanelUse(opened.use)
+    ? panelUsePath(opened.use.path)
+    : panelUsePath(route.path);
+  const [, rawSearch = ""] = route.fullPath.split("?");
+  const query = new URLSearchParams(rawSearch.split("#")[0] ?? "");
+  query.delete("standalone");
+  const search = query.toString();
+  return {
+    applicationId,
+    startAddress: search ? `${basePath}?${search}` : basePath,
+  };
+});
+watch(shareTarget, (target) => {
+  if (!target) shareDialogOpen.value = false;
+});
+const shareLabel = computed(() => props.labels.share || "Share");
 </script>
 
 <template>
@@ -192,19 +364,34 @@ const headerLabels = computed(() => ({
     :hide-rail="hideRail"
     :apps="blocked ? [] : railApps"
     :shortcut-read-failure="blocked ? undefined : shortcutReadFailure"
-    :active-app-id="activeAppId"
+    :active-app-id="activeRowId"
     :account="account"
     :preferences="preferences"
     :locale-names="localeNames"
     :labels="labels"
     :brand="brand"
-    @select-app="emit('selectApp', $event)"
+    @select-app="selectRailRow"
+    @reorder-personal="reorderRows"
+    @pin="pinRow"
+    @unpin="unpinRow"
   >
     <!--
       One page area for every application, so the page is mounted once even when the catalog arrives after initial
       render: ApplicationFrameHost keeps the page in place and moves it into `<current-entry>` once the frame attaches.
     -->
-    <div ref="appBody" class="platform-app-body">
+    <div ref="appBody" class="platform-app-body" :class="{ 'has-frame-bar': Boolean(shareTarget) }">
+      <div v-if="shareTarget" class="platform-app-frame-bar">
+        <button
+          type="button"
+          class="platform-share-trigger"
+          data-share-trigger
+          :aria-label="shareLabel"
+          @click="shareDialogOpen = true"
+        >
+          <Share2 :size="14" aria-hidden="true" />
+          <span>{{ shareLabel }}</span>
+        </button>
+      </div>
       <slot v-if="activeApp && !blocked" name="application-identity" :application="activeApp" />
       <ApplicationFrameHost
         :frame="applicationFrame"
@@ -237,6 +424,13 @@ const headerLabels = computed(() => ({
           </div>
         </div>
       </ApplicationFrameHost>
+      <CreateShareLinkDialog
+        v-if="shareDialogOpen && shareTarget"
+        :application-id="shareTarget.applicationId"
+        :start-address="shareTarget.startAddress"
+        :current-user-name="currentUser?.displayName ?? null"
+        @closed="shareDialogOpen = false"
+      />
     </div>
   </PlatformShell>
 </template>
@@ -276,6 +470,39 @@ const headerLabels = computed(() => ({
   display: flex;
   flex: 1;
   min-height: 0;
+}
+.platform-app-body.has-frame-bar {
+  flex-direction: column;
+}
+.platform-app-frame-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  padding-block: var(--spacing-xs);
+  padding-inline: var(--spacing-md);
+  border-block-end: 1px solid var(--el-border-color-lighter);
+  background: var(--shell-workspace-bg, var(--el-bg-color));
+}
+.platform-share-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  height: 28px;
+  padding-inline: var(--spacing-sm);
+  border: 1px solid var(--el-border-color);
+  border-radius: var(--radius-sm);
+  background: var(--el-fill-color-blank);
+  color: var(--el-text-color-regular);
+  font-size: var(--text-sm);
+  line-height: 1;
+  cursor: pointer;
+}
+.platform-share-trigger:hover,
+.platform-share-trigger:focus-visible {
+  border-color: var(--el-border-color-dark);
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-primary);
 }
 .platform-app-page {
   display: flex;

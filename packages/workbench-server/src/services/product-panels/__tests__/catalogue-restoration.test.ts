@@ -58,7 +58,7 @@ vi.mock("../current", async (importOriginal) => ({
 }));
 
 const owner = { domainId: "domain", userId: "reader" };
-const view = { fixed: false, all: true, authorId: null, objectIds: [] };
+const view = { all: true, authorId: null, objectIds: [] };
 const viewer = { token: "reader-token", locale: "en" };
 
 beforeAll(() => {
@@ -184,6 +184,20 @@ it("loads the authorized frame label only when the owner includes a frame panel"
     tones: { myPermission: "success" },
   });
   expect(loadNames.mock.calls).toEqual([[owner.domainId, ["frame-panel"], view]]);
+
+  const managedDetail = applicationCatalogueRecordSchema.parse({
+    ...legacy,
+    source: "domain",
+    canMaintain: true,
+    canEditEntries: false,
+    canCopy: true,
+    managed: true,
+    managedReason: "This application is managed by the market.",
+  });
+  expect(panelRecordSchema.parse(await presentRegisteredApplicationRecord(owner.domainId, "en", managedDetail, view))).toMatchObject({
+    fields: { managed: true, managedReason: "This application is managed by the market." },
+    outputs: { managed: true, managedReason: "This application is managed by the market." },
+  });
 });
 
 it("maps projection summaries and details to standard PanelRecord records with outputs and sub-tables", async () => {
@@ -235,8 +249,8 @@ it("maps projection summaries and details to standard PanelRecord records with o
       kindLabel: "Projection",
       id: sampleProjection.id,
       name: sampleProjection.name,
-      fixedDistribution: false,
-      domainWide: { supported: true, enabled: true, fixedDistribution: false, level: "USE", levelLabel: "Use", statusLabel: "Yes" },
+
+      domainWide: { supported: true, enabled: true, level: "USE", levelLabel: "Use", statusLabel: "Yes" },
       myPermission: { hasAccess: true, level: "EDIT", levelLabel: "Edit" },
     },
   }));
@@ -277,8 +291,8 @@ it("maps projection summaries and details to standard PanelRecord records with o
     kindLabel: "Projection",
     id: sampleProjection.id,
     name: sampleProjection.name,
-    fixedDistribution: true,
-    domainWide: { supported: true, enabled: true, fixedDistribution: true, level: "USE", levelLabel: "Platform built-in", statusLabel: "Yes" },
+
+    domainWide: { supported: true, enabled: true, level: "USE", levelLabel: "Use", statusLabel: "Yes" },
     myPermission: { hasAccess: true, level: "USE", levelLabel: "Use" },
   }]);
   const adapter = createProductProjectionReadAdapter(owner, viewer);
@@ -288,7 +302,7 @@ it("maps projection summaries and details to standard PanelRecord records with o
     nextCursor: "cursor-2",
     rows: [expect.objectContaining({
       primaryKey: "proj-sample",
-      fields: expect.objectContaining({ owner: "Platform", domainWide: "Platform built-in", myPermission: "Use" }),
+      fields: expect.objectContaining({ owner: "Platform", domainWide: "Yes", myPermission: "Use" }),
     })],
   });
 
@@ -298,8 +312,8 @@ it("maps projection summaries and details to standard PanelRecord records with o
     kindLabel: "Projection",
     id: sampleProjection.id,
     name: sampleProjection.name,
-    fixedDistribution: false,
-    domainWide: { supported: true, enabled: true, fixedDistribution: false, level: "USE", levelLabel: "Use", statusLabel: "Yes" },
+
+    domainWide: { supported: true, enabled: true, level: "USE", levelLabel: "Use", statusLabel: "Yes" },
     myPermission: { hasAccess: true, level: "EDIT", levelLabel: "Edit" },
   }]);
   vi.mocked(readPrincipalDirectory).mockResolvedValue({

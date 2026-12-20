@@ -1,3 +1,4 @@
+import { productProjectionSchema } from "@ontomato/contracts/product-panels";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineComponent, h } from "vue";
 import { createMemoryHistory, createRouter, RouterView } from "vue-router";
@@ -18,6 +19,8 @@ import {
   PERMISSION_POLICY,
   TEST_EXECUTE_METRIC_VIEW,
   TEST_METRIC_VIEW,
+  UPDATE_OBJECT_COAUTHORS,
+  USER,
   platformObjectTypes,
 } from "@ontomato/contracts/platform-object-types";
 import { platformTypeTableEntrySchema } from "@ontomato/contracts/platform-type-table";
@@ -127,6 +130,14 @@ const permissionPolicyTypeEntry = platformTypeTableEntrySchema.parse({
       inputSchema: { type: "object" },
       target: { source: "none" },
     },
+    {
+      id: UPDATE_OBJECT_COAUTHORS,
+      kind: "action",
+      effect: "write",
+      batch: false,
+      inputSchema: { type: "object" },
+      target: { source: "none" },
+    },
   ],
 });
 
@@ -155,10 +166,17 @@ function buildPanel(
       if (!("component" in definition)) throw new Error(`Expected an authored projection for ${memberName}`);
       const { projection, placement } = expandPanelAuthoringMember(memberName, definition, {
         state: manifest.state,
-        typeTable: { objectTypes: { [METRIC_VIEW]: metricViewTypeEntry, [FUNCTION]: functionTypeEntry, [PERMISSION_POLICY]: permissionPolicyTypeEntry } },
+        typeTable: {
+          objectTypes: {
+            [METRIC_VIEW]: metricViewTypeEntry,
+            [FUNCTION]: functionTypeEntry,
+            [PERMISSION_POLICY]: permissionPolicyTypeEntry,
+            [USER]: platformTypeTableEntrySchema.parse({ ...platformObjectTypes[USER], operations: [] }),
+          },
+        },
         components: catalogue,
       });
-      projections.set(definition.id!, {
+      projections.set(definition.id!, productProjectionSchema.parse({
         ...projection,
         id: definition.id!,
         name: memberName,
@@ -170,7 +188,7 @@ function buildPanel(
         revision: 1,
         createdAt: "2026-11-24T00:00:00Z",
         updatedAt: "2026-11-24T00:00:00Z",
-      });
+      }));
       return [memberName, { ...placement, target: { projectionId: definition.id! } }];
     }),
   );
@@ -898,7 +916,7 @@ describe("metric-views two-entry builtin panels", () => {
       );
 
       // Error state renders in place with fallback title in header and unmounts definition.
-      harness.setHeaderOverride(() => ({ status: "error", message: "Metric service temporarily unavailable" }));
+      harness.setHeaderOverride(() => ({ status: "error", error: { code: "PANEL_READ_FAILED", message: "Metric service temporarily unavailable" } }));
       // Trigger refresh via error retry or instance refresh by reloading selection.
       await harness.router.push(panelAddress(DETAIL_PATH, { selected: "mv-2" }));
       await waitFor(
@@ -1379,6 +1397,85 @@ describe("metric-views two-entry builtin panels", () => {
       });
     } finally {
       policyMounted.app.unmount();
+    }
+  });
+
+  it("validates TYPE_ONTOOBJ and TYPE_DATASET shapes per parameter in the metric test dialog", async () => {
+    const harness = mountMetricViewsApp(panelAddress(DETAIL_PATH, { selected: "mv-structured" }));
+    const baseForm = metricFormDescription("edit", "mv-structured");
+    const structuredForm = {
+      ...baseForm,
+      values: {
+        ...baseForm.values,
+        function: {
+          files: [{ path: "main.py", content: "# ontomato-python:2\nprint(1)\n" }],
+          parameters: [
+            { name: "subject", type: "TYPE_ONTOOBJ", value: { id: "1" }, description: "Target object" },
+            { name: "items", type: "TYPE_DATASET", value: [{ id: "1" }], description: "Object list" },
+          ],
+        },
+        bindings: [],
+      },
+    };
+    harness.setFormOverride(() => structuredForm);
+    const mounted = await harness.open();
+    try {
+      await waitFor(
+        () => mounted.element.querySelector('[data-field="/name"]') !== null,
+        "structured metric detail form rendered",
+      );
+      const testButton = Array.from(mounted.element.querySelectorAll<HTMLButtonElement>(".sdk-page-header button"))
+        .find((button) => button.textContent?.trim() === "Test");
+      expect(testButton).toBeTruthy();
+      testButton!.click();
+
+      const explicitInputs = () => Array.from(document.body.querySelectorAll<HTMLInputElement>(".mv-test-params input"));
+      const findTrialButton = (member: "testMarkdown" | "testJson") =>
+        Array.from(document.body.querySelectorAll<HTMLButtonElement>(".mv-test-footer button"))
+          .find((button) => button.textContent?.includes(member === "testMarkdown" ? "Markdown" : "JSON")) ?? null;
+
+      await waitFor(() => explicitInputs().length === 2, "structured explicit inputs rendered");
+      expect(explicitInputs()[0]!.value).toBe('{"id":"1"}');
+      expect(explicitInputs()[1]!.value).toBe('[{"id":"1"}]');
+
+      // Wrong shape for TYPE_ONTOOBJ (array instead of object) shows localized error at subject parameter.
+      explicitInputs()[0]!.value = '[{"id":"1"}]';
+      explicitInputs()[0]!.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitFor(
+        () =>
+          findTrialButton("testMarkdown")?.disabled === true
+          && document.body.textContent?.includes("Parameter subject must be a JSON object") === true,
+        "wrong TYPE_ONTOOBJ shape shows error at subject parameter",
+      );
+
+      // Fixing subject and breaking TYPE_DATASET (object instead of array of objects) flags items parameter.
+      explicitInputs()[0]!.value = '{"id":"2"}';
+      explicitInputs()[0]!.dispatchEvent(new Event("input", { bubbles: true }));
+      explicitInputs()[1]!.value = '{"id":"2"}';
+      explicitInputs()[1]!.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitFor(
+        () =>
+          findTrialButton("testMarkdown")?.disabled === true
+          && document.body.textContent?.includes("Parameter items must be a JSON array of objects") === true,
+        "wrong TYPE_DATASET shape shows error at items parameter",
+      );
+
+      // Valid JSON object and object array clear errors and dispatch typed values.
+      explicitInputs()[1]!.value = '[{"id":"2"},{"id":"3"}]';
+      explicitInputs()[1]!.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitFor(
+        () => findTrialButton("testMarkdown")?.disabled === false,
+        "valid structured values re-enable test",
+      );
+      const callsBefore = harness.readCalls.length;
+      findTrialButton("testMarkdown")!.click();
+      await waitFor(() => harness.readCalls.length > callsBefore, "markdown trial dispatched with structured values");
+      expect(harness.readCalls.at(-1)).toMatchObject({
+        operationId: "testMarkdown.test",
+        input: { parameters: { subject: { id: "2" }, items: [{ id: "2" }, { id: "3" }] } },
+      });
+    } finally {
+      mounted.app.unmount();
     }
   });
 });

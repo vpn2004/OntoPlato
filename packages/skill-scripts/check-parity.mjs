@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ontoplatoSkillConfigSchema } from "@ontomato/contracts/agent-runtime-skills";
 import { parse as parseYaml } from "yaml";
 
 const PKG_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -30,12 +31,17 @@ export const EXPECTED_SKILLS = [
   "ontoplato-demo",
   "ontoplato-data-retrieval",
   "ontoplato-domain-config",
+  "ontoplato-engine-adapter-builder",
+  "ontoplato-feedback",
+  "ontoplato-identity-plugin-builder",
   "ontoplato-knowledge-governance",
   "ontoplato-knowledge-submit",
   "ontoplato-model-builder",
   "ontoplato-ops-diagnosis",
   "ontoplato-page-operator",
+  "ontoplato-panel-builder",
   "ontoplato-permission",
+  "ontoplato-product-guide",
   "ontoplato-query",
   "ontoplato-report",
   "ontoplato-workflow-admin",
@@ -50,21 +56,9 @@ export const EXPECTED_MANIFEST_SKILLS = new Set([
   "ontoplato-knowledge-submit",
   "ontoplato-ops-diagnosis",
   "ontoplato-page-operator",
+  "ontoplato-panel-builder",
   "ontoplato-query",
-  "ontoplato-report",
 ]);
-
-export const VALID_CALLBACKS = new Set([
-  "retrieval",
-  "retrieval-session",
-  "knowledge-submit",
-  "governance",
-  "page-control",
-  "diagnosis-evidence",
-]);
-
-export const VALID_SELECTION_SCOPES = new Set(["all", "system-only"]);
-export const REQUIRED_SHORTCUT_LOCALES = ["en", "zh-CN", "zh-TW", "ja", "de", "fr", "it", "ar"];
 
 export const RUNTIME_ONLY_ARTIFACTS = new Set([
   "ontoplato-report/scripts/render.cjs",
@@ -161,92 +155,36 @@ function validateOntoplatoJson(filePath, skillId, errors) {
     errors.push(`${path.relative(REPO_ROOT, filePath)}: invalid JSON (${error.message})`);
     return;
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    errors.push(`${path.relative(REPO_ROOT, filePath)}: must be a JSON object`);
+  const relPath = path.relative(REPO_ROOT, filePath);
+  const validated = ontoplatoSkillConfigSchema.safeParse(parsed);
+  if (!validated.success) {
+    for (const issue of validated.error.issues) {
+      const at = issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
+      errors.push(`${relPath}: ${at}${issue.message}`);
+    }
     return;
   }
-  for (const key of Object.keys(parsed)) {
-    if (key !== "callbacks" && key !== "selectionScope" && key !== "shortcuts") {
-      errors.push(`${path.relative(REPO_ROOT, filePath)}: unknown key "${key}"`);
+  const config = validated.data;
+  const seenCallbacks = new Set();
+  for (const cb of config.callbacks) {
+    if (seenCallbacks.has(cb)) {
+      errors.push(`${relPath}: duplicate callback "${cb}"`);
     }
-  }
-  if (parsed.callbacks !== undefined) {
-    if (!Array.isArray(parsed.callbacks)) {
-      errors.push(`${path.relative(REPO_ROOT, filePath)}: callbacks must be an array`);
-    } else {
-      const seen = new Set();
-      for (const cb of parsed.callbacks) {
-        if (typeof cb !== "string" || !VALID_CALLBACKS.has(cb)) {
-          errors.push(`${path.relative(REPO_ROOT, filePath)}: invalid callback "${cb}"`);
-        } else if (seen.has(cb)) {
-          errors.push(`${path.relative(REPO_ROOT, filePath)}: duplicate callback "${cb}"`);
-        }
-        seen.add(cb);
-      }
-    }
-  }
-  if (parsed.selectionScope !== undefined) {
-    if (typeof parsed.selectionScope !== "string" || !VALID_SELECTION_SCOPES.has(parsed.selectionScope)) {
-      errors.push(
-        `${path.relative(REPO_ROOT, filePath)}: invalid selectionScope "${parsed.selectionScope}"`,
-      );
-    }
-  }
-  if (parsed.shortcuts !== undefined) {
-    if (!Array.isArray(parsed.shortcuts)) {
-      errors.push(`${path.relative(REPO_ROOT, filePath)}: shortcuts must be an array`);
-    } else {
-      const seenIds = new Set();
-      for (const shortcut of parsed.shortcuts) {
-        if (!shortcut || typeof shortcut !== "object" || Array.isArray(shortcut)) {
-          errors.push(`${path.relative(REPO_ROOT, filePath)}: each shortcut must be a JSON object`);
-          continue;
-        }
-        for (const key of Object.keys(shortcut)) {
-          if (key !== "id" && key !== "label" && key !== "prompt" && key !== "promptWithLatestReport") {
-            errors.push(`${path.relative(REPO_ROOT, filePath)}: unknown shortcut key "${key}"`);
-          }
-        }
-        if (typeof shortcut.id !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(shortcut.id)) {
-          errors.push(`${path.relative(REPO_ROOT, filePath)}: invalid shortcut id "${shortcut.id}"`);
-        } else if (seenIds.has(shortcut.id)) {
-          errors.push(`${path.relative(REPO_ROOT, filePath)}: duplicate shortcut id "${shortcut.id}"`);
-        } else {
-          seenIds.add(shortcut.id);
-        }
-        for (const field of ["label", "prompt", "promptWithLatestReport"]) {
-          const map = shortcut[field];
-          if (field === "promptWithLatestReport" && map === undefined) continue;
-          if (!map || typeof map !== "object" || Array.isArray(map)) {
-            errors.push(`${path.relative(REPO_ROOT, filePath)}: shortcut "${shortcut.id}" ${field} must be a locale object`);
-            continue;
-          }
-          for (const locale of Object.keys(map)) {
-            if (!REQUIRED_SHORTCUT_LOCALES.includes(locale)) {
-              errors.push(`${path.relative(REPO_ROOT, filePath)}: shortcut "${shortcut.id}" ${field} has unsupported locale "${locale}"`);
-            }
-          }
-          for (const locale of REQUIRED_SHORTCUT_LOCALES) {
-            const value = map[locale];
-            if (typeof value !== "string" || !value.trim()) {
-              errors.push(`${path.relative(REPO_ROOT, filePath)}: shortcut "${shortcut.id}" ${field} missing locale "${locale}"`);
-            } else if (field === "promptWithLatestReport" && !value.includes("{{latestReportPath}}")) {
-              errors.push(`${path.relative(REPO_ROOT, filePath)}: shortcut "${shortcut.id}" promptWithLatestReport["${locale}"] must include "{{latestReportPath}}"`);
-            }
-          }
-        }
-      }
-    }
+    seenCallbacks.add(cb);
   }
   if (!EXPECTED_MANIFEST_SKILLS.has(skillId)) {
-    errors.push(`${path.relative(REPO_ROOT, filePath)}: ontoplato.json is not allowed for ${skillId}`);
+    errors.push(`${relPath}: ontoplato.json is not allowed for ${skillId}`);
   }
 }
+
+// Generated from docs/{zh,en}/ by build.mjs; bilingual parity is gated by scripts/docs/check-parity.py.
+const GENERATED_PRODUCT_DOCS_PREFIX = "ontoplato-product-guide/references/docs/";
 
 function collectMarkdownHashes(zhFiles) {
   const entries = {};
   for (const rel of zhFiles) {
     if (!rel.toLowerCase().endsWith(".md")) continue;
+    if (rel.startsWith(GENERATED_PRODUCT_DOCS_PREFIX)) continue;
     entries[rel] = sha256File(path.join(ZH_ROOT, rel));
   }
   return entries;

@@ -2,6 +2,8 @@ import { computed, ref } from "vue";
 import {
   appIcon,
   mountPanel,
+  panelAddress,
+  useCanOpenEntry,
   usePanelContext,
   usePanelOperation,
   usePanelOutput,
@@ -160,7 +162,9 @@ function cardPathFromPrimaryKey(primaryKey) {
 
 function objectPathFromRef(ref) {
   if (!ref?.className || !ref?.primaryKey) return "";
-  return `/browser/views/${encodeURIComponent(ref.className)}?key=${encodeURIComponent(ref.primaryKey)}&from=workspace`;
+  return panelAddress("/home/object-detail", {
+    selected: { className: ref.className, primaryKey: ref.primaryKey },
+  });
 }
 
 function taskPathFromPrimaryKey(primaryKey) {
@@ -371,13 +375,15 @@ await mountPanel({
       }
     }
 
+    const canOpenEntry = useCanOpenEntry();
+
     function openPath(path) {
       if (!path) return;
       void navigate(path);
     }
 
     function blockHeaderLinks(itemId) {
-      return BLOCK_HEADER_LINKS[itemId] ?? [];
+      return (BLOCK_HEADER_LINKS[itemId] ?? []).filter((link) => canOpenEntry(link.path));
     }
 
     function setOpenMode(field, mode) {
@@ -497,6 +503,7 @@ await mountPanel({
       refreshAll,
       runResetHome,
       openPath,
+      canOpenEntry,
       blockHeaderLinks,
       setOpenMode,
       applyPreset,

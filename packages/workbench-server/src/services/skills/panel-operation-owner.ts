@@ -1,31 +1,77 @@
+import path from "node:path";
 import { z } from "zod";
 import { runtimeJsonObjectSchema } from "@ontomato/contracts/agent-runtime-values";
-import { panelDownloadReceiptSchema } from "@ontomato/contracts/panel-download";
+import { panelDownloadBasenameSchema, panelDownloadReceiptSchema } from "@ontomato/contracts/panel-download";
+import { panelReadParameterSchemas } from "@ontomato/contracts/panel-projection";
 import { panelFileInputSchema } from "@ontomato/contracts/panel-upload";
-import { AGENT_DEFINITION, DELETE_SKILL, EXPORT_SKILL, IMPORT_SKILL, SKILL } from "@ontomato/contracts/platform-object-types";
+import { MARKET } from "@ontomato/contracts/market";
+import {
+  AGENT_DEFINITION,
+  DELETE_SKILL,
+  DOWNLOAD_PLATFORM_SKILLS,
+  DOWNLOAD_SKILL_FILE,
+  EXPORT_SKILL,
+  IMPORT_SKILL,
+  SKILL,
+} from "@ontomato/contracts/platform-object-types";
 import type { SkillWriteRestriction } from "@ontomato/contracts/skills";
 import { workbenchManagement } from "@ontomato/contracts/workbench-management";
+import { formatInvalidSkillPackageMessage } from "../../core/skills/error-message";
 import { InvalidSkillPackageError } from "../../core/skills/manifest";
 import { skillWriteRestriction } from "../../core/skills/types";
 import { HttpError } from "../../utils/errors";
-import { cachedZodToRuntimeJsonSchema } from "../../utils/zod-json-schema";
+import { tForLocale as text } from "../../i18n";
 import { objectDecisionSchema, type Decision } from "../product-governance/authorization";
-import type { OperationOwner } from "../product-panels/owner-operation";
+import {
+  doneMessage,
+  inspectImpact,
+  runWithHttpRefusal,
+  selectedTargetSchema,
+  targetIdentity,
+} from "../product-panels/local-operations";
 import { readyPayload } from "../product-panels/registered-data-read";
 import type {
-  PanelImpactInspector, PanelOperationActor, PanelOperationAvailability, PanelOperationHost, PanelRecordTarget,
+  PanelImpactInspector, PanelOperationActor, PanelOperationAvailability, PanelOperationHost, PanelRecordTarget, PanelServerOperation,
 } from "../product-panels/server-operations";
-import type { PanelUploadedFile } from "../product-panels/upload-store";
-import { skillOperationText as text } from "./panel-operation-locales";
+import { readPanelUploadedBytes, type PanelUploadedFile } from "../product-panels/upload-store";
+import { hasMarketManifest } from "../market/manifest";
+import { marketInstaller } from "../market/use-cases";
+import { importMarketSkillArchive } from "./market-owner";
+import {
+  canSelfIssueApiKey,
+  defaultPlatformSkillLanguage,
+  finalizePlatformSkillBundle,
+  PLATFORM_SKILL_LANGUAGES,
+  preparePlatformSkillBundle,
+} from "./platform-packages";
 
 const empty = z.object({}).strict();
+const downloadFileInput = z.object({
+  path: panelReadParameterSchemas.skillFilePath,
+}).strict();
+const downloadPlatformBundleInput = z.object({
+  language: z.enum(PLATFORM_SKILL_LANGUAGES).optional(),
+  includeApiKey: z.boolean().optional(),
+}).strict();
+const createdOwnApiKeyResponse = z.object({
+  success: z.boolean().optional(),
+  message: z.string().nullish(),
+  data: z.object({ apiKey: z.string().min(1) }).nullish(),
+});
 const importInput = z.object({
   file: panelFileInputSchema,
   overwrite: z.boolean().optional(),
 }).strict();
 const importResult = z.object({ id: z.string(), title: z.string() }).strict();
-const inputSchemas = { [IMPORT_SKILL]: importInput, [DELETE_SKILL]: empty };
+const selectedSkillTarget = selectedTargetSchema(SKILL);
 const loadSkillManager = async () => (await import("./skill-manager")).skillManager;
+
+function downloadSuggestedName(requestedPath: string): string {
+  const base = path.posix.basename(requestedPath).replace(/^\.+/, "");
+  const candidate = base.length > 0 ? base : "download.bin";
+  const parsed = panelDownloadBasenameSchema.safeParse(candidate);
+  return parsed.success ? parsed.data : "download.bin";
+}
 
 function readOnlyReason(restriction: Exclude<SkillWriteRestriction, null>, locale?: string) {
   return restriction.kind === "public"
@@ -68,9 +114,10 @@ type ImportedSkillInput = Omit<z.infer<typeof importInput>, "file"> & { file: Pa
 
 const inspectImport: PanelImpactInspector["inspect"] = async ({ initiator: { owner, credentials }, locale }, [call]) => {
   const { file, overwrite } = call.input as ImportedSkillInput;
+  const bytes = await readPanelUploadedBytes(file, locale);
   let existing;
   try {
-    existing = await (await loadSkillManager()).inspectImport(owner.domainId, file.bytes, credentials, overwrite === true);
+    existing = await (await loadSkillManager()).inspectImport(owner.domainId, bytes, credentials, overwrite === true);
   } catch (error) {
     // The write reports an invalid package as a refusal. There is nothing to confirm.
     if (error instanceof InvalidSkillPackageError) return null;
@@ -117,10 +164,11 @@ function writeRefusal(error: HttpError, locale: string | undefined, defaultCode:
   };
 }
 
-function importRefusal(error: HttpError, { executor: { credentials: { locale } } }: PanelOperationHost) {
+function importRefusal(error: HttpError, host: PanelOperationHost) {
+  const locale = host.locale ?? host.executor.credentials.locale;
   if (error.code === "INVALID_SKILL_PACKAGE") return {
     kind: "refusal" as const, code: error.code,
-    message: text(locale, "panels.skill.invalidPackage", { reason: error.message }),
+    message: error.message,
   };
   if (error.code === "SKILL_EXISTS") {
     const { skillId } = error.details as { skillId: string };
@@ -129,100 +177,221 @@ function importRefusal(error: HttpError, { executor: { credentials: { locale } }
       message: text(locale, "panels.skill.importExists", { skill: skillId }),
     };
   }
+  if (error.code === "SKILL_NAME_UNAVAILABLE") return {
+    kind: "refusal" as const, code: error.code,
+    message: text(locale, "panels.skill.nameUnavailable"),
+  };
+  if (error.code === "SKILL_CONFLICT") return {
+    kind: "refusal" as const, code: error.code,
+    message: text(locale, "panels.skill.importConflict"),
+  };
   return writeRefusal(error, locale, "SKILL_IMPORT_REFUSED");
 }
 
-const jsonSchema = (schema: z.ZodTypeAny) => cachedZodToRuntimeJsonSchema(schema, { effectStrategy: "input" });
-const skillAction = { objectType: SKILL, kind: "action", batch: false } as const;
-const selectedSkill = { source: "input", input: "skill" } as const;
-
-export const skillOperationOwner: OperationOwner = {
-  operations: [
-    {
-      ...skillAction,
-      id: IMPORT_SKILL,
-      effect: "write",
-      target: { source: "none" },
-      uploads: [{ input: "/file", accept: [{ mime: "application/zip", extension: ".zip" }], maxBytes: 20 * 1024 * 1024 }],
-      permission: workbenchManagement.skillLibraryChange.id,
-      labelKey: "panels.skill.import",
-      inputSchema: jsonSchema(importInput),
-      resultSchema: jsonSchema(importResult),
-      call: { name: "importSkill", refusal: "importSkill" },
-      impact: { call: "importSkill" },
-      result: {
-        objects: [{ from: "data.id", objectType: SKILL }], objectTypes: [SKILL],
-        message: { key: "panels.skill.imported", params: { skill: { from: "data.title" } } },
-      },
-    },
-    {
-      ...skillAction,
-      id: DELETE_SKILL,
-      effect: "write",
-      target: selectedSkill,
-      permission: workbenchManagement.skillLibraryChange.id,
-      labelKey: "panels.skill.delete",
-      inputSchema: jsonSchema(empty),
-      resultSchema: jsonSchema(empty),
-      call: { name: "deleteSkill", refusal: "deleteSkill" },
-      targetLabelCall: "skillId",
-      doneKey: "panels.skill.deleted",
-      availability: { kind: "owner", plan: "deleteSkill" },
-      impact: { call: "deleteSkill" },
-      result: {
-        fields: [],
-        objects: [{ from: "target" }, { from: "data.agentIds", objectType: AGENT_DEFINITION }],
-        objectTypes: "affected",
-        removed: [{ from: "target" }],
-      },
-    },
-    {
-      ...skillAction,
-      id: EXPORT_SKILL,
-      effect: "read",
-      target: selectedSkill,
-      permission: workbenchManagement.skillLibraryRead.id,
-      labelKey: "panels.skill.export",
-      inputSchema: jsonSchema(empty),
-      resultSchema: jsonSchema(panelDownloadReceiptSchema),
-      call: { name: "exportSkill" },
-    },
-  ],
-  text,
-  inputSchemas,
-  calls: {
-    writes: {
-      async importSkill({ executor: { owner, credentials } }, _target: null, input) {
+export const skillOperations: readonly PanelServerOperation[] = [
+  {
+    handlerRef: IMPORT_SKILL,
+    binding: { kind: "PlatformOperation", id: IMPORT_SKILL },
+    labelKey: "panels.skill.import",
+    kind: "action",
+    effect: "write",
+    batch: false,
+    targetType: SKILL,
+    targetSchema: z.null(),
+    uploads: [{ input: "/file", accept: [{ mime: "application/zip", extension: ".zip" }], maxBytes: 20 * 1024 * 1024 }],
+    managementPermissions: [workbenchManagement.skillLibraryChange.id],
+    inputSchema: importInput,
+    resultSchema: importResult,
+    inspectImpact: inspectImpact(IMPORT_SKILL, inspectImport),
+    execute(host: PanelOperationHost, _target: null, input: Record<string, unknown>) {
+      return runWithHttpRefusal(async () => {
+        const { owner, credentials } = host.executor;
         const { file, overwrite } = input as ImportedSkillInput;
+        const locale = host.locale ?? credentials.locale;
         const manager = await loadSkillManager();
+        let data: z.infer<typeof importResult>;
+        let message: string | undefined;
+        let marketManaged = false;
         try {
-          const { id, title } = await manager.importSkill(owner.domainId, file.bytes, credentials, overwrite === true, owner.userId);
-          return { id, title };
+          const bytes = await readPanelUploadedBytes(file, locale);
+          if (hasMarketManifest(bytes)) {
+            const imported = await importMarketSkillArchive(
+              marketInstaller, owner.domainId, owner.userId, bytes, credentials, overwrite === true,
+            );
+            data = importResult.parse({ id: imported.skill.id, title: imported.skill.title });
+            message = imported.guidance?.message;
+            marketManaged = true;
+          } else {
+            const { id, title } = await manager.importSkill(owner.domainId, bytes, credentials, overwrite === true, owner.userId);
+            data = importResult.parse({ id, title });
+          }
         } catch (error) {
-          if (error instanceof InvalidSkillPackageError) throw new HttpError(error.status, error.message, error.code);
+          if (error instanceof InvalidSkillPackageError) {
+            throw new HttpError(error.status, formatInvalidSkillPackageMessage(error, locale), error.code);
+          }
           throw error;
         }
-      },
-      async deleteSkill({ executor }, { primaryKey }: PanelRecordTarget) {
-        const { affectedAgents } = await (await loadSkillManager()).deleteSkill(
-          executor.owner.domainId, primaryKey, await referenceAccess(executor),
-        );
-        return { agentIds: affectedAgents.map(agent => agent.id) };
-      },
-    },
-    reads: {
-      async exportSkill({ executor: { owner, credentials } }, call) {
-        const { primaryKey } = call.target as PanelRecordTarget;
-        const bytes = await (await loadSkillManager()).exportSkill(owner.domainId, primaryKey, credentials);
-        return { kind: "file", bytes: new Uint8Array(bytes), suggestedName: `${primaryKey}.zip`, mime: "application/zip" };
-      },
-    },
-    labels: { skillId: async (_host, { primaryKey }) => primaryKey },
-    availability: { deleteSkill: deleteAvailability },
-    impacts: { importSkill: inspectImport, deleteSkill: inspectDelete },
-    refusals: {
-      importSkill: importRefusal,
-      deleteSkill: (error, { executor }) => writeRefusal(error, executor.credentials.locale, "SKILL_DELETE_REFUSED"),
+        return {
+          kind: "success",
+          data,
+          message: message ?? text(locale, "panels.skill.imported", { skill: data.title }),
+          affected: {
+            objects: [{ objectType: SKILL, primaryKey: data.id }],
+            objectTypes: marketManaged ? [SKILL, MARKET] : [SKILL],
+          },
+        };
+      }, error => importRefusal(error, host));
     },
   },
-};
+  {
+    handlerRef: DELETE_SKILL,
+    binding: { kind: "PlatformOperation", id: DELETE_SKILL },
+    labelKey: "panels.skill.delete",
+    kind: "action",
+    effect: "write",
+    batch: false,
+    targetType: SKILL,
+    targetInput: "skill",
+    targetSchema: selectedSkillTarget,
+    targetLabel: async (_host, { primaryKey }) => primaryKey,
+    done: doneMessage("panels.skill.deleted"),
+    managementPermissions: [workbenchManagement.skillLibraryChange.id],
+    availability: deleteAvailability,
+    inspectImpact: inspectImpact(DELETE_SKILL, inspectDelete),
+    inputSchema: empty,
+    resultSchema: empty,
+    execute(host, target) {
+      return runWithHttpRefusal(async () => {
+        const recordTarget = target as PanelRecordTarget;
+        const { affectedAgents } = await (await loadSkillManager()).deleteSkill(
+          host.executor.owner.domainId, recordTarget.primaryKey, await referenceAccess(host.executor),
+        );
+        const removed = targetIdentity(recordTarget);
+        const objects = [
+          removed,
+          ...affectedAgents.map(agent => ({ objectType: AGENT_DEFINITION, primaryKey: agent.id })),
+        ];
+        return {
+          kind: "success",
+          data: {},
+          affected: {
+            objects,
+            objectTypes: [...new Set(objects.map(item => item.objectType))],
+            removed: [removed],
+          },
+        };
+      }, error => writeRefusal(error, host.executor.credentials.locale, "SKILL_DELETE_REFUSED"));
+    },
+  },
+  {
+    handlerRef: EXPORT_SKILL,
+    binding: { kind: "PlatformOperation", id: EXPORT_SKILL },
+    labelKey: "panels.skill.export",
+    kind: "action",
+    effect: "read",
+    batch: false,
+    target: { source: "input", input: "skill" },
+    targetType: SKILL,
+    targetSchema: selectedSkillTarget,
+    managementPermissions: [workbenchManagement.skillLibraryRead.id],
+    inputSchema: empty,
+    resultSchema: panelDownloadReceiptSchema,
+    async execute({ executor: { owner, credentials } }, call) {
+      const { primaryKey } = call.target as PanelRecordTarget;
+      const bytes = await (await loadSkillManager()).exportSkill(owner.domainId, primaryKey, credentials);
+      return { kind: "file", bytes: new Uint8Array(bytes), suggestedName: `${primaryKey}.zip`, mime: "application/zip" };
+    },
+  },
+  {
+    handlerRef: DOWNLOAD_SKILL_FILE,
+    binding: { kind: "PlatformOperation", id: DOWNLOAD_SKILL_FILE },
+    labelKey: "panels.skill.downloadFile",
+    kind: "action",
+    effect: "read",
+    batch: false,
+    target: { source: "input", input: "skill" },
+    targetType: SKILL,
+    targetSchema: selectedSkillTarget,
+    managementPermissions: [workbenchManagement.skillLibraryRead.id],
+    inputSchema: downloadFileInput,
+    resultSchema: panelDownloadReceiptSchema,
+    async execute({ executor: { owner, credentials } }, call) {
+      const { primaryKey } = call.target as PanelRecordTarget;
+      const { path: filePath } = downloadFileInput.parse(call.input);
+      const bytes = await (await loadSkillManager()).readSkillFileBytes(owner.domainId, primaryKey, filePath, credentials);
+      return {
+        kind: "file",
+        bytes: new Uint8Array(bytes),
+        suggestedName: downloadSuggestedName(filePath),
+        mime: "application/octet-stream",
+      };
+    },
+  },
+  {
+    handlerRef: DOWNLOAD_PLATFORM_SKILLS,
+    binding: { kind: "PlatformOperation", id: DOWNLOAD_PLATFORM_SKILLS },
+    labelKey: "panels.skill.downloadPlatformBundle",
+    kind: "action",
+    effect: "read",
+    batch: false,
+    target: { source: "none" },
+    targetType: SKILL,
+    targetSchema: z.undefined(),
+    inputSchema: downloadPlatformBundleInput,
+    describeLocalInputSchema: (locale, context) => ({
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        language: {
+          type: "string",
+          enum: [...PLATFORM_SKILL_LANGUAGES],
+          default: defaultPlatformSkillLanguage(locale ?? context?.credentials.locale),
+        },
+        ...(context && canSelfIssueApiKey(context.owner, context.credentials)
+          ? { includeApiKey: { type: "boolean" } }
+          : {}),
+      },
+    }),
+    resultSchema: panelDownloadReceiptSchema,
+    async execute(host, call) {
+      const { language, includeApiKey } = call.input as z.infer<typeof downloadPlatformBundleInput>;
+      const effectiveLocale = host.locale ?? host.initiator.credentials.locale;
+      const resolved = language ?? defaultPlatformSkillLanguage(effectiveLocale);
+      if (includeApiKey && !canSelfIssueApiKey(host.initiator.owner, host.initiator.credentials)) {
+        throw new HttpError(403, text(effectiveLocale, "panels.skill.bundleApiKeyForbidden"), "FORBIDDEN");
+      }
+      // Prepare and validate the instance URL and every skill package before issuing a single-display API key.
+      const prepared = await preparePlatformSkillBundle(resolved, host.location);
+      let apiKey: string | undefined;
+      if (includeApiKey) {
+        const date = new Date().toISOString().slice(0, 10);
+        const name = text(effectiveLocale, "panels.skill.bundleApiKeyName", { date });
+        const response = await host.request(
+          "/api/data-query/user/apiKeys/create",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name }),
+          },
+          "initiator",
+        );
+        const body = createdOwnApiKeyResponse.safeParse(await response.json().catch(() => null));
+        if (!response.ok || !body.success || body.data.success === false || !body.data.data?.apiKey) {
+          throw new HttpError(
+            response.ok ? 502 : response.status,
+            (body.success ? body.data.message : undefined) || text(effectiveLocale, "panels.skill.bundleApiKeyFailed"),
+            "SKILL_BUNDLE_API_KEY_FAILED",
+          );
+        }
+        apiKey = body.data.data.apiKey;
+      }
+      const { filename, bytes } = finalizePlatformSkillBundle(prepared, apiKey);
+      return {
+        kind: "file",
+        bytes: new Uint8Array(bytes),
+        suggestedName: filename,
+        mime: "application/zip",
+      };
+    },
+  },
+];

@@ -22,3 +22,13 @@ it("expands neighborhoods one breadth-first level at a time", () => {
   expect(graphNeighborhood("a", edges, 1)).toEqual(new Set(["a", "b"]));
   expect(graphNeighborhood("a", edges, 2)).toEqual(new Set(["a", "b", "c"]));
 });
+it("includes manual relations without shared objects and excludes hidden endpoints", () => {
+  const data: KnowledgeDocumentGraph = { documents: ["a", "b"].map(id => ({ id, title: id, state: "draft", documentType: "manual" })), objects: [], relations: [
+    { id: "ab", sourceId: "a", targetId: "b", kind: "references", note: "", sourceTitle: "a", targetTitle: "b" },
+    { id: "ac", sourceId: "a", targetId: "hidden", kind: "related", note: "", sourceTitle: "a", targetTitle: "hidden" },
+  ] };
+  const connections = documentConnections(data);
+  expect(connections).toHaveLength(1);
+  expect(connections[0].relations?.[0].kind).toBe("references");
+  expect(graphNeighborhood("a", connections, 1)).toEqual(new Set(["a", "b"]));
+});

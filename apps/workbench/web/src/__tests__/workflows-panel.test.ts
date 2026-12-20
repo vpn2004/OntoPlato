@@ -1,3 +1,4 @@
+import { productProjectionSchema } from "@ontomato/contracts/product-panels";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { h } from "vue";
 import { createMemoryHistory, createRouter, RouterView } from "vue-router";
@@ -15,6 +16,8 @@ import {
   ACTIVATE_WORKFLOW,
   DEACTIVATE_WORKFLOW,
   DELETE_WORKFLOW,
+  UPDATE_OBJECT_COAUTHORS,
+  USER,
   WORKFLOW,
   platformObjectTypes,
 } from "@ontomato/contracts/platform-object-types";
@@ -113,13 +116,22 @@ const members = Object.fromEntries(
                 inputSchema: { type: "object" },
                 target: { source: "none" },
               },
+              {
+                id: UPDATE_OBJECT_COAUTHORS,
+                kind: "action",
+                effect: "write",
+                batch: false,
+                inputSchema: { type: "object" },
+                target: { source: "none" },
+              },
             ],
           }),
+          [USER]: platformTypeTableEntrySchema.parse({ ...platformObjectTypes[USER], operations: [] }),
         },
       },
       components: catalogue,
     });
-    projections.set(definition.id!, {
+    projections.set(definition.id!, productProjectionSchema.parse({
       ...projection,
       id: definition.id!,
       name,
@@ -131,7 +143,7 @@ const members = Object.fromEntries(
       revision: 1,
       createdAt: "2026-11-26T00:00:00Z",
       updatedAt: "2026-11-26T00:00:00Z",
-    });
+    }));
     return [name, { ...placement, target: { projectionId: definition.id! } }];
   }),
 );
@@ -448,7 +460,7 @@ describe("workflows builtin panel effective grants modal", () => {
   });
 
   it.each([
-    { name: "error", response: { status: "error", message: "grant store unreachable" } },
+    { name: "error", response: { status: "error", error: { code: "PANEL_READ_FAILED", message: "grant store unreachable" } } },
     { name: "forbidden", response: { status: "forbidden", reason: "not allowed" } },
   ])("clears the loading overlay and shows the unavailable state when any grant list returns $name", async ({ response }) => {
     const route = mountWorkflowsRoute((body) => {
@@ -648,8 +660,9 @@ describe("workflows builtin panel effective grants modal", () => {
                       id: "hr-review",
                       name: "HR 验收",
                       kind: "task",
-                      performer: "human",
+                      performer: "agent",
                       capability: "action:review",
+                      agent: { id: "review-agent", instruction: "Review the employee input" },
                       completionPolicy: "all",
                     },
                   ],
@@ -688,6 +701,14 @@ describe("workflows builtin panel effective grants modal", () => {
       expect(document.body.querySelector("[data-workflow-node-detail]")).not.toBeNull();
     });
     const nodeDetail = document.body.querySelector("[data-workflow-node-detail]");
+    const messages = source.content.messages.en;
+    const performerLabel = messages["node.performer"];
+    const performerValue = (detail: Element) => [...detail.querySelectorAll<HTMLElement>(".wf-node-field")]
+      .find(field => field.querySelector(".wf-node-field-label")?.textContent === performerLabel)
+      ?.querySelector(".wf-node-field-value")?.textContent;
+    expect(nodeDetail?.querySelector(".wf-node-summary-kind")?.textContent).toContain(messages["node.performerValue.human"]);
+    expect(performerValue(nodeDetail!)).toBe(messages["node.performerValue.human"]);
+    expect(messages["node.performerValue.human"]).not.toBe("human");
     expect(nodeDetail?.textContent).toContain("perUnit");
     expect(nodeDetail?.textContent).toContain("Eligible subjects");
     expect(nodeDetail?.textContent).toContain("Expansion");
@@ -696,6 +717,20 @@ describe("workflows builtin panel effective grants modal", () => {
     expect(document.body.textContent).not.toContain("Workflow details");
     const nodeDialog = document.body.querySelector("[data-workflow-node-detail]")?.closest(".el-dialog");
     nodeDialog!.querySelector<HTMLButtonElement>(".el-dialog__headerbtn")!.click();
+    await vi.waitFor(() => {
+      expect(document.body.querySelector("[data-workflow-node-detail]")).toBeNull();
+    });
+
+    graph.querySelector<HTMLElement>('[data-node-id="hr-review"]')!.click();
+    await vi.waitFor(() => {
+      expect(document.body.querySelector("[data-workflow-node-detail]")).not.toBeNull();
+    });
+    const agentNodeDetail = document.body.querySelector("[data-workflow-node-detail]")!;
+    expect(agentNodeDetail.querySelector(".wf-node-summary-kind")?.textContent).toContain(messages["node.performerValue.agent"]);
+    expect(performerValue(agentNodeDetail)).toBe(messages["node.performerValue.agent"]);
+    expect(messages["node.performerValue.agent"]).not.toBe("agent");
+    agentNodeDetail.closest(".el-dialog")!
+      .querySelector<HTMLButtonElement>(".el-dialog__headerbtn")!.click();
     await vi.waitFor(() => {
       expect(document.body.querySelector("[data-workflow-node-detail]")).toBeNull();
     });
@@ -835,11 +870,23 @@ describe("workflows builtin panel effective grants modal", () => {
     });
     view.click();
 
+    const graph = await vi.waitFor(() => {
+      const element = document.body.querySelector<HTMLElement>("[data-workflow-graph]");
+      expect(element).not.toBeNull();
+      expect(element!.textContent).toContain("4 nodes");
+      expect(element!.textContent).toContain("Active revision v1 (frozen)");
+      return element!;
+    });
+    graph.querySelector<HTMLElement>('[data-node-id="s1"]')!.click();
     await vi.waitFor(() => {
-      const graph = document.body.querySelector<HTMLElement>("[data-workflow-graph]");
-      expect(graph).not.toBeNull();
-      expect(graph!.textContent).toContain("4 nodes");
-      expect(graph!.textContent).toContain("Active revision v1 (frozen)");
+      expect(document.body.querySelector("[data-workflow-node-detail]")).not.toBeNull();
+    });
+    expect(document.body.querySelector("[data-workflow-node-detail] .wf-node-summary-kind")?.textContent)
+      .toContain(source.content.messages.en["node.performerValue.service"]);
+    document.body.querySelector("[data-workflow-node-detail]")!.closest(".el-dialog")!
+      .querySelector<HTMLButtonElement>(".el-dialog__headerbtn")!.click();
+    await vi.waitFor(() => {
+      expect(document.body.querySelector("[data-workflow-node-detail]")).toBeNull();
     });
     expect(document.body.textContent).not.toContain("v—");
     expect(document.body.querySelector(".wf-workflow-description")).toBeNull();
@@ -921,8 +968,10 @@ describe("workflows builtin panel effective grants modal", () => {
       if (member === "publishedGraphSource") {
         return Response.json({
           status: "error",
-          code: "PANEL_READ_OWNER_RESPONSE_INVALID",
-          message: rawZodPayload,
+          error: {
+            code: "PANEL_READ_OWNER_RESPONSE_INVALID",
+            message: rawZodPayload,
+          },
         });
       }
       return Response.json({ status: "empty" });

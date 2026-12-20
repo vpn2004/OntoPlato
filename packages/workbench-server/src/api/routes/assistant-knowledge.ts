@@ -6,6 +6,8 @@ import { createStreamableMcpRouter, textJson } from "../utils/mcp-route";
 import { createLogger } from "../../logging/logger";
 import { credentialsForRun } from "../../services/assistant/execution";
 import { agentKnowledgeTools } from "../../services/episteme/agent-tools";
+import { assistantStore } from "../../services/assistant/store";
+import { OntologyRetrievalClient } from "../../services/assistant/ontology-retrieval";
 import { HttpError } from "../../utils/errors";
 import type { RuntimeCallback } from "../../services/agent-runtime/callback-credential";
 
@@ -14,7 +16,10 @@ export async function assistantKnowledge(req: Request, res: Response) {
   if (!callback || callback.runId !== req.params.runId) throw new HttpError(403, "Active run callback required", "FORBIDDEN");
   const { owner, credentials } = context(req);
   const executor = await credentialsForRun(owner, callback.runId, credentials, undefined, callback.run);
-  const tools = await agentKnowledgeTools({ domainId: owner.domainId, userId: executor.executionUserId ?? owner.userId, credentials: executor.credentials });
+  const selectedSpaces = executor.retrievalScopeId
+    ? await new OntologyRetrievalClient(owner, executor.retrievalScopeId, executor.credentials).knowledgeScope()
+    : (await assistantStore.agent(executor.run.channel!.agent.agentId, owner)).knowledge_space_ids ?? [];
+  const tools = await agentKnowledgeTools({ domainId: owner.domainId, userId: executor.executionUserId ?? owner.userId, credentials: executor.credentials }, selectedSpaces);
   const router = createStreamableMcpRouter(() => {
     const server = new McpServer({ name: "ontoplato-agent-knowledge", version: "1.0.0" });
     if (!tools.length) {

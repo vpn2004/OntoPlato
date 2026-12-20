@@ -59,6 +59,7 @@ vi.mock("../../../utils/request-identity", async original => ({
 const reader = { userId: "reader", domainId: "domain-a" };
 const source = { kind: "frame", applicationId: "operations", useId: "live-logs" } as const;
 const panelId = "live-log-panel";
+const logComponentId = "@ontomato/sdk:ServiceLogColumn";
 const projections = {
   workbench: { id: "workbench-log-column", source: "workbench" },
   backend: { id: "backend-log-column", source: "backend" },
@@ -180,7 +181,7 @@ beforeEach(() => {
           domainId, kind, id: projection.id, ownerId: "author", name: base.name, status: "ACTIVE",
           revision: 1, storageVersion: "1", createdAt: time.toISOString(), updatedAt: time.toISOString(),
           definition: {
-            ...base, componentId: "@ontomato/sdk:ServiceLogColumn", config: {}, inputs: {}, outputs: {},
+            ...base, componentId: logComponentId, config: {}, inputs: {}, outputs: {},
             data: { lines: projection === projections.append ? {
               source: { type: { kind: "PlatformObjectType", id: appendType } },
               read: "tail", params: { term: { literal: "backend" } },
@@ -198,7 +199,7 @@ beforeEach(() => {
     if (url.endsWith("/authorization/objects/decide-batch")) {
       return { text: JSON.stringify(objectDecisions(body, request =>
         "target" in request && request.verb === "USE"
-          && (request.target.id === projections.backend.id || request.target.id === projections.append.id),
+          && [projections.backend.id, projections.append.id, logComponentId].includes(request.target.id),
       )) };
     }
     if (url.endsWith("/internal/workbench-management/require")) {
@@ -457,7 +458,7 @@ it("reports an ordinary Java append failure as an error rather than permission l
   const stream = postReads([appendMember]);
   await vi.advanceTimersByTimeAsync(0);
   expect(stream.frames()).toEqual([
-    { kind: "status", index: 0, response: { status: "error", message: "owner store down" } },
+    { kind: "status", index: 0, response: { status: "error", error: { code: "INTERNAL_ERROR", detail: "owner store down" } } },
   ]);
 });
 
@@ -580,7 +581,7 @@ it("ends all affected sources with the batch admission error and sends no succes
   await vi.advanceTimersByTimeAsync(0);
   workbench.emit(22, { source: "data-agent", message: "Late workbench callback" });
 
-  const response = { status: "error", message: "Panel admission service unavailable" };
+  const response = { status: "error", error: { code: "UPSTREAM_UNAVAILABLE", detail: "Panel admission service unavailable" } };
   expect({
     whileRenewalPending,
     finalFrames: stream.frames(),
@@ -605,7 +606,7 @@ it("returns placement refusal and owner append failure at their indices without 
 
   const statuses = [
     { kind: "status", index: 0, response: { status: "forbidden", reason: "Projection access denied" } },
-    { kind: "status", index: 1, response: { status: "error", message: "Backend log source unavailable" } },
+    { kind: "status", index: 1, response: { status: "error", error: { code: "INTERNAL_ERROR", detail: "Backend log source unavailable" } } },
   ];
   expect(stream.frames()).toEqual(statuses);
   expect(mocks.subscribe).not.toHaveBeenCalled();

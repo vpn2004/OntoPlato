@@ -12,7 +12,7 @@ const OBJECT_TYPE = "platform:ObjectType";
 
 await mountPanel({
   setup() {
-    const { instance, t, navigate, navigateBack, notify } = usePanelContext();
+    const { instance, t, navigate, navigateBack } = usePanelContext();
     const rootRef = ref(null);
     const narrow = usePanelNarrow(rootRef);
     const dialogWidth = computed(() => (narrow.value ? "94%" : "560px"));
@@ -48,10 +48,6 @@ await mountPanel({
 
     const addFavoriteOp = usePanelOperation("addFavorite", "add", {
       available: () => Boolean(hasSelected.value && !favorited.value),
-      prepareInput: () => {
-        const title = String(headerLabel.value || "").trim();
-        return title ? { title } : {};
-      },
     });
     const removeFavoriteOp = usePanelOperation("removeFavorite", "remove", {
       available: () => Boolean(hasSelected.value && favorited.value),
@@ -92,13 +88,11 @@ await mountPanel({
 
     function onDetailPanelSaved() {
       configureDialog.value = false;
-      notify({ kind: "success", text: t("od.savedNotice") });
     }
 
     function onDetailPanelCleared(outcome) {
       if (outcome?.kind !== "success") return;
       configureDialog.value = false;
-      notify({ kind: "success", text: t("od.clearedNotice") });
     }
 
     function openPanelsDirectory() {

@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -28,6 +29,7 @@ import io.ontomato.dataengine.dao.sys.SysRoleDao;
 import io.ontomato.dataengine.dao.sys.SysRolePostRlt;
 import io.ontomato.dataengine.dao.sys.SysRoleUserRlt;
 import io.ontomato.dataengine.service.OwnerFieldRefusal;
+import io.ontomato.dataengine.service.OwnerRefusal;
 import io.ontomato.dataengine.service.authorization.DomainMemberPolicy;
 import io.ontomato.dataengine.service.authorization.PolicyTypes;
 import io.ontomato.dataengine.service.sys.PostSvc;
@@ -71,9 +73,9 @@ class RoleAndPolicyStoredValidationTest {
     @Test
     void ordinaryRoleSaveRejectsDuplicateNamePromotionAndLastAdminDemotion() {
         existingRoles(role("admin", "Administrator", 1), role("reader", "Reader", 0));
-        var duplicate = assertThrows(ServiceException.class,
+        var duplicate = assertThrows(OwnerRefusal.class,
                 () -> roles.saveOrUpdate(role("reader", "Administrator", 0)));
-        assertEquals("Role [Administrator] already exists!", duplicate.getMessage());
+        assertEquals("ROLE_NAME_EXISTS", duplicate.code());
         assertTrue(assertThrows(ServiceException.class, () -> roles.saveOrUpdate(role("reader", "Reader", 1)))
                 .getMessage().contains("Cannot change role reader to administrator"));
         assertTrue(assertThrows(ServiceException.class, () -> roles.saveOrUpdate(role("admin", "Administrator", 0)))
@@ -138,8 +140,8 @@ class RoleAndPolicyStoredValidationTest {
                 .getMessage().contains("Change post_type"));
         for (String parent : List.of("parent", "grandchild")) {
             var request = policy("parent", parent, PolicyTypes.MANAGEMENT);
-            String reason = assertThrows(ServiceException.class, () -> policies.saveOrUpdate(request)).getMessage();
-            assertTrue(reason.contains("Policy parent") && reason.contains("Change parent_id"));
+            var refusal = assertThrows(OwnerRefusal.class, () -> policies.saveOrUpdate(request));
+            assertEquals("POLICY_PARENT_CYCLE", refusal.code());
         }
         verify(postDao, never()).saveOrUpdate(any());
     }
@@ -263,7 +265,7 @@ class RoleAndPolicyStoredValidationTest {
         var refusal = assertThrows(OwnerFieldRefusal.class, () -> roles.restoreRoles(DOMAIN, List.of(admin, invalid)));
 
         assertEquals("/rows/1", rowField(refusal));
-        assertEquals("Role name cannot exceed 50 characters", refusal.getMessage());
+        assertEquals("Role name cannot exceed 50 characters.", refusal.getMessage());
         verifyNoInteractions(roleDao);
     }
 
@@ -279,6 +281,58 @@ class RoleAndPolicyStoredValidationTest {
 
         assertEquals("/rows/0", rowField(policyRefusal));
         assertEquals("/rows/0", rowField(memberRefusal));
+    }
+
+    @Test
+    void savingFullDataClearsStoredDetailsAndTurningItOffCannotReviveLegacyRows() {
+        var details = mock(io.ontomato.dataengine.service.sys.PostPermissionSvc.class);
+        var owner = new PostSvcImpl(postDao, details, null, mock(DomainMemberPolicy.class));
+        var current = namedPolicy("p-data", ROOT, PolicyTypes.BUSINESS_DATA, "Data");
+        current.setFullData(0);
+        existingPolicies(Map.of(current.getId(), current));
+
+        var enable = namedPolicy(current.getId(), ROOT, PolicyTypes.BUSINESS_DATA, "Data");
+        enable.setFullData(1);
+        when(postDao.saveOrUpdate(enable)).thenReturn(current.getId());
+        assertEquals(current.getId(), owner.saveOrUpdate(enable));
+        verify(details).deleteDataPermissionByPost(current.getId(), DOMAIN);
+
+        current.setFullData(1);
+        var disable = namedPolicy(current.getId(), ROOT, PolicyTypes.BUSINESS_DATA, "Data");
+        disable.setFullData(0);
+        when(postDao.saveOrUpdate(disable)).thenReturn(current.getId());
+        assertEquals(current.getId(), owner.saveOrUpdate(disable));
+        verify(details, times(2)).deleteDataPermissionByPost(current.getId(), DOMAIN);
+        verify(details, never()).saveOrUpdateDataPermission(any(), anyString());
+    }
+
+    @Test
+    void postPermissionSvcReturnsEmptyRulesAndRefusesEditsForFullDataPolicies() {
+        var fullData = policy("p-full", ROOT, PolicyTypes.BUSINESS_DATA);
+        fullData.setFullData(1);
+        when(postDao.getById("p-full")).thenReturn(fullData);
+        var dataPermissionDao = mock(io.ontomato.dataengine.dao.sys.SysDataPermissionDao.class);
+        var rowPermissionSvc = mock(ParameterizedRowPermissionSvc.class);
+        var service = new PostPermissionSvcImpl(postDao, dataPermissionDao, rowPermissionSvc);
+
+        assertTrue(service.getAllDataPermissionByPostId("p-full", DOMAIN).isEmpty());
+        verifyNoInteractions(dataPermissionDao);
+
+        var rule = new io.ontomato.dataengine.dao.sys.SysDataPermission();
+        rule.setId("dp-1");
+        rule.setPostId("p-full");
+        rule.setClassName("Order");
+        rule.setDataType(2);
+        rule.setPermission("{\"id\":1}");
+
+        var saveRefusal = assertThrows(io.ontomato.dataengine.service.OwnerRefusal.class,
+                () -> service.saveOrUpdateDataPermission(rule, DOMAIN));
+        assertEquals("POLICY_FULL_DATA_READ_ONLY", saveRefusal.code());
+
+        when(dataPermissionDao.getById("dp-1")).thenReturn(rule);
+        var deleteRefusal = assertThrows(io.ontomato.dataengine.service.OwnerRefusal.class,
+                () -> service.deleteDataPermissionById("dp-1", DOMAIN));
+        assertEquals("POLICY_FULL_DATA_READ_ONLY", deleteRefusal.code());
     }
 
     private static String rowField(OwnerFieldRefusal refusal) {

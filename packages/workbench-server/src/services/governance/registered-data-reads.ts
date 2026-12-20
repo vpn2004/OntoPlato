@@ -4,7 +4,7 @@ import {
   type RegisteredDataReadContext, type RegisteredDataReadRegistration, type RegisteredJavaCall,
 } from "../product-panels/registered-data-read";
 import { presentPolicyForm, presentPolicyQuery } from "./panel-reads";
-import { loadPolicyWorkbenchCatalog } from "./policy-catalog";
+import { loadPolicyAgentCatalog, loadPolicyWorkbenchCatalog } from "./policy-catalog";
 
 function withPrimaryKey(selection: RegisteredDataReadContext["selection"], parameters: Record<string, unknown>) {
   return { ...parameters, ...(selection.primaryKey !== undefined && { primaryKey: selection.primaryKey }) };
@@ -45,6 +45,8 @@ export const governanceDataReadRegistrations: RegisteredDataReadRegistration[] =
   defaultReadRegistration(ORG_UNIT, "members"),
   defaultReadRegistration(ORG_UNIT, "positions"),
   defaultReadRegistration(USER, "query"),
+  defaultReadRegistration(USER, "memberOptions"),
+  defaultReadRegistration(USER, "memberResolve"),
   customJavaRead(USER, "effectiveAccess", effectiveAccessCall),
   customJavaRead(USER, "effectiveAccessCounts", async ({ selection, owner, credentials, cache }) => ({
     type: USER, name: "effectiveAccessCounts",
@@ -60,7 +62,7 @@ export const governanceDataReadRegistrations: RegisteredDataReadRegistration[] =
     type: PERMISSION_POLICY, name: "objectGrantCandidates",
     parameters: withPrimaryKey(selection, {
       ...params,
-      workbenchCatalog: await loadPolicyWorkbenchCatalog(owner.domainId, credentials.locale),
+      workbenchCatalog: await loadPolicyWorkbenchCatalog(owner.domainId, credentials.locale, true),
     }),
   })),
   {
@@ -73,13 +75,15 @@ export const governanceDataReadRegistrations: RegisteredDataReadRegistration[] =
             type: PERMISSION_POLICY, name: "form",
             parameters: withPrimaryKey(selection, {
               ...params,
-              workbenchCatalog: await cache.read("governance-workbench-catalog",
-                () => loadPolicyWorkbenchCatalog(owner.domainId, credentials.locale)),
+              workbenchCatalog: {
+                agents: await cache.read("governance-agent-catalog",
+                  () => loadPolicyAgentCatalog(owner.domainId, credentials.locale)),
+              },
             }),
           },
         }],
         present: results => renderReadPayload(readyPayload(results[0]).payload,
-          value => presentPolicyForm(value, owner.domainId, credentials.locale)),
+          value => presentPolicyForm(value, credentials.locale)),
       };
     },
   },

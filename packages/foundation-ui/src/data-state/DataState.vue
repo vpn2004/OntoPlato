@@ -2,7 +2,8 @@
 import { computed } from "vue";
 import { ElButton } from "element-plus/es/components/button/index";
 import { ElSkeleton } from "element-plus/es/components/skeleton/index";
-import type { DataStateLabels, DataStateResult } from "./types";
+import ErrorDisplay from "./ErrorDisplay.vue";
+import type { DataStateLabels, DataStateResult, ErrorDisplayLabels } from "./types";
 
 /**
  * The one presentation of a datum's state, inside a panel's frame and on the platform's own pages alike: the value
@@ -34,6 +35,11 @@ const forbiddenText = computed(() => {
   if (props.result.status !== "forbidden") return "";
   return props.result.reason?.trim() || props.labels.forbidden;
 });
+
+const resolvedErrorLabels = computed<Partial<ErrorDisplayLabels>>(() => ({
+  ...props.labels.error,
+  retry: props.labels.retry,
+}));
 </script>
 
 <template>
@@ -41,10 +47,13 @@ const forbiddenText = computed(() => {
   <div v-else-if="result.status === 'loading'" class="fui-data-state" :class="{ 'fui-data-state-fill': fill }" aria-busy="true">
     <el-skeleton :rows="3" animated></el-skeleton>
   </div>
-  <div v-else-if="result.status === 'error'" class="fui-data-state fui-data-state-error" :class="{ 'fui-data-state-fill': fill }">
-    <p role="alert">{{ result.message }}</p>
-    <el-button v-if="result.retry" text type="primary" size="small" @click="result.retry()">{{ labels.retry }}</el-button>
-  </div>
+  <ErrorDisplay
+    v-else-if="result.status === 'error'"
+    :error="result.error"
+    :labels="resolvedErrorLabels"
+    :retry="result.retry"
+    :fill="fill"
+  />
   <div
     v-else-if="result.status === 'empty'"
     class="fui-data-state fui-data-state-empty"

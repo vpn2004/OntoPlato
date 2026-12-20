@@ -142,11 +142,10 @@ const knowledgeOwnerRead = (allLabel: string): PanelFixtureRead => ({ type, name
     throw new Error(`Unexpected record fixture inputs: ${JSON.stringify(parameters)}`);
   }
   if (name === "approvalRefusals") {
-    const [inspection] = parameters.inspections as { name: string; operation: string; ids: string[] }[];
-    expect(inspection).toMatchObject({ name: APPROVE_KNOWLEDGE, operation: APPROVE_KNOWLEDGE });
-    return { [APPROVE_KNOWLEDGE]: inspection.ids.map(id => !entries[id]
+    expect(parameters.operation).toBe(APPROVE_KNOWLEDGE);
+    return (parameters.primaryKeys as string[]).map(id => !entries[id]
       ? "Business knowledge does not exist or has been deleted."
-      : entries[id].status === 1 ? "This business knowledge entry is already approved." : null) };
+      : entries[id].status === 1 ? "This business knowledge entry is already approved." : null);
   }
   if (name === "form" || name === "createForm") return {
     ...ownerFormDescription(
@@ -396,8 +395,11 @@ beforeAll(async () => {
     ? [{ entryId: "app-knowledge/knowledge", roots: { panelIds: [panelId], agentIds: [] } }] : [] });
   mountCurrentProductDecisions(app, {
     token: "fixture-service", domain: "knowledge-domain",
+    kinds: ["PANEL", "PROJECTION", "COMPONENT"],
     allow: (request, caller) => caller === "knowledge-reader" &&
-      (request.ownerFacts.ownerId === "knowledge-reader" || (request.verb === "USE" && request.ownerFacts.ownerId === null)),
+      (request.target.kind === "COMPONENT"
+        ? request.verb === "USE" && Object.values(projections).some(({ componentId }) => componentId === request.target.id)
+        : request.ownerFacts.ownerId === "knowledge-reader" || (request.verb === "USE" && request.ownerFacts.ownerId === null)),
   });
   app.post("/product-governance/register", (req, res) => {
     expect(req.header("X-Ontomato-Query-Service-Token")).toBe("fixture-service");
@@ -451,7 +453,12 @@ beforeAll(async () => {
   app.post(ownerPath + "/save", (req, res) => {
     expect(req.header("tk")).toBe("knowledge-reader");
     ownerWrites.push({ path: ownerPath + "/save", body: req.body });
-    res.json({ success: true, data: {} });
+    res.json({ kind: "success", data: {} });
+  });
+  app.post(ownerPath + "/approve", (req, res) => {
+    expect(req.header("tk")).toBe("knowledge-reader");
+    ownerWrites.push({ path: ownerPath + "/approve", body: req.body });
+    res.json({ kind: "success", data: {} });
   });
   app.post("/admin/bussinessKnowledge/form", (req, res) => {
     expect(req.header("tk")).toBe("knowledge-reader");

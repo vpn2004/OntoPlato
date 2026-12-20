@@ -1,3 +1,4 @@
+import { APPLICATION_SHARE_HEADER } from "@ontomato/contracts/application-share-links";
 import { z } from "zod";
 import { applicationMetadataSchema } from "@ontomato/contracts/application-metadata";
 import {
@@ -56,7 +57,12 @@ export function stableJson(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(",")}}`;
 }
 
-const viewerSchema = z.object({ userId: z.string().min(1), domainId: z.string().min(1), userName: z.string().nullish() });
+const viewerSchema = z.object({
+  userId: z.string().min(1),
+  domainId: z.string().min(1),
+  userName: z.string().nullish(),
+  interactiveLogin: z.boolean().optional(),
+});
 export type JavaPanelViewer = z.infer<typeof viewerSchema>;
 const registeredEntrySchema = applicationEntryResolutionSchema.pick({ applicationId: true, framePanelId: true })
   .extend({
@@ -144,6 +150,9 @@ async function requestJavaPanelReads<T>(
   const headers = buildBackendHeaders(token, undefined, locale, token ? undefined : apiKey, {
     ...productGovernanceServiceHeaders(),
     ...(scoped ? narrowingHeaders(credentials) : {}),
+    ...(credentials.headers?.[APPLICATION_SHARE_HEADER] !== undefined && {
+      [APPLICATION_SHARE_HEADER]: credentials.headers[APPLICATION_SHARE_HEADER],
+    }),
   });
   let decoded: ReturnType<typeof reply.safeParse> | undefined;
   const decode = (text: string) => {
@@ -177,9 +186,14 @@ export function openViaJava(entry: ApplicationEntryResolutionQuery, visibleKinds
   return requestJavaPanelReads({ kind: "open", entry, visibleKinds }, credentials, openReplySchema);
 }
 
-export function admitEntryViaJava(entry: PanelUseRef, credentials: AssistantCredentials) {
+export function admitEntryViaJava(entry: PanelUseRef & { panelId?: string }, credentials: AssistantCredentials) {
   return requestJavaPanelReads(
-    { kind: "admit-entry", applicationId: entry.applicationId, useId: entry.useId },
+    {
+      kind: "admit-entry",
+      applicationId: entry.applicationId,
+      useId: entry.useId,
+      ...(entry.panelId !== undefined ? { panelId: entry.panelId } : {}),
+    },
     credentials,
     admitEntryReplySchema,
   );

@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createApp, defineComponent, h, nextTick, provide, ref } from "vue";
+import { createApp, defineComponent, h, nextTick, ref } from "vue";
 import { createI18n } from "vue-i18n";
 import ElementPlus from "element-plus";
 import publicEn from "@ontomato/platform-core/locales/en";
@@ -445,8 +445,9 @@ it("renders ObjectForm with a scrollable body and sibling pinned actions bar", a
     navigate: noOperations.navigate,
     nested: noOperations.nested,
     readProjection: async () => formProj,
-    readComponentPackage: async () => {
-      throw new Error("Unused in test");
+    readComponentPackage: {
+      resolve: async () => { throw new Error("Unused in test"); },
+      asset: async () => { throw new Error("Unused in test"); },
     },
     read: async (req) => {
       if (req.operations) {
@@ -525,7 +526,9 @@ it("declares the height-fill and default-height CSS contract across member wrapp
   expect(objectListCss).toMatch(/\.sdk-object-list-table-wrap\s*\{[^}]*flex:\s*1 1 auto;[^}]*min-height:\s*0;[^}]*overflow:\s*auto;/s);
   expect(objectListCss).toMatch(/\.sdk-object-list-items\s*\{[^}]*flex:\s*1 1 auto;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;/s);
   expect(objectListCss).toMatch(/\.sdk-object-list-row\s*\{[^}]*flex:\s*0 0 auto;/s);
-  expect(objectListCss).toMatch(/\.sdk-object-list-cards\s*\{[^}]*align-content:\s*start;[^}]*flex:\s*1 1 auto;[^}]*grid-auto-rows:\s*max-content;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;/s);
+  expect(objectListCss).toMatch(/\.sdk-object-list-cards\s*\{[^}]*flex:\s*1 1 auto;[^}]*grid-auto-rows:\s*max-content;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;/s);
+  const cardGridCss = readRepoFile("packages/apps-sdk/src/base/card-grid.css");
+  expect(cardGridCss).toMatch(/\.sdk-card-grid\s*\{[^}]*align-content:\s*start;/s);
   expect(objectListCss).toMatch(/\.sdk-object-list-card-actions\s*\{[^}]*flex:\s*0 0 auto;[^}]*margin-top:\s*auto;/s);
   expect(objectListCss).toMatch(/\.sdk-object-list-pagination\s*\{[^}]*flex:\s*0 0 auto;/s);
 

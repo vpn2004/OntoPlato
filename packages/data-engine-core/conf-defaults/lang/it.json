@@ -1,5 +1,25 @@
 [
   {
+    "key": "Episteme.errors.EPISTEME_DOCUMENT_DELETED",
+    "value": "The document was deleted. Restore it from the recycle bin first"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_DOCUMENT_PROCESSING",
+    "value": "Document processing is still running. Wait for completion or cancel the task before retrying"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_TASK_STATUS_UNAVAILABLE",
+    "value": "Cannot verify document task status. Deletion is blocked; try again later"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_DEFAULT_SPACE_PROTECTED",
+    "value": "La knowledge base personale predefinita non può essere eliminata"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_SPACE_REVISION_CHANGED",
+    "value": "Questo spazio è stato modificato. Aggiorna la pagina e riprova"
+  },
+  {
     "key": "panels.modelSettings.modelCount",
     "value": "{count} modelli"
   },
@@ -63,6 +83,7 @@
     "key": "panels.modelSettings.types.embedding",
     "value": "Embedding"
   },
+  { "key": "panels.modelSettings.types.rerank", "value": "Riordinamento" },
   {
     "key": "panels.modelSettings.tags.defaultChat",
     "value": "Chat predefinito"
@@ -124,14 +145,6 @@
     "value": "Ruolo predefinito"
   },
   {
-    "key": "panels.agentDefinition.actionCreationName",
-    "value": "Creazione di Action tramite conversazione"
-  },
-  {
-    "key": "panels.agentDefinition.actionName",
-    "value": "Generazione del codice Action"
-  },
-  {
     "key": "panels.agentDefinition.retrievalName",
     "value": "Recupero dati"
   },
@@ -146,10 +159,6 @@
   {
     "key": "panels.modelSettings.usage.followLevelUnavailable",
     "value": "Seguire il predefinito del dominio segue anche il suo livello di ragionamento. Scegli un modello per impostare un livello."
-  },
-  {
-    "key": "panels.modelSettings.usage.sections.ontologyAgents",
-    "value": "Agenti del servizio di ontologia"
   },
   {
     "key": "panels.modelSettings.reasoning.default",
@@ -207,6 +216,7 @@
     "key": "panels.modelSettings.specs.dimensions",
     "value": "{n} dim"
   },
+  { "key": "panels.modelSettings.specs.rerank", "value": "Modello di riordinamento" },
   {
     "key": "panels.modelSettings.usages.where",
     "value": "Usato da"
@@ -250,6 +260,14 @@
   {
     "key": "panels.modelSettings.usage.followDefaultCurrent",
     "value": "Segui il predefinito del dominio ({name} · {level})"
+  },
+  {
+    "key": "panels.modelSettings.usage.followDefaultUnset",
+    "value": "Segui il predefinito del dominio (nessun modello predefinito impostato)"
+  },
+  {
+    "key": "panels.modelSettings.usage.followDefaultUnsetHint",
+    "value": "Nessun modello predefinito impostato per questo dominio. Configuralo in «Impostazioni di sistema → Modelli» oppure seleziona un modello specifico qui."
   },
   {
     "key": "panels.modelSettings.usage.followDefaultLevel",
@@ -505,7 +523,7 @@
   },
   {
     "key": "panels.objectDetail.classTableNotFound",
-    "value": "La tabella o vista corrispondente a questo tipo di oggetto non esiste nell'origine dati."
+    "value": "La tabella fisica o vista corrispondente a questo tipo di oggetto non esiste ancora nell'origine dati. Crea la tabella fisica nell'origine dati oppure associa questo tipo di oggetto a una tabella o vista esistente."
   },
   {
     "key": "panels.objectDetail.classColumnNotFound",
@@ -525,7 +543,7 @@
   },
   {
     "key": "panels.objectDetail.classForbidden",
-    "value": "Non disponi dell'autorizzazione per leggere questo tipo di oggetto."
+    "value": "Non disponi dell'autorizzazione ai dati aziendali per questo tipo di oggetto. Contatta un amministratore per concedere l'accesso in una policy sui dati aziendali."
   },
   {
     "key": "panels.objectDetail.classReadFailed",
@@ -713,7 +731,7 @@
   },
   {
     "key": "Data.dataPermission.noPermission",
-    "value": "Non si dispone dell'autorizzazione ai dati"
+    "value": "Non disponi dell'autorizzazione ai dati aziendali per questo tipo di oggetto. Contatta un amministratore per concedere l'accesso in una policy sui dati aziendali."
   },
   {
     "key": "Data.object.notExist",
@@ -1110,6 +1128,14 @@
   {
     "key": "Action.notFound",
     "value": "Azione inesistente"
+  },
+  {
+    "key": "Action.fileTooLarge",
+    "value": "Il file caricato supera il limite di {0} MB"
+  },
+  {
+    "key": "Action.filesTotalTooLarge",
+    "value": "La dimensione totale dei file caricati supera il limite di {0} MB"
   },
   {
     "key": "Action.cannotModifySystem",
@@ -1720,6 +1746,14 @@
     "value": "Array di ore"
   },
   {
+    "key": "PanelForm.parameter.type.object",
+    "value": "Oggetto"
+  },
+  {
+    "key": "PanelForm.parameter.type.objectArray",
+    "value": "Array di oggetti"
+  },
+  {
     "key": "PanelForm.parameter.type.file",
     "value": "File"
   },
@@ -1860,14 +1894,6 @@
     "value": "Esaminare le conoscenze aziendali e salvare i suggerimenti"
   },
   {
-    "key": "OntologyAgent.action.name",
-    "value": "Creazione di un’azione"
-  },
-  {
-    "key": "OntologyAgent.action.description",
-    "value": "Descrivi in una conversazione un’azione di scrittura. L’agente la prepara e la verifica."
-  },
-  {
     "key": "OntologyAgent.useDenied",
     "value": "L’account corrente non dispone dell’autorizzazione per utilizzare {agent}. Contatta un amministratore."
   },
@@ -1961,7 +1987,7 @@
   },
   {
     "key": "Admin.form.fromclass",
-    "value": "Tipo origine"
+    "value": "Oggetto di origine"
   },
   {
     "key": "Admin.form.fromField",
@@ -1969,7 +1995,7 @@
   },
   {
     "key": "Admin.form.toclass",
-    "value": "Tipo destinazione"
+    "value": "Oggetto di destinazione"
   },
   {
     "key": "Admin.form.toField",
@@ -2228,6 +2254,10 @@
     "value": "Tutte"
   },
   {
+    "key": "platformSchedules.targetKind.agent",
+    "value": "Agente"
+  },
+  {
     "key": "platformSchedules.targetKind.application",
     "value": "Applicazione"
   },
@@ -2254,6 +2284,14 @@
   {
     "key": "platformSchedules.frequency.belowMinimum",
     "value": "Il numero deve essere maggiore o uguale a {limit}"
+  },
+  {
+    "key": "platformSchedules.publicEvent.rateLimited",
+    "value": "Questo trigger di attività accetta al massimo {limit} eventi al minuto. Riprova più tardi."
+  },
+  {
+    "key": "platformSchedules.publicEvent.tooLarge",
+    "value": "L’evento è troppo grande. Gli eventi inviati senza accesso non possono superare {limit} KB."
   },
   {
     "key": "Trigger.effect.unsupported",
@@ -2817,7 +2855,7 @@
   },
   {
     "key": "Episteme.errors.EPISTEME_FILE_TOO_LARGE",
-    "value": "Il file supera il limite di 48 MiB"
+    "value": "Il file supera il limite di 256 MiB"
   },
   {
     "key": "Episteme.errors.EPISTEME_INVALID_DATE_RANGE",
@@ -2890,5 +2928,86 @@
   {
     "key": "CoreAssetReferences.objectDetailLabel",
     "value": "Configurazione dei dettagli oggetto · {panel}"
-  }
+  },
+  {
+    "key": "PanelForm.error.valueTooLong",
+    "value": "Può contenere al massimo {max} caratteri."
+  },
+  {
+    "key": "PanelForm.error.parameterType.unsupported",
+    "value": "Tipo di parametro non supportato."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.required",
+    "value": "È richiesto un valore per il parametro."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.string",
+    "value": "Deve essere una stringa."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.number",
+    "value": "Deve essere un numero."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.time",
+    "value": "Deve essere una stringa di ora."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.stringArray",
+    "value": "Deve essere un array di stringhe."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.numberArray",
+    "value": "Deve essere un array di numeri."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.timeArray",
+    "value": "Deve essere un array di ore."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.object",
+    "value": "Deve essere un oggetto JSON."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.objectArray",
+    "value": "Deve essere un array JSON di oggetti."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.file",
+    "value": "Deve essere un oggetto file."
+  },
+  {
+    "key": "Action.trialMissingSampleData",
+    "value": "Nella sandbox mancano dati di esempio per il tipo di oggetto «{0}». Espandi «Dati di esempio personalizzati (JSON)» nel modulo di prova per aggiungere alcuni record di esempio e riprova."
+  },
+  {
+    "key": "Action.trialMissingSampleDataGeneric",
+    "value": "Nella sandbox mancano dati di esempio per gli oggetti usati da questa azione. Espandi «Dati di esempio personalizzati (JSON)» nel modulo di prova per inserire record di esempio e riprova."
+  },
+  {
+    "key": "panels.action.trial.fields.output",
+    "value": "Valore restituito"
+  },
+  {
+    "key": "panels.action.trial.fields.technicalDetail",
+    "value": "Dettagli tecnici"
+  },
+  {
+    "key": "panels.action.trial.completedNoOutput",
+    "value": "Azione completata senza valore di ritorno aggiuntivo."
+  },
+  {
+    "key": "panels.action.trial.outputRowCount",
+    "value": "Restituiti {0} elementi (espandi i dettagli tecnici per visualizzarli)."
+  },
+  {
+    "key": "panels.action.trial.executionFailed",
+    "value": "Esecuzione della prova in sandbox non riuscita (codice: ACTION_TRIAL_EXECUTION_FAILED). Espandi i dettagli tecnici qui sotto per vedere l’errore originale."
+  },
+  {
+    "key": "panels.action.trial.technicalDetailToggle",
+    "value": "Mostra dettagli tecnici grezzi"
+  },
+  {"key": "Episteme.errors.EPISTEME_DOCUMENT_OFFLINE", "value": "This document is offline. Explicitly put it online before publishing or uploading a new version."}
 ]

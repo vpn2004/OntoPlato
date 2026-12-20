@@ -20,7 +20,7 @@ function positiveCount(value) {
 await mountPanel({
   setup() {
     const ctx = usePanelContext();
-    const { instance, navigate, notify } = ctx;
+    const { instance, navigate } = ctx;
     const { state } = instance;
     const t = ctx.t ?? ((key) => key);
 
@@ -85,7 +85,6 @@ await mountPanel({
 
     function onPolicyCreated(saved) {
       closeDialogImmediate();
-      notify({ kind: "success", text: t("policies.created") });
       if (saved?.primaryKey) {
         void navigate(detailAddress(saved.primaryKey)).catch(() => undefined);
       }
@@ -95,15 +94,34 @@ await mountPanel({
       const summary = unwrapSummary(raw);
       if (!summary) return [];
       const items = [];
-      const managementGroupCount = positiveCount(summary.managementGroupCount);
+      const managementOperationCount = positiveCount(summary.managementOperationCount);
       const objectGrantCount = positiveCount(summary.objectGrantCount);
       const dataRuleCount = positiveCount(summary.dataRuleCount);
-      if (managementGroupCount > 0) {
+      const wildcardObjectGrants = Array.isArray(summary.wildcardObjectGrants) ? summary.wildcardObjectGrants : [];
+      if (summary.allManagementOperations === true) {
+        items.push({
+          key: "all-management",
+          kind: "all-management",
+          type: "warning",
+          text: t("policies.summaryAllManagement"),
+        });
+      } else if (managementOperationCount > 0) {
         items.push({
           key: "management",
           kind: "management",
           type: "info",
-          text: t("policies.summaryManagement", { count: managementGroupCount }),
+          text: t("policies.summaryManagement", { count: managementOperationCount }),
+        });
+      }
+      if (wildcardObjectGrants.length > 0) {
+        items.push({
+          key: "wildcard-objects",
+          kind: "wildcard-objects",
+          type: "warning",
+          text: t("policies.summaryWildcardObjects", { count: wildcardObjectGrants.length }),
+          title: wildcardObjectGrants
+            .map((grant) => `${grant.kind}:${grant.targetKey}:${grant.verb}`)
+            .join(", "),
         });
       }
       if (objectGrantCount > 0) {
@@ -114,7 +132,14 @@ await mountPanel({
           text: t("policies.summaryObjects", { count: objectGrantCount }),
         });
       }
-      if (dataRuleCount > 0) {
+      if (summary.fullData === true) {
+        items.push({
+          key: "full-data",
+          kind: "full-data",
+          type: "warning",
+          text: t("policies.summaryFullData"),
+        });
+      } else if (dataRuleCount > 0) {
         items.push({
           key: "data",
           kind: "data",

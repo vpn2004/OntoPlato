@@ -1,9 +1,10 @@
-import { beforeAll, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { panelRecordListSchema, panelRecordSchema } from "@ontomato/contracts/panel-projection";
 import { productProjectionSchema } from "@ontomato/contracts/product-panels";
 import { SDK_COMPONENT } from "@ontomato/contracts/platform-object-types";
 import { en } from "../../../i18n/locales/en";
 import {
+  componentCataloguePage,
   listSdkComponents,
   readSdkComponentConfigRows,
   readSdkComponentDataRows,
@@ -94,9 +95,10 @@ vi.mock("../../component-packages/store", () => ({
       name: "@acme/widgets",
       components: [
         {
-          componentId: "@acme/widgets:ActionCard",
+          componentId: "@acme/widgets:ActionCard", module: "@acme/widgets", exportName: "ActionCard",
           role: "control",
           meaning: "Runs a declared package operation.",
+          group: "Geography",
           bindsElement: [
             "PlatformObjectType:*",
             "ObjectType:*",
@@ -118,13 +120,17 @@ const componentAccess = vi.hoisted(() => ({
   decide: vi.fn(),
 }));
 vi.mock("../../domain-components/store", () => ({
-  listVisibleDomainComponents: async () => [],
+  listDomainComponentsInRange: async () => [],
   domainComponentForProjection: componentAccess.resolve,
   domainComponentRecord: (row: { definition: object }) => row.definition,
 }));
 vi.mock("../../product-governance/authorization", async original => ({
   ...await original<typeof import("../../product-governance/authorization")>(),
   decideObjects: componentAccess.decide,
+  readObjectRanges: async () => ({ USE: {
+    authorId: null, objectIds: ["@ontomato/sdk:SampleList", "@ontomato/sdk:ObjectRelations",
+      "@ontomato/sdk:WildcardBox", "@acme/widgets:ActionCard"], all: false,
+  } }),
   requireAllowed: (decision: { allowed: boolean }) => {
     if (!decision.allowed) throw Object.assign(new Error("Object use denied"), { status: 403 });
   },
@@ -132,7 +138,8 @@ vi.mock("../../product-governance/authorization", async original => ({
 
 const owner = { domainId: "domain", userId: "reader" };
 
-beforeAll(() => {
+beforeEach(() => {
+  componentAccess.decide.mockImplementation(async (requests: unknown[]) => requests.map(() => ({ allowed: true })));
 });
 
 it("formats platform:SDKComponent record and all five specification tables according to locale", async () => {
@@ -270,6 +277,14 @@ it("lists components in canonical purpose group order with summary attributes an
   expect(byOverflowBinding[0]?.tags?.bindsElement).toEqual(["PlatformObjectType:*", "ObjectType:*", "Action:*", "+2"]);
 
   const detail = panelRecordSchema.parse(await readSdkComponentRecord(owner, "@acme/widgets:ActionCard", { locale: "zh-CN" }));
+  expect(detail.fields.group).toBe("Geography");
+  const custom = await listSdkComponents(owner, { locale: "zh-CN" }, "geography");
+  expect(custom.map(row => row.fields.group)).toEqual(["Geography"]);
+  const page = await componentCataloguePage(owner, { locale: "zh-CN" }, { search: "geography", limit: 1, offset: 0 });
+  expect(page).toMatchObject({ total: 1, items: [{
+    source: "platform-package", componentId: "@acme/widgets:ActionCard", packageRef: "@acme/widgets",
+    declaration: { group: "Geography" },
+  }] });
   expect(detail.tags?.bindsElement).toEqual([
     "PlatformObjectType:*",
     "ObjectType:*",
@@ -344,4 +359,22 @@ it("checks component use for each viewer before returning source, including a ca
     ownerFacts: { ownerId: null, state: "PUBLISHED" },
     verb: "USE",
   }], denied.credentials);
+});
+
+it("keeps unavailable installed tags local to that placement when opening a shared panel", async () => {
+  const packages = await import("../../component-packages/store");
+  const read = vi.spyOn(packages, "readComponentPackage").mockResolvedValue({
+    ...(await packages.listComponentPackages())[0]!, name: "@acme/widgets",
+  });
+  const scope = { domainId: null, viewerDomainId: owner.domainId, credentials: { token: "reader" } };
+  const tags = { card: "@acme/widgets:ActionCard", private: "@acme/widgets:Hidden" };
+  try {
+    componentAccess.decide.mockResolvedValue([{ allowed: true }, { allowed: false }]);
+    expect(await readPanelDomainComponents(scope, tags)).toEqual({
+      [tags.card]: { componentId: tags.card, packageRef: "@acme/widgets" },
+    });
+    await expect(readPanelDomainComponents(scope, tags, { strict: true })).rejects.toMatchObject({ status: 403 });
+  } finally {
+    read.mockRestore();
+  }
 });

@@ -37,7 +37,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Order(Ordered.LOWEST_PRECEDENCE)
 public class EpistemeStartupReconciler implements ApplicationRunner {
 
-    static final long LOCK_KEY = 0x6570697374656d65L;
+    public static final long LOCK_KEY = 0x6570697374656d65L;
+
+    /** Intermediate state shared between the schema/action and governance/workflow reconciliation phases. */
+    public record ReconcileStep(
+            EpistemeSchema.Drift drift,
+            String actorUserId,
+            EpistemeActions.ReconcileResult actionResult) {}
 
     private final SysDomainDao domains;
     private final SysRoleDao roles;
@@ -109,7 +115,38 @@ public class EpistemeStartupReconciler implements ApplicationRunner {
         });
     }
 
+    /** Acquires the cross-replica Episteme reconciliation advisory lock within the active transaction. */
+    public void acquireReconciliationLock() {
+        jdbc.execute("SELECT pg_advisory_xact_lock(" + LOCK_KEY + ")");
+    }
+
+    /**
+     * Reconciles Episteme schema and native actions inside the caller's transaction when Episteme is installed.
+     * Returns {@code null} when Episteme is not installed in {@code domainId}.
+     */
+    public ReconcileStep reconcileSchemaAndActionsIfInstalled(String domainId) {
+        if (!schema.isInstalled(domainId)) {
+            return null;
+        }
+        return reconcileSchemaAndActions(domainId);
+    }
+
+    /**
+     * Completes governance and workflow reconciliation inside the caller's transaction after grants are restored.
+     */
+    public void reconcileGovernanceAndWorkflowInTransaction(String domainId, ReconcileStep step) {
+        if (step == null) {
+            return;
+        }
+        reconcileGovernanceAndWorkflow(domainId, step);
+    }
+
     void reconcileInstalledDomain(String domainId) {
+        ReconcileStep step = reconcileSchemaAndActions(domainId);
+        reconcileGovernanceAndWorkflow(domainId, step);
+    }
+
+    private ReconcileStep reconcileSchemaAndActions(String domainId) {
         EpistemeSchema.Drift drift = schema.inspectDrift(domainId);
         if (drift.needsInstall()) {
             schema.install(domainId);
@@ -120,6 +157,13 @@ public class EpistemeStartupReconciler implements ApplicationRunner {
             schema.initializeDefaultSpace(domainId, actorUserId);
         }
         EpistemeActions.ReconcileResult actionResult = actions.reconcile(domainId, actorUserId);
+        return new ReconcileStep(drift, actorUserId, actionResult);
+    }
+
+    private void reconcileGovernanceAndWorkflow(String domainId, ReconcileStep step) {
+        EpistemeSchema.Drift drift = step.drift();
+        String actorUserId = step.actorUserId();
+        EpistemeActions.ReconcileResult actionResult = step.actionResult();
         EpistemeGovernance.ReconcileResult governanceResult =
                 governance.reconcile(domainId, drift.newlyAddedColumnsByTable());
 
@@ -141,7 +185,7 @@ public class EpistemeStartupReconciler implements ApplicationRunner {
             return;
         }
         log.info(
-                "Episteme startup reconciliation updated domain {}: schemaUpdated={} (missingTables={}, addedColumns={}, jsonRuleDrift={}, storageDrift={}), actionsCreated={}, actionsUpdated={}, operatorGrantsAdded={}, readPoliciesUpdated={}, ingestionWorkflowUpdated={}, approvalWorkflowsCreated={}",
+                "Episteme startup reconciliation updated domain {}: schemaUpdated={} (missingTables={}, addedColumns={}, jsonRuleDrift={}, storageDrift={}), actionsCreated={}, actionsUpdated={}, operatorGrantsAdded={}, operatorGrantsRemoved={}, readPoliciesUpdated={}, ingestionWorkflowUpdated={}, approvalWorkflowsCreated={}",
                 domainId,
                 drift.needsInstall(),
                 drift.missingTables(),
@@ -151,6 +195,7 @@ public class EpistemeStartupReconciler implements ApplicationRunner {
                 actionResult.created(),
                 actionResult.updated(),
                 governanceResult.addedOperatorGrants(),
+                governanceResult.removedOperatorGrants(),
                 governanceResult.readPolicyChanges().size(),
                 workflowResult.ingestionUpdated(),
                 workflowResult.approvalsCreated());

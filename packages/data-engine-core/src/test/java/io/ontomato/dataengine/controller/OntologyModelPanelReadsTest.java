@@ -128,7 +128,7 @@ class OntologyModelPanelReadsTest {
         assertEquals(List.of(relationship), scoped(panel.relationshipList(), Map.of("className", "Order")));
         assertScopeDenied(panel.relationshipList(), Map.of("className", "Customer"));
         var detail = new LinkedHashMap<>(relationship);
-        detail.put("outputs", Map.of("modelingPath", "/ontology/visual-modeling?selectedEdge=items&back=playground"));
+        detail.put("outputs", Map.of("modelingPath", "/ontology/visual-modeling?selectedEdge=items&back=playground", "modelLayer", "business"));
         assertEquals(detail, scoped(panel.relationshipRecord(), Map.of("primaryKey", "items")));
         assertScopeDenied(panel.relationshipRecord(), Map.of("primaryKey", "customer"));
         assertScopeDenied(panel.relationshipRecord(), Map.of("primaryKey", "owns"));
@@ -149,6 +149,64 @@ class OntologyModelPanelReadsTest {
         assertEquals(Map.of("rows", List.of(), "total", 3), panel.objectTypeCount().handler().read(subject, Map.of()));
         assertEquals(Map.of("rows", List.of(), "total", 6), panel.attributeCount().handler().read(subject, Map.of()));
         assertEquals(Map.of("rows", List.of(), "total", 4), panel.relationshipCount().handler().read(subject, Map.of()));
+    }
+
+    @Test
+    void modelLayerFiltersCataloguesPickersAndCountsWithinTheCallerScope() {
+        when(authorization.decide(subject, new Management("ontology-model.read"))).thenReturn(new Decision(true, null, null));
+        String lang = LocaleContextHolder.getLocale().toLanguageTag();
+        when(model.fieldLabels(lang)).thenReturn(new FieldLabels(Map.of(), Map.of(), Map.of()));
+        var business = new ObjectTypeView("Order", "Order", "", 1, 0, 0,
+                Map.of("status", "ok", "count", 1), List.of());
+        var knowledge = new ObjectTypeView("/episteme_document", "Document", "", 1, 0, 0,
+                Map.of("status", "ok", "count", 1), List.of());
+        // An arbitrary business name with the same prefix is not a built-in knowledge type.
+        var custom = new ObjectTypeView("episteme_customer", "Customer", "", 1, 0, 0,
+                Map.of("status", "ok", "count", 1), List.of());
+        when(model.objectTypes("d1", lang)).thenReturn(List.of(business, knowledge, custom));
+        when(model.attributeRows(null, "d1", lang)).thenReturn(new AttributeRows(
+                List.of(attribute("Order", "id", true, false), attribute("/episteme_document", "id", true, false)), Map.of("Order", "Order", "/episteme_document", "Document")));
+        var cross = new RelationshipView("evidence", "/episteme_document", "Order", "", "id", "id", "", "");
+        var inside = new RelationshipView("versions", "/episteme_document", "episteme_version", "", "id", "id", "", "");
+        when(model.relationships(null, "d1", lang)).thenReturn(List.of(cross, inside));
+        when(model.countMetadata("d1", List.of("/episteme_document")))
+                .thenReturn(Map.of("objectTypes", 1, "attributes", 1, "relationships", 0));
+        when(model.countMetadata("d1", List.of())).thenReturn(Map.of("objectTypes", 0, "attributes", 0, "relationships", 0));
+        var knowledgeParams = Map.<String, Object>of("modelLayer", "knowledge");
+        var businessParams = Map.<String, Object>of("modelLayer", "business");
+        var rows = (List<?>) panel.objectTypeList().handler().read(subject, knowledgeParams);
+        assertEquals(List.of("/episteme_document"), rows.stream().map(row -> ((Map<?, ?>) row).get("primaryKey")).toList());
+        assertEquals("knowledge", ((Map<?, ?>) ((Map<?, ?>) rows.getFirst()).get("outputs")).get("modelLayer"));
+        var businessRows = (List<?>) panel.objectTypeList().handler().read(subject, businessParams);
+        assertEquals(List.of("Order", "episteme_customer"), businessRows.stream().map(row -> ((Map<?, ?>) row).get("primaryKey")).toList());
+        var attrs = (List<?>) panel.attributeList().handler().read(subject, knowledgeParams);
+        assertEquals(List.of("[\"/episteme_document\",\"id\"]"), attrs.stream().map(row -> ((Map<?, ?>) row).get("primaryKey")).toList());
+        var options = (Map<?, ?>) panel.objectTypeOptions().handler().read(subject, knowledgeParams);
+        assertEquals(1, ((List<?>) options.get("options")).size());
+        var relations = (List<?>) panel.relationshipList().handler().read(subject, knowledgeParams);
+        assertEquals(List.of("versions"), relations.stream().map(row -> ((Map<?, ?>) row).get("primaryKey")).toList());
+        assertEquals(2, ((List<?>) panel.relationshipList().handler().read(subject, Map.of())).size());
+        assertEquals(Map.of("rows", List.of(), "total", 1), panel.objectTypeCount().handler().read(subject, knowledgeParams));
+        assertEquals(List.of(), scoped(panel.objectTypeList(), knowledgeParams));
+        assertEquals(Map.of("rows", List.of(), "total", 0), scoped(panel.objectTypeCount(), knowledgeParams));
+        assertScopeDenied(panel.attributeList(), Map.of("modelLayer", "knowledge", "className", "/episteme_document"));
+        var invalid = assertThrows(ResponseStatusException.class,
+                () -> panel.objectTypeCount().handler().read(subject, Map.of("modelLayer", "other")));
+        assertEquals(400, invalid.getStatusCode().value());
+
+        assertEquals(Map.of("className", "episteme_document", "modelLayer", "knowledge"),
+                panel.objectTypeModelLayer().handler().read(subject, Map.of("className", "episteme_document")));
+        assertEquals(Map.of("className", "/episteme_document", "modelLayer", "knowledge"),
+                panel.objectTypeModelLayer().handler().read(subject, Map.of("className", "/episteme_document")));
+        assertEquals(Map.of("className", "episteme_version", "modelLayer", "knowledge"),
+                panel.objectTypeModelLayer().handler().read(subject, Map.of("className", "episteme_version")));
+        assertEquals(Map.of("className", "Order", "modelLayer", "business"),
+                panel.objectTypeModelLayer().handler().read(subject, Map.of("className", "Order")));
+        assertEquals(Map.of("className", "episteme_customer", "modelLayer", "business"),
+                panel.objectTypeModelLayer().handler().read(subject, Map.of("className", "episteme_customer")));
+        var missingClass = assertThrows(ResponseStatusException.class,
+                () -> panel.objectTypeModelLayer().handler().read(subject, Map.of()));
+        assertEquals(400, missingClass.getStatusCode().value());
     }
 
     @Test
@@ -328,8 +386,9 @@ class OntologyModelPanelReadsTest {
         String lang = LocaleContextHolder.getLocale().toLanguageTag();
         when(messages.get(lang, "panels.objectDetail.classStatus.ok")).thenReturn("Readable");
         when(messages.get(lang, "panels.objectDetail.classStatus.failed")).thenReturn("Read failed");
+        String missingTableHint = "The physical table or view for this object type does not exist in the data source yet. Create the physical table in the data source, or bind this object type to an existing table or view.";
         when(messages.get(lang, "panels.objectDetail.classTableNotFound"))
-                .thenReturn("The backing table or view for this object type does not exist in the data source.");
+                .thenReturn(missingTableHint);
         for (String field : List.of("className", "classLabel", "instanceCount", "countDisplay", "countStatusLabel", "countReason", "sampleCount")) {
             when(messages.get(lang, "panels.objectDetail." + field)).thenReturn(field);
         }
@@ -364,7 +423,7 @@ class OntologyModelPanelReadsTest {
         assertEquals("workflow_run", failedGroup.get("id"));
         assertEquals("failed", failedGroup.get("status"));
         assertFalse(failedGroup.containsKey("totalCount"));
-        assertEquals("The backing table or view for this object type does not exist in the data source.", failedGroup.get("reason"));
+        assertEquals(missingTableHint, failedGroup.get("reason"));
 
         var stats = (Map<?, ?>) ((WorkbenchPanelRead.CallerScopedHandler) owner.objectTypeInstanceGraphStatistics().handler())
                 .read(captured, Map.of(), MODEL_SCOPE);
@@ -373,7 +432,7 @@ class OntologyModelPanelReadsTest {
         assertEquals("workflow_run", failedStat.get("type"));
         assertEquals("failed", failedStat.get("status"));
         assertFalse(failedStat.containsKey("count"));
-        assertEquals("The backing table or view for this object type does not exist in the data source.", failedStat.get("reason"));
+        assertEquals(missingTableHint, failedStat.get("reason"));
 
         var pickerRows = (List<?>) ((WorkbenchPanelRead.CallerScopedHandler) owner.objectTypeInstanceGraphClasses().handler())
                 .read(captured, Map.of(), MODEL_SCOPE);
@@ -384,8 +443,8 @@ class OntologyModelPanelReadsTest {
         assertFalse(failedFields.containsKey("instanceCount"));
         assertEquals("Read failed", failedFields.get("countDisplay"));
         assertEquals("failed", failedFields.get("countStatus"));
-        assertEquals("The backing table or view for this object type does not exist in the data source.", failedFields.get("countReason"));
-        assertEquals("The backing table or view for this object type does not exist in the data source.", failedRow.get("subtitle"));
+        assertEquals(missingTableHint, failedFields.get("countReason"));
+        assertEquals(missingTableHint, failedRow.get("subtitle"));
         assertEquals("danger", ((Map<?, ?>) failedRow.get("tones")).get("countDisplay"));
 
         // Table mode also classifies missing-table query failures into a readable localized OwnerRefusal.
@@ -397,7 +456,63 @@ class OntologyModelPanelReadsTest {
                 ((WorkbenchPanelRead.CallerScopedHandler) owner.objectTypeInstances().handler())
                         .read(captured, Map.of("classname", "workflow_run", "pagenum", 1, "pagecount", 20), ExecutionTarget.LIVE));
         assertEquals("CLASS_TABLE_NOT_FOUND", refusal.code());
-        assertEquals("The backing table or view for this object type does not exist in the data source.", refusal.getMessage());
+        assertEquals(missingTableHint, refusal.getMessage());
+    }
+
+    @Test
+    void dataBrowseMissingTableAndMissingPermissionFollowReaderLanguage() {
+        var data = mock(DataService.class);
+        var owner = new CustomerRecordPanelReads(model, data, mock(DslService.class), messages);
+        var pageParams = Map.<String, Object>of("classname", "manual_type", "pagenum", 1, "pagecount", 20);
+        String zhMissingTable = "数据源中尚不存在该对象类型对应的物理表或视图。请在数据源中创建物理表，或将该对象类型绑定到已有的表或视图。";
+        String enMissingTable = "The physical table or view for this object type does not exist in the data source yet. Create the physical table in the data source, or bind this object type to an existing table or view.";
+        String zhNoPerm = "你还没有这个对象类型的业务数据权限，请联系管理员在业务数据策略中授权。";
+        String enNoPerm = "You do not have business data permission for this object type. Please contact an administrator to grant access in a business data policy.";
+
+        when(messages.get("zh-CN", "panels.objectDetail.classTableNotFound")).thenReturn(zhMissingTable);
+        when(messages.get("en", "panels.objectDetail.classTableNotFound")).thenReturn(enMissingTable);
+        when(messages.get("zh-CN", "Data.dataPermission.noPermission")).thenReturn(zhNoPerm);
+        when(messages.get("en", "Data.dataPermission.noPermission")).thenReturn(enNoPerm);
+
+        var full = fullPermission();
+        var allowedViewer = subject.withLiveDataPermission(full);
+        var deniedViewer = subject.withLiveDataPermission(new UserDataPermission());
+        when(model.attributes(eq("manual_type"), eq("d1"), any()))
+                .thenReturn(List.of(attribute("manual_type", "id", true, false)));
+        when(data.getWholeClassDataByPage(any(), any(), eq(full), eq("d1")))
+                .thenThrow(new IllegalStateException("Class data query failed",
+                        new java.sql.SQLException("ERROR: relation \"manual_type\" does not exist", "42P01")));
+
+        var previous = LocaleContextHolder.getLocaleContext();
+        try {
+            LocaleContextHolder.setLocale(Locale.SIMPLIFIED_CHINESE);
+            var zhTableRefusal = assertThrows(OwnerRefusal.class, () ->
+                    ((WorkbenchPanelRead.CallerScopedHandler) owner.objectTypeInstances().handler())
+                            .read(allowedViewer, pageParams, ExecutionTarget.LIVE));
+            assertEquals("CLASS_TABLE_NOT_FOUND", zhTableRefusal.code());
+            assertEquals(zhMissingTable, zhTableRefusal.getMessage());
+
+            var zhPermRefusal = assertThrows(ResponseStatusException.class, () ->
+                    ((WorkbenchPanelRead.CallerScopedHandler) owner.objectTypeInstances().handler())
+                            .read(deniedViewer, pageParams, ExecutionTarget.LIVE));
+            assertEquals(HttpStatus.FORBIDDEN, zhPermRefusal.getStatusCode());
+            assertEquals(zhNoPerm, zhPermRefusal.getReason());
+
+            LocaleContextHolder.setLocale(Locale.ENGLISH);
+            var enTableRefusal = assertThrows(OwnerRefusal.class, () ->
+                    ((WorkbenchPanelRead.CallerScopedHandler) owner.objectTypeInstances().handler())
+                            .read(allowedViewer, pageParams, ExecutionTarget.LIVE));
+            assertEquals("CLASS_TABLE_NOT_FOUND", enTableRefusal.code());
+            assertEquals(enMissingTable, enTableRefusal.getMessage());
+
+            var enPermRefusal = assertThrows(ResponseStatusException.class, () ->
+                    ((WorkbenchPanelRead.CallerScopedHandler) owner.objectTypeInstances().handler())
+                            .read(deniedViewer, pageParams, ExecutionTarget.LIVE));
+            assertEquals(HttpStatus.FORBIDDEN, enPermRefusal.getStatusCode());
+            assertEquals(enNoPerm, enPermRefusal.getReason());
+        } finally {
+            LocaleContextHolder.setLocaleContext(previous);
+        }
     }
 
     @Test
@@ -617,6 +732,28 @@ class OntologyModelPanelReadsTest {
         when(authorization.decide(viewer, new Management("ontology-model.read"))).thenReturn(new Decision(true, null, null));
         assertEquals(types.size(), ((List<?>) ((Map<?, ?>) panel.objectTypeOptions().handler().read(viewer, Map.of())).get("options")).size());
         assertEquals(List.of(ticket, expense), catalogue.read(viewer, Map.of(), ExecutionTarget.LIVE));
+    }
+
+    @Test
+    void browserLayerFilteringRetainsLiveDataScopeAndResolvesDeepLinkedTypes() {
+        var owner = new CustomerRecordPanelReads(model, mock(DataService.class), mock(DslService.class), messages);
+        var knowledge = new ObjectTypeView("/episteme_document", "Document", "", 0, 0, 0, Map.of(), List.of());
+        var business = new ObjectTypeView("episteme_customer", "Customer", "", 0, 0, 0, Map.of(), List.of());
+        String lang = LocaleContextHolder.getLocale().toLanguageTag();
+        when(model.objectTypes("d1", lang)).thenReturn(List.of(business, knowledge));
+        when(model.objectType("/episteme_document", "d1", lang)).thenReturn(knowledge);
+        var permission = new UserDataPermission();
+        permission.setFullData(true);
+        var viewer = subject.withLiveDataPermission(permission);
+        var listing = (WorkbenchPanelRead.CallerScopedHandler) owner.objectTypeBrowsable().handler();
+        assertEquals(List.of(Map.of("primaryKey", "/episteme_document", "label", "Document", "fields", Map.of())),
+                listing.read(viewer, Map.of("modelLayer", "knowledge"), ExecutionTarget.LIVE));
+        assertEquals(List.of(), listing.read(viewer, Map.of("modelLayer", "knowledge"), new ExecutionTarget(null, null, List.of("episteme_customer"), null)));
+        var type = (WorkbenchPanelRead.CallerScopedHandler) owner.objectTypeInstanceType().handler();
+        var result = (Map<?, ?>) type.read(viewer, Map.of("className", "/episteme_document"), ExecutionTarget.LIVE);
+        assertEquals(Map.of("className", "/episteme_document", "modelLayer", "knowledge"), result.get("outputs"));
+        permission.setFullData(false);
+        assertThrows(ResponseStatusException.class, () -> type.read(viewer, Map.of("className", "/episteme_document"), ExecutionTarget.LIVE));
     }
 
     @Test

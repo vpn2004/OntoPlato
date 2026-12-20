@@ -141,6 +141,7 @@ const { panel: browserPanel, projections } = expandDataBrowserPanel();
 interface HarnessOptions {
   emptyBusinessCatalogue?: boolean;
   canConfigure?: boolean;
+  savedModelLayer?: string;
   savedPositions?: Record<string, { x: number; y: number }>;
   overviewNodeCount?: number;
   overviewTruncated?: boolean;
@@ -148,6 +149,8 @@ interface HarnessOptions {
   overviewFailures?: readonly string[];
   overviewGroups?: readonly Record<string, unknown>[];
   overviewNodes?: readonly Record<string, unknown>[];
+  overviewResponse?: Record<string, unknown>;
+  instanceTableResponse?: Record<string, unknown>;
   graphSearchClasses?: readonly Record<string, unknown>[];
 }
 
@@ -155,7 +158,7 @@ function mountBrowserRoute(options: HarnessOptions = {}) {
   const canConfigure = options.canConfigure ?? true;
   let boundPanelId = "panel-order-custom";
   let panelStatus = "configured";
-  let personalState: Record<string, unknown> = options.savedPositions ? { positions: options.savedPositions } : {};
+  let personalState: Record<string, unknown> = { ...(options.savedPositions ? { positions: options.savedPositions } : {}), ...(options.savedModelLayer ? { preferredModelLayer: options.savedModelLayer } : {}) };
   const personalStateSaves: Array<Record<string, unknown>> = [];
   const readLog: Array<{ member: string; dataName: string; inputs: Record<string, unknown>; runtimeParams?: Record<string, unknown> }> = [];
   const intentCalls: Array<{ operationId: string; input: unknown }> = [];
@@ -242,6 +245,7 @@ function mountBrowserRoute(options: HarnessOptions = {}) {
     });
 
     if (member === "instanceGraph" && request.dataName === "overview") {
+      if (options.overviewResponse) return options.overviewResponse;
       return {
         status: "ready",
         value: {
@@ -359,6 +363,11 @@ function mountBrowserRoute(options: HarnessOptions = {}) {
         },
       };
     }
+    if (member === "selectedClassType") {
+      const className = request.inputs.className as string;
+      return { status: "ready", value: { primaryKey: className, label: className, fields: {},
+        outputs: { className, modelLayer: className === "/episteme_document" ? "knowledge" : "business" } } };
+    }
     if (member === "graphSearchClassPicker") {
       return {
         status: "ready",
@@ -417,6 +426,7 @@ function mountBrowserRoute(options: HarnessOptions = {}) {
       };
     }
     if (member === "instanceTable") {
+      if (options.instanceTableResponse) return options.instanceTableResponse;
       return {
         status: "ready",
         value: {
@@ -562,6 +572,7 @@ function mountBrowserRoute(options: HarnessOptions = {}) {
       names: { en: "Object browser" },
       descriptions: { en: "Browse objects" },
       icon: "objects",
+      entryPaths: ["/browser/data", "/browser/views", "/ontology/panels"],
       panelUses: [dataBrowserUse],
     },
   ];
@@ -591,6 +602,50 @@ describe("builtin-product-data-browser panel", () => {
     vi.restoreAllMocks();
     localStorage.clear();
     sessionStorage.clear();
+  });
+
+  it("scopes discovery reads and remembers the chosen layer while clearing the previous selection", async () => {
+    const route = mountBrowserRoute();
+    const { app, element } = await route.open(dataBrowserUse.path);
+    try {
+      await vi.waitFor(() => expect(route.readLog.some(read => read.member === "instanceGraph" && read.dataName === "overview" && read.inputs.modelLayer === "business")).toBe(true));
+      canvasRecorder.emitSelect?.([encodeGraphNodeId({ className: "Order", primaryKey: "ord-1" })]);
+      async function chooseScope(label: string) {
+        const option = Array.from(element.querySelectorAll<HTMLElement>(".db-canvas-tabs .sdk-segmented-option")).find(item => item.textContent?.trim() === label);
+        expect(option).toBeTruthy();
+        option!.click();
+      }
+      await chooseScope("Knowledge objects");
+      await vi.waitFor(() => {
+        expect(route.router.currentRoute.value.query.modelLayer).toBe("knowledge");
+        expect(route.personalStateSaves.some(value => value.preferredModelLayer === "knowledge")).toBe(true);
+        expect(element.querySelector("[data-node-inspector]")).toBeNull();
+        for (const [member, dataName] of [["instanceGraph", "overview"], ["graphSearchClassPicker", "rows"]]) {
+          expect(route.readLog.some(read => read.member === member && read.dataName === dataName && read.inputs.modelLayer === "knowledge"), `${member}.${dataName}`).toBe(true);
+        }
+      });
+      await chooseScope("All");
+      await vi.waitFor(() => expect(route.router.currentRoute.value.query.modelLayer).toBe("all"));
+      await route.router.push("/browser/data");
+      await vi.waitFor(() => expect(route.router.currentRoute.value.query.modelLayer).toBe("all"));
+    } finally { app.unmount(); }
+  });
+
+  it("restores the saved scope and follows an old knowledge type link to its owning layer", async () => {
+    const route = mountBrowserRoute({ savedModelLayer: "knowledge" });
+    let mounted = await route.open(dataBrowserUse.path);
+    try {
+      await vi.waitFor(() => expect(route.readLog.some(read => read.member === "instanceGraph" && read.inputs.modelLayer === "knowledge")).toBe(true));
+    } finally { mounted.app.unmount(); }
+    const linked = mountBrowserRoute({ savedModelLayer: "business" });
+    mounted = await linked.open("/browser/data?viewMode=table&selectedClass=platform%3AObjectType~%2Fepisteme_document");
+    try {
+      await vi.waitFor(() => {
+        expect(linked.router.currentRoute.value.query.modelLayer).toBe("knowledge");
+        expect(linked.router.currentRoute.value.query.selectedClass).toBe("platform:ObjectType~/episteme_document");
+        expect(linked.readLog.some(read => read.member === "classPicker" && read.inputs.modelLayer === "knowledge")).toBe(true);
+      });
+    } finally { mounted.app.unmount(); }
   });
 
   it("loads instance graph overview & connections by default, inspects selected node with ObjectSummary, navigates to /browser/views, and saves per-person positions without localStorage", async () => {
@@ -1071,7 +1126,7 @@ describe("builtin-product-data-browser panel", () => {
       });
 
       // Opening the graph search class picker renders instanceCount meta values via ReferencePicker metaField.
-      const pickerTrigger = element.querySelector<HTMLElement>("[data-graph-inspector] .el-select__wrapper")!;
+      const pickerTrigger = element.querySelector<HTMLElement>("[data-graph-inspector] .db-graph-class-picker .el-select__wrapper")!;
       expect(pickerTrigger).toBeTruthy();
       pickerTrigger.click();
       await vi.waitFor(() => {
@@ -1093,7 +1148,7 @@ describe("builtin-product-data-browser panel", () => {
   });
 
   it("isolates failed object types, labels them as Read failed with reasons instead of 0, and states totals exclude failed types", async () => {
-    const missingTableReason = "The backing table or view for this object type does not exist in the data source.";
+    const missingTableReason = "The physical table or view for this object type does not exist in the data source yet. Create the physical table in the data source, or bind this object type to an existing table or view.";
     const route = mountBrowserRoute({
       overviewNodeCount: 17,
       overviewComplete: false,
@@ -1169,7 +1224,7 @@ describe("builtin-product-data-browser panel", () => {
       });
 
       // Class picker keeps failed class visible with danger "Read failed" meta (never "0") and readable reason.
-      const pickerTrigger = element.querySelector<HTMLElement>("[data-graph-inspector] .el-select__wrapper")!;
+      const pickerTrigger = element.querySelector<HTMLElement>("[data-graph-inspector] .db-graph-class-picker .el-select__wrapper")!;
       pickerTrigger.click();
       await vi.waitFor(() => {
         const items = Array.from(document.querySelectorAll<HTMLElement>(".el-select-dropdown__item"));
@@ -1187,7 +1242,7 @@ describe("builtin-product-data-browser panel", () => {
   });
 
   it("never renders 0 instances or empty state when every object type fails to read", async () => {
-    const missingTableReason = "The backing table or view for this object type does not exist in the data source.";
+    const missingTableReason = "The physical table or view for this object type does not exist in the data source yet. Create the physical table in the data source, or bind this object type to an existing table or view.";
     const route = mountBrowserRoute({
       overviewNodeCount: 0,
       overviewComplete: false,
@@ -1211,6 +1266,64 @@ describe("builtin-product-data-browser panel", () => {
       });
     } finally {
       app.unmount();
+    }
+  });
+
+  it("displays the owner's missing-table guidance verbatim in table mode without overwriting by error code", async () => {
+    const missingTableHint = "The physical table or view for this object type does not exist in the data source yet. Create the physical table in the data source, or bind this object type to an existing table or view.";
+    const route = mountBrowserRoute({
+      instanceTableResponse: {
+        status: "error",
+        error: {
+          code: "CLASS_TABLE_NOT_FOUND",
+          message: missingTableHint,
+        },
+      },
+    });
+    const { app, element } = await route.open(`${dataBrowserUse.path}?viewMode=table&selectedClass=${OBJECT_TYPE}~Order`);
+    try {
+      await vi.waitFor(() => {
+        const alert = element.querySelector('[role="alert"]');
+        expect(alert?.textContent?.trim()).toBe(missingTableHint);
+        expect(alert?.textContent).not.toContain("CLASS_TABLE_NOT_FOUND");
+      });
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("displays the owner's business-data-permission guidance verbatim in table mode and graph mode", async () => {
+    const permissionHint = "You do not have business data permission for this object type. Please contact an administrator to grant access in a business data policy.";
+    const tableRoute = mountBrowserRoute({
+      instanceTableResponse: {
+        status: "forbidden",
+        reason: permissionHint,
+      },
+    });
+    const tableMounted = await tableRoute.open(`${dataBrowserUse.path}?viewMode=table&selectedClass=${OBJECT_TYPE}~Order`);
+    try {
+      await vi.waitFor(() => {
+        const forbiddenState = tableMounted.element.querySelector('[data-state="forbidden"]');
+        expect(forbiddenState?.textContent?.trim()).toBe(permissionHint);
+      });
+    } finally {
+      tableMounted.app.unmount();
+    }
+
+    const graphRoute = mountBrowserRoute({
+      overviewResponse: {
+        status: "forbidden",
+        reason: permissionHint,
+      },
+    });
+    const graphMounted = await graphRoute.open(dataBrowserUse.path);
+    try {
+      await vi.waitFor(() => {
+        const forbiddenGraph = graphMounted.element.querySelector('[data-graph-state="forbidden"]');
+        expect(forbiddenGraph?.textContent?.trim()).toBe(permissionHint);
+      });
+    } finally {
+      graphMounted.app.unmount();
     }
   });
 });

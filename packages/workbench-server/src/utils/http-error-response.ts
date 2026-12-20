@@ -1,34 +1,21 @@
+import type { PlatformErrorBody } from "@ontomato/contracts/error-body";
 import type { HttpErrorResponse } from "@ontomato/contracts/http";
 import type { Response } from "express";
-import { toErrorMessage } from "./errors";
+import { normalizeErrorBody } from "./error-normalizer";
 
-export function sendError(res: Response, error: unknown, status?: number) {
+/** Writes the single unified Workbench HTTP error envelope `{ success: false, error: PlatformErrorBody }`. */
+export function sendProblem(res: Response, status: number, problem: PlatformErrorBody): void {
+  const body: HttpErrorResponse = {
+    success: false,
+    error: problem,
+  };
+  res.status(status).json(body);
+}
+
+export function sendError(res: Response, error: unknown, status?: number): void {
   const providedStatus = (error as { status?: unknown } | null)?.status;
   const fallbackStatus = typeof providedStatus === "number" ? providedStatus : 500;
   const finalStatus = status ?? fallbackStatus;
-  const message = toErrorMessage(error);
-  const body: HttpErrorResponse = { success: false, error: message };
-  const explicitCode = (error as { code?: unknown } | null)?.code;
-
-  if (typeof explicitCode === "string") {
-    body.code = explicitCode;
-  } else if (finalStatus >= 400 && finalStatus < 500) {
-    body.code =
-      finalStatus === 401
-        ? "UNAUTHORIZED"
-        : finalStatus === 403
-          ? "FORBIDDEN"
-          : finalStatus === 404
-            ? "NOT_FOUND"
-            : finalStatus === 422
-              ? "VALIDATION_ERROR"
-              : "BAD_REQUEST";
-  }
-
-  const details = (error as { details?: unknown } | null)?.details;
-  if (details && typeof details === "object") {
-    body.details = details;
-  }
-
-  res.status(finalStatus).json(body);
+  const problem = normalizeErrorBody(error, { status: finalStatus, source: "workbench" });
+  sendProblem(res, finalStatus, problem);
 }

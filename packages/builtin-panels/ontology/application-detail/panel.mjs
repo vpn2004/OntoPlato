@@ -2,6 +2,7 @@ import { computed, nextTick, ref, watch } from "vue";
 import {
   mountPanel,
   panelAddress,
+  provideEntryTargets,
   usePanelContext,
   usePanelFormDraft,
   usePanelOutput,
@@ -15,6 +16,11 @@ const CATALOG_PATH = "/ontology/applications";
 const ApplicationDetailPanel = {
   setup() {
     const { instance, navigate, navigateBack, notify, t } = usePanelContext();
+    provideEntryTargets({
+      [PANEL]: "/ontology/panels/detail",
+      [PROJECTION]: "/ontology/projections/detail",
+      [APPLICATION]: "/ontology/applications/detail",
+    });
     const values = instance.state.values;
 
     const selected = computed(() => values.value.selected ?? null);
@@ -44,6 +50,10 @@ const ApplicationDetailPanel = {
       get: () => values.value.copyDialog === true,
       set: (open) => instance.state.set("copyDialog", open ? true : false),
     });
+    const publishDialogOpen = computed({
+      get: () => values.value.publishDialog === true,
+      set: (open) => instance.state.set("publishDialog", open ? true : false),
+    });
     const copyNameSeededFor = ref("");
     watch(
       [copyDialogOpen, selectedKey, () => instance.forms.handle("copyForm")?.values.value?.declaration?.names],
@@ -69,6 +79,7 @@ const ApplicationDetailPanel = {
     const recordStatus = usePanelOutput("headerTitle", "status");
     const recordError = usePanelOutput("headerTitle", "errorMessage");
     const canMaintainOutput = usePanelOutput("headerTitle", "canMaintain");
+    const managedOutput = usePanelOutput("headerTitle", "managed");
     const canEditEntriesOutput = usePanelOutput("headerTitle", "canEditEntries");
     const canCopyOutput = usePanelOutput("headerTitle", "canCopy");
     const openPathOutput = usePanelOutput("headerTitle", "openPath");
@@ -81,6 +92,7 @@ const ApplicationDetailPanel = {
 
     const recordReady = computed(() => recordStatus.value === "ready");
     const canMaintain = computed(() => canMaintainOutput.value === true);
+    const managed = computed(() => managedOutput.value === true);
     const canEditEntries = computed(() => canEditEntriesOutput.value === true);
     const canCopy = computed(() => canCopyOutput.value === true);
     const openPath = computed(() => (typeof openPathOutput.value === "string" ? openPathOutput.value : ""));
@@ -118,6 +130,7 @@ const ApplicationDetailPanel = {
           entriesView: "list",
           editingEntryId: null,
           inspectedPanel: null,
+          publishDialog: false,
         };
         const resetPatch = {};
         for (const [field, fallback] of Object.entries(defaults)) {
@@ -166,18 +179,14 @@ const ApplicationDetailPanel = {
       instance.refreshObjects();
     }
 
-    function onSaved() {
-      notify({ kind: "success", text: t("notify.saved") });
-    }
+    function onSaved() {}
 
     function onEntriesFormSaved() {
       entriesViewModel.value = "list";
-      notify({ kind: "success", text: t("entries.saved") });
     }
 
     function onEntryFormSaved() {
       editingEntryId.value = "";
-      notify({ kind: "success", text: t("entries.saved") });
     }
 
     function closeEntryDialog() {
@@ -200,7 +209,6 @@ const ApplicationDetailPanel = {
 
     async function onDeleteDone(outcome) {
       if (outcome?.kind !== "success") return;
-      notify({ kind: "success", text: t("notify.deleted") });
       if (selectedKey.value) instance.state.set("selected", null);
       await nextTick();
       void navigateBack(CATALOG_PATH);
@@ -223,6 +231,19 @@ const ApplicationDetailPanel = {
       }
     }
 
+    function openPublishDialog() {
+      if (!selectedKey.value || !recordReady.value) return;
+      instance.state.set("publishDialog", true);
+    }
+
+    function closePublishDialog() {
+      instance.state.set("publishDialog", false);
+    }
+
+    function onPublished() {
+      instance.state.set("publishDialog", false);
+    }
+
     function openCopyDialog() {
       if (!selectedKey.value || !recordReady.value) return;
       copyNameSeededFor.value = "";
@@ -234,13 +255,12 @@ const ApplicationDetailPanel = {
       instance.state.set("copyDialog", false);
     }
 
-    function onCopied(saved, result) {
+    function onCopied(saved) {
       copyNameSeededFor.value = "";
       instance.state.setState({
         copyDialog: false,
         ...(saved?.primaryKey ? { selected: { className: APPLICATION, primaryKey: saved.primaryKey } } : {}),
       });
-      notify({ kind: "success", text: result?.message ?? t("notify.copied") });
     }
 
     function onUsedPanelRowAction({ id, ref: rowRef }) {
@@ -285,11 +305,14 @@ const ApplicationDetailPanel = {
       return "";
     }
 
-    function openEntryPolicyGrants() {
-      const target = domainPolicyId.value
+    const entryPolicyGrantsPath = computed(() =>
+      domainPolicyId.value
         ? panelAddress("/permissions/policies/detail", { selected: domainPolicyId.value, tab: "entry" })
-        : "/permissions/policies";
-      void navigate(target);
+        : "/permissions/policies",
+    );
+
+    function openEntryPolicyGrants() {
+      void navigate(entryPolicyGrantsPath.value);
     }
 
     function openAllPolicies() {
@@ -305,13 +328,16 @@ const ApplicationDetailPanel = {
       editingEntryId,
       entryDialogOpen,
       copyDialogOpen,
+      publishDialogOpen,
       recordStatus,
       recordReady,
       recordErrorText,
       canMaintain,
+      managed,
       canEditEntries,
       canCopy,
       openPath,
+      entryPolicyGrantsPath,
       canReadPolicies,
       domainPolicyId,
       entryTotal,
@@ -330,6 +356,9 @@ const ApplicationDetailPanel = {
       onEntryRowAction,
       onDeleteDone,
       openApplication,
+      openPublishDialog,
+      closePublishDialog,
+      onPublished,
       openCopyDialog,
       closeCopyDialog,
       onCopied,

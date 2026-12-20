@@ -28,7 +28,7 @@ const REQUIRED_LOCALES = ["en", "zh-CN", "zh-TW", "ja", "ar", "fr", "de", "it"] 
 describe("governance-organization built-in panel contract & packaging", () => {
   it("passes checkBuiltinPanelSource, projection expansion, reference checks, multi-locale parity, and avoids usePanelData", async () => {
     const { checkBuiltinPanelSource } = await import(
-      resolve(repoRoot, "skills/en/ontoplato-app-builder/scripts/panel-check.mjs")
+      resolve(repoRoot, "skills/en/ontoplato-panel-builder/scripts/panel-check.mjs")
     );
     const { components } = await import(resolve(repoRoot, "packages/apps-sdk/src/catalogue.ts"));
     const { platformTypeEntries } = await import(
@@ -114,6 +114,12 @@ describe("governance-organization built-in panel contract & packaging", () => {
     ]);
     expect(desc.manifest.members.positionsList.config.rowActions.items.map((item: { id?: string; operation?: string }) =>
       item.id ?? item.operation)).toEqual(["editPosition", "setPermissions", "deletePosition"]);
+    expect(desc.manifest.members.positionsList.config.rowActions.items[0].availabilityOperation).toBe("editPositionForm.save");
+    expect(desc.manifest.members.positionsList.config.rowActions.items[1].availabilityOperation).toBe("grantForm.save");
+    expect(desc.manifest.members.grantsList.config.rowActions.items[0].availabilityOperation).toBe("grantForm.save");
+    expect(desc.manifest.members.grantAccess).toBeUndefined();
+    expect(desc.manifest.state.selectedOrgGrant).toBeUndefined();
+    expect(html).not.toContain("localRowActionAvailability");
     expect(desc.manifest.members.inheritedGrantsList).toBeUndefined();
     expect(desc.manifest.members.unitsList.component).toBe("ObjectTree");
     expect(desc.manifest.members.unitsList.config.parentField).toBe("parentId");

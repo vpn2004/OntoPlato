@@ -7,7 +7,7 @@
 - `apps/`：最终应用入口（`workbench`、`data-engine`、`agent-runtime`、`gateway`、`praxis`）。
 - `packages/`：共享的 TypeScript、Vue 与 Java 包（服务端 `workbench-server`、`agent-runtime`、`data-engine-core`、含 `m3` 在内的 `data-adapters/*`、`skill-scripts`，以及按层拆分的前端与产品层包 `contracts`、`design-tokens`、`markdown`、`platform-auth`、`platform-core`、`foundation-ui`、`agent-shell-ui`、`panel-runtime`、`apps-sdk`、`platform-shell`、`platform-web`、`builtin-panels`、`platform-admin`）。
 - `applications/`：内置应用源文件（`data-agent`）。
-- `skills/`：全部 20 个中英文内置 `ontoplato-*` 技能（`skills/zh/` 与 `skills/en/`）。
+- `skills/`：中英文内置 `ontoplato-*` 技能（`skills/zh/` 与 `skills/en/`，完整目录见 `skills/README.md`）。
 - `deploy/`：公开 Docker Compose 编排、`.env.example`、`initdb.sh`、`prepare-env.py` 与 `runtime_policy.py`。
 - `docker/` 与 `dev/`：容器构建 Dockerfile 与本地开发 Compose 编排。
 
@@ -19,7 +19,7 @@
 
 构建宿主机需要 Node.js 24+、Git、Make 以及支持 Buildx 的 Docker。`ARCH` 默认取宿主机架构，`PROMPT_LANG`（默认 `en`，支持 `zh` 或 `en`）选择 Java 提示词语言。基础镜像摘要与 pnpm 版本写在各自的 Dockerfile 中。宿主机级构建参数保留 `DEBIAN_MIRROR`、`DEBIAN_SECURITY_MIRROR` 和 `PIP_INDEX_URL`：配置 Debian 镜像源时先从该源安装包再恢复基础镜像原源，安装失败则自动回退原源重试一次；留空则直接使用官方源。`GITHUB_DOWNLOAD_PROXIES` 可选填写空格分隔的 URL 前缀，供 `agent-runtime` 镜像在从 GitHub 下载固定版本的 Codex、nsjail 前依次尝试；每次下载都会校验锁定 SHA256。
 
-CI 负责发布最终镜像：推送 `develop` 发布流动标签 `dev`；在 `release/*` 分支上打 `v<主>.<次>.<补>-rc.<N>` 标签发布固定 `<版本>` 与流动标签 `rc`（不动 `main` 与 `latest`）；在 `main`（从 `release/<主>.<次>` 快进）上打正式 `v<主>.<次>.<补>` 标签发布固定 `<版本>` 与流动标签 `latest`。其他形状的 `v*` 标签不再发布镜像。指向 `develop`、`release/*` 或 `main` 的 PR 只运行检查，不发布镜像（见 `.github/workflows/pr-checks.yml`）。GitHub Runner 通过 `BUILD_CACHE_REF` 在独立缓存包（`ghcr.io/ontomato-ai/ontoplato-build-cache`）中维护 BuildKit 缓存：每张镜像与每种架构各用一个 `<image>-<arch>` 引用，主干与发版标签使用 `mode=max` 读写，彩排分支只读（`BUILD_CACHE_READ_ONLY=true`），使中间层可在全新 Runner 上复用。`make build` 不会推送镜像。
+各分支和标签的发布规则见[构建与发布](build-and-release.md)。GitHub Runner 通过 `BUILD_CACHE_REF` 在独立缓存包（`ghcr.io/ontomato-ai/ontoplato-build-cache`）中为每张镜像的每种架构维护一个 `<image>-<arch>` 引用。开发线与 RC 构建使用 `mode=max` 读写缓存，彩排分支只读（`BUILD_CACHE_READ_ONLY=true`）。`make build` 不推送镜像。
 
 ## 本地开发（Node 与统一前端）
 
@@ -37,7 +37,7 @@ Node 服务读取仓根 `.env`（进程环境变量优先级更高），运行�
 
 ## 本地开发（Java 数据引擎）
 
-实例图谱浏览按需查询数据源，启动时不扫描业务表也不在内存中构建实例图谱。概览会统计每个 `inStarChart` 对象类型的实例数，再按最大余数法按比例最多读取 500 条记录（并列按类名排序）；总数不超过 500 时全部返回，极小类可能没有概览节点但仍可搜索。概览最多读取采样记录间的 2,000 条关系；搜索最多返回 50 条匹配，邻域展开每页返回 100 条关系。查询为只读，单语句超时 10 秒，共享 4 并发上限。刷新概览会重新计数并把统计结果缓存 60 秒；浏览期间不计算全量连接数和连通性统计。
+实例图谱浏览按需查询数据源，启动时不扫描业务表也不在内存中构建实例图谱。概览会统计每个有权访问的对象类型的实例数，再按最大余数法按比例最多读取 1,000 条记录（并列按类名排序），在配额允许时为每个非空类至少保留 1 个节点；总数不超过 1,000 时全部返回。概览最多读取采样记录间的 2,000 条关系；搜索最多返回 50 条匹配，邻域展开每页返回 100 条关系。查询为只读，单语句超时 10 秒，共享 4 并发上限。刷新概览会重新计数并把统计结果缓存 60 秒；浏览期间不计算全量连接数和连通性统计。
 
 本机需已安装 **JDK 21**。在仓库根目录执行 `node apps/data-engine/dev.mjs [额外 Maven 参数]` 会从聚合根在前台运行官方 Maven Wrapper（POSIX 为 `./mvnw`，Windows 为 `.\mvnw.cmd`），参数为 `-B -ntp -DskipTests -pl apps/data-engine -am spring-boot:run`，直接运行当前工作树源码而无需 `mvn install`。额外参数原样透传给 Maven（例如 `-o`）。
 
@@ -45,6 +45,17 @@ Node 服务读取仓根 `.env`（进程环境变量优先级更高），运行�
 - 从仓根 `.env.example` 准备 `.env`；Node 与 Java 共用该文件，进程环境变量优先。缺失文件会在启动 Maven 前报错。
 - 该入口只启动 JVM，PostgreSQL 需单独就绪；外部 MCP 服务在 agent 运行时中配置。
 - 前台信号规则与全栈入口一致：Unix 下 `SIGINT`/`SIGTERM` 转发给 Maven Wrapper；Windows 下等待同一控制台中的子进程自行退出。
+
+## 拉取代码后的运行版本同步
+
+拉取、合并或切换代码后，需要确认本地运行的服务已加载当前代码，再验证页面访问；端口可连通或健康接口返回 200 不能证明运行版本一致。`pnpm dev:up` 会复用已经运行的 Java 服务，不会据此自动判断源码是否变化。
+
+1. 更新前记录当前提交和未提交改动，更新后按变更文件判断受影响的服务，同时检查尚未提交的服务源码与资源。保留本地数据和无关改动。
+2. Java 源码、Maven 配置、资源、生成的产品目录、权限定义或迁移发生变化时，重新编译并通过 `node apps/data-engine/dev.mjs` 启动受影响的 Java 服务，确认旧进程已停止，并等待启动迁移完成。运行进程的启动时间应晚于相关构建。
+3. Node 服务需要确认监听器已经重启；依赖、环境或启动生成资源改变时显式同步并重启。依赖清单或锁文件改变时同步依赖。纯前端样式和组件通常通过 Vite 热更新，容器仅在其构建输入发生变化时重建。
+4. 使用当前登录身份检查受影响的业务接口和页面。共享契约或权限变化时，至少核对个人工作台、智能体平台和本体管理器的页面加载及已认证读取请求。遇到意外的 401/403 应定位版本、迁移或请求问题，不通过放宽权限绕过。
+
+只有运行版本、迁移和访问检查均通过，才算本地更新完成；有未解决的问题时应明确报告，不能仅以拉取或构建成功作为完成依据。
 
 ## 一键全栈开发入口
 

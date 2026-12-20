@@ -7,12 +7,13 @@ import {
   confirmPanelIntent,
   expandDeclaredComposer,
   hostThemeMode,
+  maybePlatformRouter,
   platformRouter,
   servePageComposer,
 } from "./app-host";
+import { canOpenEntry } from "./entry-access";
 import { panelEntryInputs } from "./panel-entries";
 import { panelNavigator } from "./panel-navigate";
-import { installActiveServiceManager } from "./shell";
 
 export function configurePlatformPanelRuntime(): void {
   configurePanelRuntimeHost({
@@ -22,7 +23,7 @@ export function configurePlatformPanelRuntime(): void {
     expandDeclaredComposer: (entry) => expandDeclaredComposer(entry),
     servePageComposer: (expand) => servePageComposer(expand),
     createNavigator: (router, beside) => panelNavigator(router, beside),
-    installPanelApp: (app) => installActiveServiceManager(app),
+    canOpenEntry: (address) => canOpenEntry(address, maybePlatformRouter()),
     applicationPreviewFrame: {
       component: ApplicationFrameHost,
       hostKey: applicationFrameHostKey,

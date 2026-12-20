@@ -7,8 +7,9 @@ This repository is the unified OntoPlato monorepo.
 | Directory / File | Role |
 | --- | --- |
 | `apps/` | Final application entrypoints: `workbench`, `data-engine`, `agent-runtime`, `gateway`, `praxis`. |
-| `packages/` | Shared TypeScript, Vue, and Java packages: Java/backend (`data-engine-core`, `data-adapters/*`, `workbench-server`, `agent-runtime`, `skill-scripts`) plus the strictly layered frontend and product-layer packages below. |
-| `applications/` | Built-in application sources (`data-agent`). |
+| `packages/` | Shared TypeScript, Vue, and Java packages (`workbench-server`, `agent-runtime`, `data-engine-core`, `data-adapters/*`, `apps-sdk`, `contracts`, `platform-auth`, `skill-scripts`, UI packages, etc.). |
+| `applications/` | Built-in application sources (`data-agent`, `data-governance`). An application may ship its own interface source in `applications/<id>/ui/`; that directory is the single source for its UI and is built from here, never from another repository. |
+| `services/` | Reused external runtimes that are not platform capabilities (currently `sync-engine`: frozen release plan in, batches/tasks/receipts out, internal network only). Every service needs `README.md` and an entry in `services/README.md`; `packages/` must never import them. |
 | `skills/` | Unified bilingual built-in Agent Skills (`skills/zh/` and `skills/en/`). |
 | `deploy/` | Public Docker Compose orchestration, `.env.example`, `initdb.sh`, `prepare-env.py`, `runtime_policy.py`, and plugin examples. |
 | `docker/` & `dev/` | Container build Dockerfiles (`workbench`, `data-engine`, `gateway`) and local development Compose files (`postgres`, `gateway`). |
@@ -38,10 +39,21 @@ Server packages (`workbench-server`, `agent-runtime`) depend only on Layer 0 sha
 
 - Write commit messages (`type: description`) and new or changed source-code comments in English.
 - Branch and image channels: `develop` is the daily development branch (pushes publish `:dev`); `release/<major>.<minor>` carries RC stabilization and same-minor patch fixes via PRs (merge every fix back to `develop` via a merge commit, never squashed; `v<major>.<minor>.<patch>-rc.<N>` tags on `release/*` publish `<version>` and `:rc` without updating `:latest` or `main`); `main` holds formal releases only (no direct changes or PRs; fast-forward from `release/<major>.<minor>` and tag `v<major>.<minor>.<patch>` to publish `<version>` and `:latest`).
+- Use the [pull request template](.github/pull_request_template.md) for the web UI and CLI, including when passing an explicit body. Follow [the contribution guide](CONTRIBUTING.md#making-a-change) for the base branch, issue references and verification.
 - Follow the testing principles in [`CONTRIBUTING.md`](CONTRIBUTING.md#tests); do not run unfiltered database/model Java tests locally.
+- Repository layout and admission rules for fused content: [`docs/architecture/2026-12-08-repository-layout-and-admission-rules.md`](docs/architecture/2026-12-08-repository-layout-and-admission-rules.md). `scripts/repo-layout.node-test.mjs` enforces it as part of `pnpm test:scripts`: new top-level directories, undocumented services, generated artifacts and private addresses fail the check.
 - Spring's Jackson converter binds nested JSON request objects/arrays as `Map` and `List` (never fastjson `JSONObject`/`JSONArray`); HTTP boundary tests must exercise the real message converter.
 
-- After changing service code, rebuild the affected Docker images, recreate the local services with those images, and verify their UI/API behavior before reporting completion. Source changes or a successful image build alone do not satisfy local deployment verification.
+- After changing service code in a container deployment, rebuild the affected Docker images, recreate the local services with those images, and verify their UI/API behavior before reporting completion. In native development mode, rebuild and restart the affected native service through its development entrypoint; retain frontend hot reload for changes it can apply. Source changes or a successful build alone do not satisfy local deployment verification.
+
+### Synchronize the local environment after every code update
+
+- Before a pull, merge, rebase, or checkout update, record the starting revision and preserve unrelated working-tree changes. After the update, inspect the changed paths and the existing uncommitted service inputs before choosing which running services to reuse.
+- Check the running implementation, not just the checkout. A listening port, a healthy process, or `GET /api/health` returning 200 does not prove that the process loaded the current code. `pnpm dev:up` may reuse an already running Java process; do not treat that reuse as version verification.
+- Java source, Maven configuration, resources, generated product catalogs, authorization definitions, or migration changes require recompilation and a Java restart. Use the native Java development entrypoint for a native setup and wait for startup migrations to finish. Confirm that the running process started after the relevant build. Do not leave an older JVM behind a newer Workbench.
+- For Node services, confirm that the development watcher actually restarted after affected changes; restart explicitly when dependencies, environment, or startup-generated resources changed. Synchronize dependencies when lockfiles or package manifests changed. Frontend-only styles and components normally use Vite hot reload. Rebuild runtime or other container images only when their inputs changed; do not rebuild unaffected services.
+- Verify with the current signed-in identity after synchronization: check the affected business APIs and representative pages, including Personal workspace, Agent platform, and Ontology Manager when shared contracts or authorization changed. Check panel loading and authenticated read requests, not only public health endpoints. Investigate unexpected 401/403 responses instead of changing roles, granting broader access, or disabling authorization to make the check pass.
+- Report a code update as complete only after the running services and required migrations match the updated working tree and the affected UI/API checks pass. If any check remains unresolved, state the concrete failure. Preserve local data and unrelated edits throughout synchronization.
 
 ## Public Repository Hygiene
 

@@ -2,6 +2,7 @@ import { computed, ref, watch } from "vue";
 import {
   mountPanel,
   panelAddress,
+  provideEntryTargets,
   usePanelContext,
   usePanelFormDraft,
   usePanelOperation,
@@ -12,10 +13,9 @@ import {
  * Built-in governance member detail panel: full-width detail entry with unsaved-edit guarded back
  * navigation, header quick operations (password reset, API key lifecycle, domain removal), a profile
  * tab, a roles-and-organization tab, and an effective-permissions tab. That last tab opens with the
- * entry access check of this member and then draws what he holds in the six categories the permission
- * pages share — entries, system interfaces, product-layer objects, capability-layer objects, business
- * data, and the work his roles take in workflow steps — one category at a time, each row naming the
- * roles and policies its right comes from.
+ * entry access check of this member and then draws what he holds in the five categories the permission
+ * pages share — entries, interfaces, objects, business data, and the work his roles take in workflow
+ * steps — one category at a time, each row naming the roles and policies its right comes from.
  */
 
 /** The order the permission pages show the categories in; the page opens on the first one. */
@@ -39,7 +39,6 @@ const DISTRIBUTION_RULES = new Set([
   "entry_entitlement",
   "object_entitlement",
   "unrestricted_standalone_actions",
-  "builtin_asset",
 ]);
 const DECISION_REASON_CODES = new Set([
   "ENTRY_FORBIDDEN",
@@ -99,6 +98,12 @@ await mountPanel({
   setup() {
     const { confirmLeaveUnsaved, instance, navigate, navigateBack, notify, t } = usePanelContext();
     const state = instance.state.values;
+    provideEntryTargets(() => ({
+      "platform:PermissionPolicy": state.value.policyDetailPath,
+      "platform:Role": state.value.roleDetailPath,
+      "platform:OrgUnit": state.value.organizationPath,
+    }));
+    const policiesPath = computed(() => state.value.policiesPath);
 
     const selected = computed(() => state.value.selected ?? null);
     const selectedKey = computed(() => selected.value?.primaryKey ?? "");
@@ -369,9 +374,23 @@ await mountPanel({
       instance.state.set("accessCategory", nextCategory);
     }
 
+    const allManagementOperations = usePanelOutput("effectiveAccessCounts", "allManagementOperations");
+    const wildcardObjectGrantCount = usePanelOutput("effectiveAccessCounts", "wildcardObjectGrantCount");
     const categoryCountOutputs = Object.fromEntries(
       ACCESS_CATEGORIES.map(({ key, countOutput }) => [key, usePanelOutput("effectiveAccessCounts", countOutput)]),
     );
+
+    function wildcardSourceItems(raw) {
+      const list = raw && typeof raw === "object" && raw.kind === "json" ? raw.value : raw;
+      if (!Array.isArray(list)) return [];
+      return list
+        .filter((item) => item && typeof item === "object" && typeof item.targetKey === "string")
+        .map((item, idx) => ({
+          key: `${item.policyId ?? ""}:${item.targetKey}:${idx}`,
+          label: typeof item.label === "string" && item.label.trim() ? item.label.trim() : item.targetKey,
+          targetKey: item.targetKey,
+        }));
+    }
     const categoryOptions = computed(() =>
       ACCESS_CATEGORIES.map(({ key }) => {
         const count = categoryCountOutputs[key].value;
@@ -432,9 +451,7 @@ await mountPanel({
       instance.state.set("tab", nextTab);
     }
 
-    function onEditSaved() {
-      notify({ kind: "success", text: t("profile.saved") });
-    }
+    function onEditSaved() {}
 
     async function goToPolicies() {
       if (editDraft.value?.dirty && confirmLeaveUnsaved && !(await confirmLeaveUnsaved())) return;
@@ -462,11 +479,15 @@ await mountPanel({
       accessCategory,
       setAccessCategory,
       categoryOptions,
+      allManagementOperations,
+      wildcardObjectGrantCount,
+      wildcardSourceItems,
       onAccessNavigate,
       requestGoBack,
       setTab,
       onEditSaved,
       goToPolicies,
+      policiesPath,
       closeMoreActions,
       retry,
       inspectPolicy,

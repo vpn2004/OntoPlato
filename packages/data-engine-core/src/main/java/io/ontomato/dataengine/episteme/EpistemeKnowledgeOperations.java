@@ -30,6 +30,7 @@ public class EpistemeKnowledgeOperations {
     @Autowired private OntologyModelService model;
     @Autowired private EpistemeReadService reads;
     @Autowired private EpistemeSchema schema;
+    @Autowired private EpistemeSpaceAccess spaceAccess;
     @Autowired private org.springframework.transaction.PlatformTransactionManager transactions;
     @Autowired private io.ontomato.dataengine.service.WorkflowService businessWorkflows;
     @org.springframework.beans.factory.annotation.Value("${ONTOPRAXIS_BASE_URL:http://praxis:18600}")
@@ -100,8 +101,10 @@ public class EpistemeKnowledgeOperations {
         for (String id : new LinkedHashSet<>(ids)) {
             authority.require(user, "episteme_passage", id);
             var passage = jdbc.queryForMap("SELECT space_id,document_id,version_id,content_hash,labels,text FROM " + table(domain, "passage") + " WHERE id=?", id);
-            if (!space.equals(passage.get("space_id"))) throw new IllegalArgumentException("Evidence belongs to another space");
             authority.require(user, "episteme_document", String.valueOf(passage.get("document_id")));
+            if (spaceAccess != null) spaceAccess.requireEvidenceScope(user, space,
+                    String.valueOf(passage.get("document_id")), String.valueOf(passage.get("space_id")));
+            else if (!space.equals(passage.get("space_id"))) throw new IllegalArgumentException("Evidence belongs to another space");
             evidenceText.add(java.util.Objects.toString(passage.get("text"), ""));
             if (passage.get("labels") instanceof String text) labels.addAll(JSON.parseArray(text, String.class));
             sources.add(JSONObject.of("passage_id", id, "document_id", passage.get("document_id"), "version_id", passage.get("version_id"), "content_hash", passage.get("content_hash")));
@@ -134,6 +137,13 @@ public class EpistemeKnowledgeOperations {
             }
             case "evaluation" -> {
                 row.put("question", required(body, "question")); row.put("title", required(body, "title"));
+                String mode = body.getString("evidence_mode");
+                if (mode != null && !List.of("all", "any").contains(mode)) throw new IllegalArgumentException("Invalid evaluation evidence mode");
+                if ("any".equals(mode)) {
+                    // Store grouping with authorized source snapshots, preserving legacy strict evaluations.
+                    sources.forEach(source -> source.put("alternative_group", "equivalent"));
+                    row.put("sources_json", JSON.toJSONString(sources));
+                }
                 row.put("state", "active");
             }
             case "proposal" -> {
@@ -454,7 +464,7 @@ public class EpistemeKnowledgeOperations {
             var result = execution.execute(status -> {
                 try {
                     return businessActions.execute(actionId, parameters, "zh-CN", user, permission, 2,
-                        ExecutionTarget.LIVE, new Standalone(), token);
+                        ExecutionTarget.LIVE, new Standalone(), io.ontomato.dataengine.service.ActionCallerCredential.ofToken(token));
                 } catch (RuntimeException error) { throw error; }
                 catch (Exception error) { throw new IllegalStateException("The business Action could not be completed", error); }
             });
@@ -504,6 +514,10 @@ public class EpistemeKnowledgeOperations {
             if (reviewers < 2) throw new IllegalArgumentException("This Action requires two distinct approvers");
         }
         return "praxis:" + id + ":action:" + action.getId();
+    }
+
+    JSONObject ingestionRun(User user, String runId) {
+        return praxis(user, "/runs/" + UUID.fromString(runId), null);
     }
 
     private JSONObject praxis(User user, String path, JSONObject body) {

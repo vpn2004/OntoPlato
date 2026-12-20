@@ -1,28 +1,36 @@
 import { Agent } from "undici";
+import type { PlatformErrorBody } from "@ontomato/contracts/error-body";
 import { logHeaders } from "@ontomato/service-logging";
 import { createLogger } from "../logging/logger";
 import { getLocale, tApp } from "../i18n";
+import { normalizeErrorBody } from "./error-normalizer";
 import { HttpError } from "./errors";
 
 const logger = createLogger("backend-client");
 // Disables the underlying headers/body timeouts; ordinary requests and SSE are each controlled by their own AbortSignal.
 export const backendDispatcher = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
 
-function backendFailure(detail: string): { message?: string; code?: string } {
+function normalizeBackendDetail(status: number, detail: string, headers?: Headers): PlatformErrorBody | undefined {
+  const trimmed = detail.trim();
+  if (!trimmed.startsWith("{")) return undefined;
   try {
-    const parsed = JSON.parse(detail);
-    const error = parsed?.error && typeof parsed.error === "object" ? parsed.error : parsed;
-    return {
-      message: typeof error?.message === "string" && error.message.trim() ? error.message : undefined,
-      code: typeof error?.code === "string" ? error.code : undefined,
-    };
+    const parsed: unknown = JSON.parse(trimmed);
+    const correlationId = headers?.get("x-correlation-id") ?? headers?.get("x-request-id") ?? undefined;
+    return normalizeErrorBody(parsed, { status, source: "java", correlationId });
   } catch {
-    return {};
+    return undefined;
   }
+}
+
+function backendErrorMessage(problem: PlatformErrorBody | undefined, fallback: string): string {
+  if (problem?.message) return problem.message;
+  if (problem?.detail && !problem.detail.startsWith("{")) return problem.detail;
+  return fallback;
 }
 
 export class AuthFailedError extends HttpError {
   readonly detail: string;
+  readonly problem?: PlatformErrorBody;
   constructor(
     message: string,
     status = 401,
@@ -30,25 +38,33 @@ export class AuthFailedError extends HttpError {
     readonly headers?: Headers,
     detailLimit = detail.length,
   ) {
-    const failure = backendFailure(detail);
-    super(status, failure.message ?? message, failure.code ?? "UNAUTHORIZED");
+    const problem = normalizeBackendDetail(status, detail, headers);
+    super(status, backendErrorMessage(problem, message), problem?.code ?? "UNAUTHORIZED");
     this.detail = detail.slice(0, detailLimit);
+    this.problem = problem;
     this.name = "AuthFailedError";
   }
 }
 
 export class BackendResponseError extends HttpError {
   readonly detail: string;
+  readonly problem?: PlatformErrorBody;
   constructor(
     status: number,
     detail: string,
     readonly headers?: Headers,
     detailLimit = detail.length,
   ) {
-    const failure = backendFailure(detail);
-    super(status, failure.message ?? tApp("foundation.backend.httpError", { status, detail: "" }),
-      failure.code ?? (status === 403 ? "FORBIDDEN" : undefined));
+    const problem = normalizeBackendDetail(status, detail, headers);
+    super(
+      status,
+      backendErrorMessage(problem, tApp("foundation.backend.httpError", { status, detail: "" })),
+      problem?.code ?? (status === 403 ? "FORBIDDEN" : undefined),
+      undefined,
+      { source: "java", problem },
+    );
     this.detail = detail.slice(0, detailLimit);
+    this.problem = problem;
     this.name = "BackendResponseError";
   }
 }
@@ -170,6 +186,7 @@ export interface BackendCallOptions {
   userId?: string;
   locale?: string;
   timeoutMs?: number;
+  /** Total attempts, not extra retries: 1 sends the request once; 0 sends nothing. */
   retries?: number;
   signal?: AbortSignal;
   /** Decide after a buffered success whether its routine completion log carries no operational information. */
@@ -231,6 +248,16 @@ export function backendPost(
   return backendRequest(endpoint, url, "POST", options, body) as Promise<BufferedBackendResponse>;
 }
 
+/** Authenticated POST reads that return file bytes use the same transport and error handling as JSON. */
+export function backendPostStream(
+  endpoint: string,
+  url: string,
+  body: unknown,
+  options: BackendCallOptions = {},
+): Promise<Response> {
+  return backendRequest(endpoint, url, "POST", { ...options, stream: true }, body) as Promise<Response>;
+}
+
 export function backendDelete(endpoint: string, url: string, options: BackendCallOptions = {}): Promise<BufferedBackendResponse> {
   return backendRequest(endpoint, url, "DELETE", options) as Promise<BufferedBackendResponse>;
 }
@@ -269,7 +296,7 @@ async function backendRequest(
 
     const abortBridge = createAbortBridge(signal, timeoutMs);
     const started = performance.now();
-    let outcome = "success";
+    let outcome: "success" | "failure" | "cancelled" = "success";
     let completed: BufferedBackendResponse | Response | undefined;
     try {
       const headers = new Headers(logHeaders());
@@ -286,7 +313,7 @@ async function backendRequest(
 
       await checkBackendResponse(response, options.errorDetailLimit);
       const result =
-        method === "GET" && options.stream
+        options.stream
           ? response
           : {
               text: await response.text(),
@@ -311,7 +338,7 @@ async function backendRequest(
         }
       }
       if (!omitSuccess)
-        logger.info("ontology call completed", { kind: "downstream", target: "ontology", durationMs: Math.floor(performance.now() - started), outcome });
+        logger.downstream({ message: "ontology call completed", target: "ontology", durationMs: Math.floor(performance.now() - started), outcome });
     }
 
     if (
@@ -330,9 +357,7 @@ async function backendRequest(
       const delay = RETRY_BASE_DELAY_MS * Math.pow(2, attempt);
       logger.warn(
         tApp("foundation.backend.retry", { attempt: attempt + 1, delay, endpoint }),
-        {
-          error: lastError.message,
-        }
+        lastError,
       );
       await new Promise((resolve) => setTimeout(resolve, delay));
     }

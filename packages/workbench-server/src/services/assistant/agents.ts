@@ -9,9 +9,8 @@ import { agentInVisibilityRange, allowedAgents } from "./authorization";
 import { assistantStore, type AgentRow, type AssistantOwner } from "./store";
 import { isPresetAgentKind } from "./preset-definitions";
 import { assistantDescription, assistantName } from "./labels";
-import "../skills/storage-port";
-import { skillRegistryManager } from "../../core/skills/registry/manager";
-import { collectSkillShortcuts, effectiveAssistantSkills, hasDeclaredSkillCallback } from "./skills";
+import { skillRegistryManager } from "../skills/registry-manager";
+import { effectiveAssistantSkills, hasDeclaredSkillCallback, hasReportSkill } from "./skills";
 import { requirePanelEntry } from "../product-panels/application-use";
 import { locateViaJava } from "../product-panels/java-panel-reads";
 import { HttpError } from "../../utils/errors";
@@ -24,6 +23,7 @@ type CandidateContext = {
   entryApplication?: EntryApplication;
   legacyApplicationId?: string;
   page?: PageEntrance;
+  allApplications?: boolean;
 };
 
 export function listAssistantAgents(owner: AssistantOwner, credentials: AssistantCredentials, query: AssistantAgentsQuery = {}) {
@@ -35,14 +35,15 @@ export function listAssistantAgents(owner: AssistantOwner, credentials: Assistan
 
 export function listAssistantAgentsInRange(
   owner: AssistantOwner, credentials: AssistantCredentials, range: DefinitionVisibilityRange, entryApplication?: EntryApplication,
+  { allApplications = false }: { allApplications?: boolean } = {},
 ) {
-  return readAssistantAgents(owner, credentials, { entryApplication }, agents =>
+  return readAssistantAgents(owner, credentials, { entryApplication, allApplications }, agents =>
     agents.filter(agent => agent.enabled && agentInVisibilityRange(agent, range, owner.domainId)),
   );
 }
 
 async function readAssistantAgents(
-  owner: AssistantOwner, credentials: AssistantCredentials, { entryApplication, legacyApplicationId, page }: CandidateContext,
+  owner: AssistantOwner, credentials: AssistantCredentials, { entryApplication, legacyApplicationId, page, allApplications = false }: CandidateContext,
   admit: (agents: AgentRow[]) => AgentRow[] | Promise<AgentRow[]>,
 ) {
   const admitted = await admit(await assistantStore.channelAgents(owner.domainId));
@@ -59,8 +60,10 @@ async function readAssistantAgents(
     if (registration.kind === "error") throw new HttpError(registration.status, registration.error, registration.code);
     includePlatformAgents = registration.entry.includePlatformAgentsInChat !== false;
   }
-  const definitions = admitted.filter(agent => agent.application_id === applicationId ||
-    (includePlatformAgents && agent.application_id === AGENTS_APPLICATION));
+  const definitions = allApplications
+    ? admitted
+    : admitted.filter(agent => agent.application_id === applicationId ||
+      (includePlatformAgents && agent.application_id === AGENTS_APPLICATION));
   const builder = definitions.find(agent => isAppBuilderKind(agent.kind));
   const [options, registry] = await Promise.all([
     new RuntimeClient(owner.domainId, undefined, owner.userId).modelOptions(),
@@ -68,7 +71,7 @@ async function readAssistantAgents(
   ]);
   const vision = new Set(options.models.flatMap(model => model.type === "chat" && model.vision ? [model.name] : []));
   const summary = (agent: AgentRow) => {
-    const shortcuts = collectSkillShortcuts(effectiveAssistantSkills(agent), registry, credentials.locale);
+    const reportSkill = hasReportSkill(agent, registry);
     return {
       id: agent.id, name: assistantName(agent, credentials.locale), description: assistantDescription(agent, credentials.locale),
       icon: agent.icon, enabled: agent.enabled, applicationId: agent.application_id,
@@ -76,7 +79,8 @@ async function readAssistantAgents(
       ...(isAppBuilderKind(agent.kind) && { workspaceBound: true }),
       // Every workbench agent runs in a runtime session sandbox, so each has a workspace to receive files in.
       attachments: { files: true, images: vision.has(agent.model_selection.modelId ?? options.defaultModel ?? "") },
-      ...(shortcuts.length ? { shortcuts } : {}),
+      ...(reportSkill ? { reportSkill: true } : {}),
+      ...(agent.starter_prompts?.length ? { starterPrompts: agent.starter_prompts } : {}),
     };
   };
   if (!page || !entry) return assistantAgentListSchema.parse({

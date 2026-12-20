@@ -1,7 +1,7 @@
-import type { KnowledgeDocumentGraph } from "@ontomato/contracts/episteme";
+import type { KnowledgeDocumentGraph, KnowledgeDocumentRelation } from "@ontomato/contracts/episteme";
 
 export type GraphObject = KnowledgeDocumentGraph["objects"][number];
-export interface DocumentConnection { id: string; source: string; target: string; objects: GraphObject[] }
+export interface DocumentConnection { id: string; source: string; target: string; objects: GraphObject[]; relations?: KnowledgeDocumentRelation[] }
 
 /** One undirected edge per document pair; repeated mentions never inflate its strength. */
 export function documentConnections(data: KnowledgeDocumentGraph): DocumentConnection[] {
@@ -15,6 +15,14 @@ export function documentConnections(data: KnowledgeDocumentGraph): DocumentConne
       if (!edge.objects.some(row => row.className === object.className && row.objectId === object.objectId)) edge.objects.push(object);
       edges.set(id, edge);
     }
+  }
+  for (const relation of data.relations ?? []) {
+    if (relation.sourceId === relation.targetId || !available.has(relation.sourceId) || !available.has(relation.targetId)) continue;
+    const [source, target] = [relation.sourceId, relation.targetId].sort();
+    const id = JSON.stringify([source, target]);
+    const edge = edges.get(id) ?? { id, source, target, objects: [] };
+    edge.relations = [...edge.relations ?? [], relation];
+    edges.set(id, edge);
   }
   return [...edges.values()].sort((a, b) => b.objects.length - a.objects.length || a.id.localeCompare(b.id));
 }

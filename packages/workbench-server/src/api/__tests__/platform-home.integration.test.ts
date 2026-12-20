@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { homePanelResponseSchema } from "@ontomato/contracts/platform-home";
+import { homePanelResponseSchema, homeStateSchema } from "@ontomato/contracts/platform-home";
 import { productPanelInputSchema } from "@ontomato/contracts/product-panels";
 import { vuePanelContent } from "../../__tests__/fixtures/vue-panel";
 import { config } from "../../config/application";
@@ -36,6 +36,8 @@ const fakeStorage = createFakeJavaProductStorage();
 let server: Server | undefined;
 let base: string;
 let canUsePanel = true;
+let railDefaultsFail = false;
+const railDefaults = [{ kind: "application", id: "dashboards" }, { kind: "agent", id: "00000000-0000-4000-8000-000000000001" }];
 
 beforeAll(async () => {
   state.schema = `platform_home_${randomUUID().replaceAll("-", "")}`;
@@ -56,6 +58,10 @@ beforeAll(async () => {
     res.json({ allowed: canUsePanel && req.get("tk") === "home-reader" && req.body.id === "shared-home" && req.body.verb === "use" });
   });
   app.post("/java/product-governance/resources", (_req, res) => res.json({ ids: [] }));
+  app.get("/java/platform/rail-defaults", (_req, res) => {
+    if (railDefaultsFail) res.status(500).json({ success: false, message: "rail defaults unavailable" });
+    else res.json({ success: true, data: { items: railDefaults } });
+  });
   app.use("/api/platform/home", (req, _res, next) => {
     const userId = req.header("test-user") ?? "owner";
     Object.assign(req, { userId, domainId: req.header("test-domain") ?? "domain-a", token: userId });
@@ -132,4 +138,27 @@ it("stores only the caller's home panel choice and checks current use when savin
   expect(await cleared.json()).toEqual({ homePanelId: null });
   expect(await (await read()).json()).toEqual({ panel: null });
   expect((await preferences()).rows).toEqual([{ homePanelId: null, favorites, dashboardIds }]);
+});
+
+it("relays the domain's rail defaults from the ontology service beside the reader's own favorites, and fails when it cannot read them", async () => {
+  const userId = "rail-reader";
+  const favorites = [{ kind: "application", id: "schedules" }];
+  await state.pool!.query(
+    `INSERT INTO ${table("platform_home_preferences")} (domain_id,user_id,favorites,dashboard_ids)
+     VALUES ('domain-a',$1,$2::jsonb,'[]'::jsonb)`,
+    [userId, JSON.stringify(favorites)],
+  );
+  const readHome = () => fetch(base + "/api/platform/home", { headers: { "test-user": userId, "test-domain": "domain-a" } });
+
+  const home = homeStateSchema.parse(await (await readHome()).json());
+  expect(home.railDefaults).toEqual(railDefaults);
+  expect(home.favorites).toEqual(favorites);
+
+  // No empty list stands in for defaults it could not read.
+  railDefaultsFail = true;
+  try {
+    expect((await readHome()).status).toBeGreaterThanOrEqual(500);
+  } finally {
+    railDefaultsFail = false;
+  }
 });

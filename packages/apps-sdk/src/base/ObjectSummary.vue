@@ -13,6 +13,7 @@ import {
   childReferenceDisplayLabel,
   displayFieldText,
   isRecordChildReference,
+  isRecordDetails,
   isRecordFiles,
   isRecordReference,
   isRecordTag,
@@ -24,10 +25,12 @@ import {
   toFieldReference,
 } from "./record-field";
 import RecordFileList from "./RecordFileList.vue";
+import EntryLink from "./EntryLink.vue";
 import { extractSummaryKeyValueEntries, type SummaryKeyValueEntry } from "./summary-key-value";
 import { formatTypedTime } from "./display-value";
 import { textHighlightSegments } from "./text-highlight";
 import { useDataStateLabels } from "@ontomato/panel-runtime/core/data-state-labels";
+import { childReferenceTarget } from "./entry-navigation";
 
 /**
  * One platform object as a few facts a reader recognises it by: the member's `record` datum, which the instance reads
@@ -335,22 +338,24 @@ function navigateToChild(reference: PlatformChildFieldReference, fieldName: stri
           </div>
           <div v-if="tagsField && recordFieldArrayItems(current, tagsField).length" class="sdk-object-summary-article-tags">
             <template v-for="(item, itemIndex) in recordFieldArrayItems(current, tagsField)" :key="itemIndex">
-              <button
+              <EntryLink
                 v-if="isRecordChildReference(item)"
-                type="button"
-                class="sdk-object-ref-link"
-                @click="navigateToChild(toChildFieldReference(item), tagsField)"
+                :reference="childReferenceTarget(toChildFieldReference(item))"
+                :member-key="slot.slot"
+                :field-key="tagsField"
+                @navigate="navigateToChild(toChildFieldReference(item), tagsField)"
               >
                 {{ childReferenceDisplayLabel(item) }}
-              </button>
-              <button
+              </EntryLink>
+              <EntryLink
                 v-else-if="isRecordReference(item)"
-                type="button"
-                class="sdk-object-ref-link"
-                @click="navigateTo(toFieldReference(item), tagsField)"
+                :reference="toFieldReference(item)"
+                :member-key="slot.slot"
+                :field-key="tagsField"
+                @navigate="navigateTo(toFieldReference(item), tagsField)"
               >
                 {{ referenceDisplayLabel(item) }}
-              </button>
+              </EntryLink>
               <span v-else-if="isRecordTag(item)" class="sdk-object-summary-tag" :data-tone="item.tone ?? 'info'">
                 <component
                   :is="appIcon(item.icon)"
@@ -384,6 +389,32 @@ function navigateToChild(reference: PlatformChildFieldReference, fieldName: stri
               <dt>{{ current.fieldLabels?.[name] ?? name }}</dt>
               <dd :title="fieldTitle(current, name)">
                 <RecordFileList v-if="isRecordFiles(current.fields[name])" :files="current.fields[name].files" />
+                <details v-else-if="isRecordDetails(current.fields[name])" class="sdk-object-summary-details">
+                  <summary class="sdk-object-summary-details-toggle">
+                    <span>{{ current.fields[name].summary }}</span>
+                  </summary>
+                  <div class="sdk-object-summary-details-panel">
+                    <div class="sdk-object-summary-details-toolbar">
+                      <button
+                        type="button"
+                        class="sdk-object-summary-copy-btn"
+                        :class="{ copied: copiedField === name }"
+                        :title="copiedField === name ? t('common.copied') : t('common.copy')"
+                        :aria-label="copiedField === name ? t('common.copied') : t('common.copy')"
+                        @click="void copyFieldValue(name, current.fields[name].content)"
+                      >
+                        <svg v-if="copiedField === name" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polyline points="20 6 9 17 4 12"></polyline>
+                        </svg>
+                        <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                        </svg>
+                      </button>
+                    </div>
+                    <pre class="sdk-object-summary-details-body" :class="{ 'is-mono': current.fields[name].monospace !== false }">{{ current.fields[name].content }}</pre>
+                  </div>
+                </details>
                 <span v-else-if="isCopyableField(name) && resolvedFieldText(current, name) !== ''" class="sdk-object-summary-copyable">
                   <span class="sdk-object-summary-text sdk-object-summary-copyable-value">{{ resolvedFieldText(current, name) }}</span>
                   <button
@@ -432,44 +463,74 @@ function navigateToChild(reference: PlatformChildFieldReference, fieldName: stri
               <dt>{{ current.fieldLabels?.[name] ?? name }}</dt>
               <dd :title="fieldTitle(current, name)">
                 <RecordFileList v-if="isRecordFiles(current.fields[name])" :files="current.fields[name].files" />
-                <button
+                <details v-else-if="isRecordDetails(current.fields[name])" class="sdk-object-summary-details">
+                  <summary class="sdk-object-summary-details-toggle">
+                    <span>{{ current.fields[name].summary }}</span>
+                  </summary>
+                  <div class="sdk-object-summary-details-panel">
+                    <div class="sdk-object-summary-details-toolbar">
+                      <button
+                        type="button"
+                        class="sdk-object-summary-copy-btn"
+                        :class="{ copied: copiedField === name }"
+                        :title="copiedField === name ? t('common.copied') : t('common.copy')"
+                        :aria-label="copiedField === name ? t('common.copied') : t('common.copy')"
+                        @click="void copyFieldValue(name, current.fields[name].content)"
+                      >
+                        <svg v-if="copiedField === name" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polyline points="20 6 9 17 4 12"></polyline>
+                        </svg>
+                        <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                        </svg>
+                      </button>
+                    </div>
+                    <pre class="sdk-object-summary-details-body" :class="{ 'is-mono': current.fields[name].monospace !== false }">{{ current.fields[name].content }}</pre>
+                  </div>
+                </details>
+                <EntryLink
                   v-else-if="isRecordChildReference(current.fields[name])"
-                  type="button"
-                  class="sdk-object-ref-link"
-                  @click="navigateToChild(toChildFieldReference(current.fields[name]!), name)"
+                  :reference="childReferenceTarget(toChildFieldReference(current.fields[name]!))"
+                  :member-key="slot.slot"
+                  :field-key="name"
+                  @navigate="navigateToChild(toChildFieldReference(current.fields[name]!), name)"
                 >
                   <template v-for="(part, index) in textHighlightSegments(childReferenceDisplayLabel(current.fields[name]!), current.highlights?.[name])" :key="index">
                     <mark v-if="part.hit">{{ part.text }}</mark><template v-else>{{ part.text }}</template>
                   </template>
-                </button>
-                <button
+                </EntryLink>
+                <EntryLink
                   v-else-if="isRecordReference(current.fields[name])"
-                  type="button"
-                  class="sdk-object-ref-link"
-                  @click="navigateTo(toFieldReference(current.fields[name]!), name)"
+                  :reference="toFieldReference(current.fields[name]!)"
+                  :member-key="slot.slot"
+                  :field-key="name"
+                  @navigate="navigateTo(toFieldReference(current.fields[name]!), name)"
                 >
                   <template v-for="(part, index) in textHighlightSegments(referenceDisplayLabel(current.fields[name]!), current.highlights?.[name])" :key="index">
                     <mark v-if="part.hit">{{ part.text }}</mark><template v-else>{{ part.text }}</template>
                   </template>
-                </button>
+                </EntryLink>
                 <span v-else-if="recordFieldArrayItems(current, name).length" class="sdk-object-summary-tags">
                   <template v-for="(item, itemIndex) in recordFieldArrayItems(current, name)" :key="itemIndex">
-                    <button
+                    <EntryLink
                       v-if="isRecordChildReference(item)"
-                      type="button"
-                      class="sdk-object-ref-link"
-                      @click="navigateToChild(toChildFieldReference(item), name)"
+                      :reference="childReferenceTarget(toChildFieldReference(item))"
+                      :member-key="slot.slot"
+                      :field-key="name"
+                      @navigate="navigateToChild(toChildFieldReference(item), name)"
                     >
                       {{ childReferenceDisplayLabel(item) }}
-                    </button>
-                    <button
+                    </EntryLink>
+                    <EntryLink
                       v-else-if="isRecordReference(item)"
-                      type="button"
-                      class="sdk-object-ref-link"
-                      @click="navigateTo(toFieldReference(item), name)"
+                      :reference="toFieldReference(item)"
+                      :member-key="slot.slot"
+                      :field-key="name"
+                      @navigate="navigateTo(toFieldReference(item), name)"
                     >
                       {{ referenceDisplayLabel(item) }}
-                    </button>
+                    </EntryLink>
                     <span v-else-if="isRecordTag(item)" class="sdk-object-summary-tag" :data-tone="item.tone ?? 'info'">
                       <component
                         :is="appIcon(item.icon)"
@@ -823,6 +884,47 @@ function navigateToChild(reference: PlatformChildFieldReference, fieldName: stri
 .sdk-object-summary-tag[data-tone="danger"] {
   background: var(--el-color-danger-light-9);
   color: var(--el-color-danger-text);
+}
+.sdk-object-summary-details {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--ui-fill-tertiary, var(--el-fill-color-lighter));
+}
+.sdk-object-summary-details-toggle {
+  cursor: pointer;
+  padding: var(--spacing-xs, 6px) var(--spacing-sm, 10px);
+  color: var(--el-text-color-secondary);
+  font-size: var(--text-xs, 12px);
+  font-weight: var(--font-medium, 500);
+  user-select: none;
+}
+.sdk-object-summary-details-toggle:hover {
+  color: var(--el-text-color-primary);
+}
+.sdk-object-summary-details-panel {
+  position: relative;
+  border-top: 1px solid var(--el-border-color-lighter);
+  padding: var(--spacing-xs, 8px) var(--spacing-sm, 10px);
+}
+.sdk-object-summary-details-toolbar {
+  position: absolute;
+  top: var(--spacing-xs, 6px);
+  right: var(--spacing-xs, 6px);
+}
+.sdk-object-summary-details-body {
+  margin: 0;
+  padding-inline-end: 30px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--text-xs, 12px);
+  line-height: 1.5;
+  color: var(--el-text-color-regular);
+  user-select: text;
+}
+.sdk-object-summary-details-body.is-mono {
+  font-family: var(--font-mono);
 }
 mark {
   background: var(--el-color-warning-light-7);

@@ -30,7 +30,7 @@ import { tForLocale } from "../../i18n";
 import { createLogger } from "../../logging/logger";
 import type { AssistantCredentials } from "../../platform/agent-runtime/runtime";
 import { HttpError } from "../../utils/errors";
-import type { AuthorizationGraphFacts } from "../governance/policy-access";
+import { entryKeyMatchesGrant, isWildcardGrantKey, type AuthorizationGraphFacts } from "../governance/policy-access";
 import type { ProductOwner } from "../product-governance/service-authentication";
 import type { JavaPanelReadResult } from "../product-panels/java-panel-reads";
 import type { DefinitionVisibilityRange } from "../product-panels/access";
@@ -232,7 +232,9 @@ function extractProjectionTargetBindings(projection: RawProductProjection): Extr
     }
   }
 
-  for (const { operation, target } of Object.values(def.operations ?? {})) {
+  for (const binding of Object.values(def.operations ?? {})) {
+    if (!("operation" in binding)) continue;
+    const { operation, target } = binding;
     if (operation.kind === "Action") {
       record({ className: ACTION, primaryKey: operation.id }, { operation: operation.id });
     } else if (operation.kind === "PlatformOperation") {
@@ -393,12 +395,18 @@ async function readDomainSharedProductIds(
   }
   const shared = policyGrants.filter(grant => grant.policyId === domainPolicyId);
   if (kind === "APPLICATION") {
-    const openEntries = new Set(shared.filter(grant => grant.targetKind === "ENTRY" && grant.verb === "ENTER")
-      .map(grant => grant.targetKey));
-    return new Set(entries.filter(entry => openEntries.has(entry.id)).map(entry => entry.applicationId));
+    const openGrantKeys = shared
+      .filter(grant => grant.targetKind === "ENTRY" && grant.verb === "ENTER")
+      .map(grant => grant.targetKey);
+    return new Set(
+      entries
+        .filter(entry => openGrantKeys.some(key => entryKeyMatchesGrant(entry.id, key)))
+        .map(entry => entry.applicationId),
+    );
   }
   const sharedVerb = kind === "ACTION" ? "EXECUTE" : "USE";
-  return new Set(shared.filter(grant => grant.targetKind === kind && grant.verb === sharedVerb)
+  return new Set(shared
+    .filter(grant => grant.targetKind === kind && grant.verb === sharedVerb && !isWildcardGrantKey(kind, grant.targetKey))
     .map(grant => grant.targetKey));
 }
 
@@ -452,7 +460,7 @@ export function evaluatePolicyEntryGrants(
   if (!facts.ok) return { status: facts.status, reason: facts.reason, edges: [] };
   const edges: RawEdgeCandidate[] = [];
   for (const grant of facts.data) {
-    if (grant.targetKind !== "ENTRY") continue;
+    if (grant.targetKind !== "ENTRY" || isWildcardGrantKey("ENTRY", grant.targetKey)) continue;
     const [appId, useId] = grant.targetKey.split("/");
     if (!appId) continue;
     if (!(center.className === PERMISSION_POLICY && center.primaryKey === grant.policyId) &&
@@ -496,7 +504,7 @@ function policyGrantEdges(
   const touches = (ref: PlatformOntologyNodeRef): boolean =>
     ref.className === center.className && ref.primaryKey === center.primaryKey;
   for (const grant of facts.policyGrants) {
-    if (!grant.targetKey || grant.targetKind === "ENTRY") continue;
+    if (!grant.targetKey || grant.targetKind === "ENTRY" || isWildcardGrantKey(grant.targetKind, grant.targetKey)) continue;
     const authorization = policyGrantAuthorization(grant, locale);
     if (grant.targetKind === "ACTION") {
       const policy = from(grant.policyId);
@@ -513,32 +521,6 @@ function policyGrantEdges(
     result.object.push({ from: policy, to: target, authorization });
   }
   return result;
-}
-
-export const policyCreateKindsSchema = z.array(z.object({ policyId: z.string().min(1), targetKind: z.string().min(1) }));
-
-/**
- * The class names one policy may create records of. The grant carries no target id because it allows
- * creating that class, so it is reported on the policy node rather than drawn as an edge.
- */
-function policyCreatableTypes(
-  grants: z.infer<typeof policyCreateKindsSchema>, policyId: string, locale: string | undefined,
-): string[] {
-  const types = new Set<string>();
-  for (const grant of grants) {
-    if (grant.policyId !== policyId) continue;
-    const className = POLICY_OBJECT_KINDS[grant.targetKind];
-    if (!className) continue;
-    types.add(tForLocale(locale, platformObjectTypes[className]!.labelKey!));
-  }
-  return [...types];
-}
-
-export function policyCreationDetail(
-  grants: z.infer<typeof policyCreateKindsSchema>, policyId: string, locale: string | undefined,
-): string | undefined {
-  const creatable = policyCreatableTypes(grants, policyId, locale);
-  if (creatable.length) return `${tForLocale(locale, "panels.platformOntology.policyCreates")}: ${creatable.join("、")}`;
 }
 
 type InstanceMetadata = Partial<Record<"description" | "status" | "version" | "enabled", string | number | boolean>>;
@@ -960,27 +942,20 @@ export function planPlatformOntologyInstanceDirectory(
     }
     case PERMISSION_POLICY: {
       const directory = { type, name: "instanceDirectory", parameters: {} };
-      const createKinds = { type, name: "instanceCreateKinds", parameters: { targetKinds: Object.keys(POLICY_OBJECT_KINDS) } };
       return {
-        facts: [{ call: directory }, { call: createKinds }],
+        facts: [{ call: directory }],
         async read(results) {
           const policies = results
             ? readOntologyOwnerFact(results[0], permissionPolicyDirectorySchema, directory.name)
             : await readers.permissionPolicies();
           if (!policies.ok) return policies;
-          const grants = results
-            ? readOntologyOwnerFact(results[1], policyCreateKindsSchema, createKinds.name)
-            : await readers.policyCreateKinds();
           return {
             ok: true,
-            data: policies.data.map((policy) => {
-              const detail = grants.ok ? policyCreationDetail(grants.data, policy.id, locale) : undefined;
-              return {
-                node: { className: PERMISSION_POLICY, primaryKey: policy.id },
-                label: policy.name,
-                ...(detail && { detail }),
-              };
-            }),
+            data: policies.data.map(policy => ({
+              node: { className: PERMISSION_POLICY, primaryKey: policy.id },
+              label: policy.name,
+            })),
+
           };
         },
       };
@@ -1117,10 +1092,9 @@ export async function readPlatformOntologyCounts(
   const readers = new PlatformOntologyOwnerReaders(owner, credentials);
   const response = await presentPlatformOntologyCounts(types, type => readers.count(type));
 
-  logger.info("platform ontology counts read", {
-    durationMs: Math.round(performance.now() - started),
-    ownerCalls: readers.ownerCallCount,
-  });
+  logger.info(
+    `platform ontology counts read durationMs=${Math.round(performance.now() - started)} ownerCalls=${readers.ownerCallCount}`,
+  );
 
   return response;
 }
@@ -1991,14 +1965,9 @@ export async function readPlatformOntologyNeighbors(
         : { status: relation.status, reason: relation.reason, edges: [] };
     },
   });
-  logger.info("platform ontology neighbors read", {
-    durationMs: Math.round(performance.now() - started),
-    nodeType: input.node.className,
-    relationCount: applicable.length,
-    ownerCalls: readers.ownerCallCount,
-    neighborCount: response.neighbors.length,
-    edgeCount: response.total,
-  });
+  logger.info(
+    `platform ontology neighbors read durationMs=${Math.round(performance.now() - started)} nodeType=${input.node.className} relationCount=${applicable.length} ownerCalls=${readers.ownerCallCount} neighborCount=${response.neighbors.length} edgeCount=${response.total}`,
+  );
   return response;
 }
 

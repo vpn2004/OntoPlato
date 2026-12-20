@@ -4,6 +4,7 @@ import static io.ontomato.dataengine.schedules.ScheduleJson.object;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -12,6 +13,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.UUID;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -21,7 +23,7 @@ class PlatformTaskEventControllerTest {
   void httpEventsUseTheCloudEventIdAsTheirIdempotencyKey() throws Exception {
     var service = mock(PlatformTasks.class);
     UUID eventId = UUID.randomUUID();
-    when(service.event(eq("queue-trigger"), eq(eventId), any(CloudEvent.class), eq("en"), eq(false)))
+    when(service.event(eq("queue-trigger"), any(), eq(eventId), eq("en"), eq(false)))
         .thenReturn(object("id", "scheduled-run"));
     var http = MockMvcBuilders.standaloneSetup(
         new PlatformTaskController(service, mock(io.ontomato.dataengine.service.LangService.class))).build();
@@ -36,15 +38,16 @@ class PlatformTaskEventControllerTest {
         .andExpect(status().isAccepted())
         .andExpect(jsonPath("$.id").value("scheduled-run"));
 
-    verify(service).event(eq("queue-trigger"), eq(eventId),
-        argThat(value -> "o-1".equals(value.data().path("orderId").asText())), eq("en"), eq(false));
+    var payload = ArgumentCaptor.forClass(java.io.InputStream.class);
+    verify(service).event(eq("queue-trigger"), payload.capture(), eq(eventId), eq("en"), eq(false));
+    org.junit.jupiter.api.Assertions.assertEquals("o-1", ScheduleJson.JSON.readTree(payload.getValue()).at("/data/orderId").asText());
   }
 
   @Test
   void httpIngressDoesNotRequireAnExtraIdempotencyHeader() throws Exception {
     var service = mock(PlatformTasks.class);
     UUID eventId = UUID.randomUUID();
-    when(service.event(eq("http-trigger"), eq(eventId), any(CloudEvent.class), eq("en"), eq(false)))
+    when(service.event(eq("http-trigger"), any(), isNull(), eq("en"), eq(false)))
         .thenReturn(object("id", "scheduled-run"));
     var http = MockMvcBuilders.standaloneSetup(
         new PlatformTaskController(service, mock(io.ontomato.dataengine.service.LangService.class))).build();
@@ -57,7 +60,9 @@ class PlatformTaskEventControllerTest {
                 """.formatted(eventId)))
         .andExpect(status().isAccepted());
 
-    verify(service).event(eq("http-trigger"), eq(eventId), any(CloudEvent.class), eq("en"), eq(false));
+    var payload = ArgumentCaptor.forClass(java.io.InputStream.class);
+    verify(service).event(eq("http-trigger"), payload.capture(), isNull(), eq("en"), eq(false));
+    org.junit.jupiter.api.Assertions.assertEquals(eventId.toString(), ScheduleJson.JSON.readTree(payload.getValue()).path("id").asText());
   }
 
   @Test

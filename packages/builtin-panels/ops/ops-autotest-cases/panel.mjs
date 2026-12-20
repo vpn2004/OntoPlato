@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   mountPanel,
   usePanelContext,
@@ -26,11 +26,16 @@ await mountPanel({
     // ---- Import dialog state ----
     const importOpen = ref(false);
     const importName = ref("");
+    const importNameError = ref("");
     const importFormat = ref("auto");
     const importContent = ref("");
     const importFileName = ref("");
     const importError = ref("");
     const importFileInput = ref(null);
+
+    watch(importName, () => {
+      if (importNameError.value) importNameError.value = "";
+    });
 
     const importOp = usePanelOperation("importCaseSet", "import", {
       onSettled(receipt) {
@@ -47,6 +52,7 @@ await mountPanel({
         }
         if (outcome.kind === "success") {
           importOpen.value = false;
+          importNameError.value = "";
           importError.value = "";
           const created = outcome.created;
           const primaryKey = created?.primaryKey
@@ -61,9 +67,27 @@ await mountPanel({
           }
           return;
         }
+        if (outcome.kind === "refusal" && Array.isArray(outcome.errors) && outcome.errors.length > 0) {
+          const nameIssue = outcome.errors.find((issue) => issue.field === "/name");
+          if (nameIssue?.message) {
+            importNameError.value = nameIssue.message;
+            const otherIssue = outcome.errors.find((issue) => issue !== nameIssue && issue.message);
+            importError.value = otherIssue?.message ?? "";
+            return;
+          }
+        }
         importError.value = outcome.message || t("import.failed");
       },
       onError(error) {
+        if (error && error.code === "FIELD_VALIDATION_FAILED" && Array.isArray(error.details)) {
+          const nameIssue = error.details.find((issue) => issue?.field === "/name");
+          if (nameIssue?.message) {
+            importNameError.value = nameIssue.message;
+            const otherIssue = error.details.find((issue) => issue !== nameIssue && issue?.message);
+            importError.value = otherIssue?.message ?? "";
+            return;
+          }
+        }
         importError.value = error instanceof Error ? error.message : t("import.failed");
       },
     });
@@ -76,6 +100,7 @@ await mountPanel({
 
     function openImport() {
       importName.value = "";
+      importNameError.value = "";
       importFormat.value = "auto";
       importContent.value = "";
       importFileName.value = "";
@@ -126,6 +151,7 @@ await mountPanel({
 
     async function submitImport() {
       if (!canSubmitImport.value) return;
+      importNameError.value = "";
       importError.value = "";
       await importOp.run({
         name: importName.value.trim(),
@@ -153,10 +179,6 @@ await mountPanel({
       });
     }
 
-    function onCaseSetSaved() {
-      notify({ kind: "success", text: t("detail.saved") });
-    }
-
     function onDeleteDone(outcome) {
       if (outcome?.kind !== "success") return;
       const handle = instance.forms.handle("caseSetForm");
@@ -164,7 +186,6 @@ await mountPanel({
         void handle.reset({ confirm: false });
       }
       instance.state.setState({ selected: null });
-      notify({ kind: "success", text: t("detail.deleted") });
     }
 
     function focusCaseSetSelector() {
@@ -220,6 +241,7 @@ await mountPanel({
       selectedKey,
       importOpen,
       importName,
+      importNameError,
       importFormat,
       importContent,
       importFileName,
@@ -237,7 +259,6 @@ await mountPanel({
       refresh,
       clearSelection,
       onCreateDone,
-      onCaseSetSaved,
       onDeleteDone,
     };
   },

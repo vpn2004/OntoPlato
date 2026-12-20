@@ -96,7 +96,8 @@ class DataEngineAccessBaselineTest {
             "IdentityPluginAdminController");
     private static final Set<String> SERVICE_CONTROLLERS = Set.of(
             "EntryDependencyController",
-            "KnowledgeSubmissionController", "MetricSettlementController", "ProductSourceFunctionController",
+            "KnowledgeSubmissionController", "MetricSettlementController",
+            "PlatformComponentPackageController", "ProductSourceFunctionController",
             "WorkbenchPanelReadsController");
     private static final Map<String, Set<String>> SERVICE_METHODS = Map.of(
             "AgentExecutionController", Set.of("validate", "prepare", "resolve"),
@@ -157,11 +158,12 @@ class DataEngineAccessBaselineTest {
     }
 
     @Test
-    void theProductRegistersBothBusinessKnowledgeApprovalReads() {
+    void theProductRegistersOnlyBusinessKnowledgeApprovalRefusalsRead() {
         application.run(context -> {
             assertNull(context.getStartupFailure());
             var registry = Set.of(context.getBeanNamesForType(WorkbenchPanelRead.class, true, false));
-            assertTrue(registry.containsAll(Set.of("businessKnowledgePanelApprovalStatuses", "businessKnowledgePanelApprovalRefusals")));
+            assertTrue(registry.contains("businessKnowledgePanelApprovalRefusals"));
+            assertFalse(registry.contains("businessKnowledgePanelApprovalStatuses"));
         });
     }
 
@@ -197,11 +199,17 @@ class DataEngineAccessBaselineTest {
                             for (RequestMethod verb : verbs.isEmpty() ? Set.of(RequestMethod.GET) : verbs) {
                                 String probePath = path.replaceAll("\\{(?:[^{}]|\\{[^{}]*})*}", "ci-sample");
                                 String sso = ssoGate(filter, verb.name(), probePath);
+                                // A file suffix in a path variable must not change whether the sign-in check applies.
+                                if (!probePath.equals(path)) assertEquals(sso,
+                                        ssoGate(filter, verb.name(), probePath.replace("ci-sample", "ci-sample.json")), path);
                                 if (publicQueryPaths.contains(probePath)) {
                                     assertJsonUnauthorized(filter, new MockHttpServletRequest(verb.name(), probePath));
                                     var invalidKey = new MockHttpServletRequest(verb.name(), probePath);
                                     invalidKey.addHeader("X-API-Key", "invalid-assembly-test-key");
                                     assertJsonUnauthorized(filter, invalidKey);
+                                    var shareOnly = new MockHttpServletRequest(verb.name(), probePath);
+                                    shareOnly.addHeader("X-Ontomato-Share", "assembly-test-share");
+                                    assertJsonUnauthorized(filter, shareOnly);
                                 }
                                 var conditions = new StringBuilder();
                                 for (var condition : List.of(mapping.getParamsCondition(), mapping.getHeadersCondition(),
@@ -216,6 +224,14 @@ class DataEngineAccessBaselineTest {
                     }
                     var privateRoute = new MockHttpServletRequest("POST", "/ontology/query/metrics/describe");
                     assertEquals(302, unauthenticatedResponse(filter, privateRoute).getStatus());
+                    var ordinaryLogin = new MockHttpServletRequest("GET", "/platform/applications/resolve-entry");
+                    ordinaryLogin.addHeader("X-Ontomato-Share", "assembly-test-share");
+                    ordinaryLogin.addHeader("X-Requested-With", "XMLHttpRequest");
+                    assertJsonUnauthorized(filter, ordinaryLogin);
+                    for (String suffix : List.of(".json", ".js", ".html", ".txt", ".xml", ".png")) {
+                        var suffixed = new MockHttpServletRequest("POST", "/ontology/query/metrics/describe" + suffix);
+                        assertEquals(302, unauthenticatedResponse(filter, suffixed).getStatus(), suffix);
+                    }
 
                     var staticMapping = context.getBean("resourceHandlerMapping", HandlerMapping.class);
                     for (String path : publicFiles()) {
@@ -297,9 +313,9 @@ class DataEngineAccessBaselineTest {
         String controller = handler.getBeanType().getSimpleName();
         String method = handler.getMethod().getName();
         var operation = handler.getMethodAnnotation(ManagementEndpoint.class);
-        if (operation != null) {
+        if (operation != null && operation.enforced()) {
             return (operation.systemAdministrator() ? "super-admin-or-domain-operation:" : "domain-operation:")
-                    + operation.value();
+                    + String.join(",", operation.value());
         }
         assertTrue(handler.hasMethodAnnotation(Owned.class) || handler.getBeanType().isAnnotationPresent(Owned.class),
                 () -> "No access rule for " + handler);
@@ -318,6 +334,9 @@ class DataEngineAccessBaselineTest {
         if ("PraxisStepCredentialController".equals(controller)) {
             return "register".equals(method) ? "praxis-service-token-and-user" : "praxis-service-token";
         }
+        if ("PraxisWorkflowController".equals(controller)) {
+            return "praxis-service-token";
+        }
         if ("InternalDomainController".equals(controller)) {
             return "service-token-or-praxis-service-token";
         }
@@ -328,16 +347,38 @@ class DataEngineAccessBaselineTest {
                 default -> "service-token";
             };
         }
+        if ("WorkbenchPanelReadsController".equals(controller)
+                || ("ObjectAuthorizationController".equals(controller) && "decideBatch".equals(method))
+                || ("DomainComponentPackageController".equals(controller) && Set.of("resolve", "asset").contains(method))) {
+            return "service-token-and-user-or-share";
+        }
         if ("ObjectAuthorizationController".equals(controller) || "WorkbenchManagementController".equals(controller)
+                || "DomainComponentPackageController".equals(controller)
                 || ("ApplicationController".equals(controller)
-                    && Set.of("registeredEntry", "prepareSourcePublication", "publishValidatedSource", "candidateEntryResolution",
+                    && Set.of("registeredEntry", "relocateSource", "prepareSourcePublication", "publishValidatedSource", "candidateEntryResolution",
                         "preparePanelOperation", "commitPanelOperation").contains(method))
                 || ("AuthorizationPolicyGovernanceController".equals(controller)
                     && SERVICE_METHODS.get(controller).contains(method))) {
             return "service-token-and-user";
         }
+        if ("ApplicationShareLinksController".equals(controller)) {
+            return switch (method) {
+                case "access" -> "service-token-and-share";
+                case "revokeFromPanel" -> "service-token-and-user";
+                default -> "login";
+            };
+        }
         if (SERVICE_CONTROLLERS.contains(controller) || SERVICE_METHODS.getOrDefault(controller, Set.of()).contains(method)) {
             return "service-token";
+        }
+        if ("OntologyQueryController".equals(controller) && "vectorAttachment".equals(method)) {
+            return "python-execution-grant:read/write/trial+DETAIL+row+current-scope-attachment";
+        }
+        if ("MarketInstallationController".equals(controller) && "upgradeInventory".equals(method)) {
+            return "service-token-and-user:super-admin-all-or-domain-market.read+no-preview+no-agent+credential-scope-only";
+        }
+        if ("MarketInstallationController".equals(controller) && "executionEngineUsage".equals(method)) {
+            return "service-token-and-user:super-admin-only+no-preview+no-agent";
         }
         if ("OntologyRetrievalController".equals(controller) && "runtimeContext".equals(method)) {
             return "query-grant";

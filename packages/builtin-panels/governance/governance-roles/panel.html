@@ -95,9 +95,16 @@
 <div id="app" class="roles-page sdk-table-page">
   <page-header :title="t('panel.name')">
     <template #actions>
-      <sdk-button type="primary" data-test="create-role-btn" @click="openCreateDialog">
+      <operation-button
+        operation="createRoleForm.save"
+        trigger-only
+        type="primary"
+        tooltip-placement="bottom"
+        data-test="create-role-btn"
+        @trigger="openCreateDialog"
+      >
         {{ t('roles.create') }}
-      </sdk-button>
+      </operation-button>
     </template>
   </page-header>
 

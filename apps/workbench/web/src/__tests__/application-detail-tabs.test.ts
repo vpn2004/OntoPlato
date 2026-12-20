@@ -1,3 +1,4 @@
+import { productProjectionSchema } from "@ontomato/contracts/product-panels";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineComponent, h } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
@@ -56,8 +57,8 @@ const objectTypes = Object.fromEntries(
     platformTypeTableEntrySchema.parse({
       ...entry,
       operations: entry.operations?.map((id) => {
-        const form = id.endsWith(".save") || id.endsWith(".create");
-        const untargeted = id === "permissionPolicies.changeObjectPermission";
+        const form = id.endsWith(".save") || id.endsWith(".create") || id === "applications.publishBuilderSource";
+        const untargeted = id === "permissionPolicies.changeObjectPermission" || id === "objectCoauthors.update";
         return {
           id,
           kind: form ? "form.save" : "action",
@@ -90,7 +91,7 @@ const members = Object.fromEntries(
       typeTable: { objectTypes },
       components: catalogue,
     });
-    projections.set(definition.id!, {
+    projections.set(definition.id!, productProjectionSchema.parse({
       ...projection,
       id: definition.id!,
       name,
@@ -102,7 +103,7 @@ const members = Object.fromEntries(
       revision: 1,
       createdAt: "2026-11-24T00:00:00Z",
       updatedAt: "2026-11-24T00:00:00Z",
-    });
+    }));
     return [name, { ...placement, target: { projectionId: definition.id! } }];
   }),
 );
@@ -147,9 +148,18 @@ function entryFormDescription(entryId: string) {
         control: { kind: "text" },
         valueSchema: { type: "string" },
       },
+      {
+        path: "/panelId",
+        label: "Panel",
+        required: true,
+        readOnly: false,
+        control: { kind: "reference", objectType: "platform:ProductPanel", multiple: false },
+        valueSchema: { type: "string" },
+      },
     ],
     values: {
       label: entryId === "__new__" ? "" : `Entry ${entryId}`,
+      panelId: entryId === "__new__" ? "" : "panel-home",
     },
     errors: [],
     revision: 1,
@@ -310,6 +320,18 @@ function mountApplicationDetail(options: {
       if (member === "entryForm" && body.dataName === "form") {
         const entryId = String(body.inputs.entryId ?? "");
         return Response.json({ status: "ready", value: entryFormDescription(entryId) });
+      }
+      if (member === "entryPanelPicker" && body.dataName === "options") {
+        return Response.json({
+          status: "ready",
+          value: {
+            options: [
+              { primaryKey: "panel-home", value: "panel-home", label: "Home panel" },
+              { primaryKey: "panel-orders", value: "panel-orders", label: "Orders panel" },
+            ],
+            total: 2,
+          },
+        });
       }
       if (member === "save" && body.dataName === "form") {
         return Response.json({ status: "ready", value: entryFormDescription("identity") });
@@ -505,6 +527,76 @@ describe("application-detail tab mount retention and dialog/permission unmountin
         ok: false,
         reason: "action_not_found",
       });
+    } finally {
+      mounted.app.unmount();
+    }
+  });
+
+  it("opens Add Entry in create mode with ReferencePicker for /panelId and never shows modified counter (#166 / R57)", async () => {
+    const harness = mountApplicationDetail({
+      initialState: { selected: appRef("app-1"), tab: "entries" },
+      canMaintain: true,
+      canEditEntries: true,
+    });
+    const mounted = await harness.open();
+    try {
+      await waitFor(
+        () =>
+          mounted.element.querySelector('[data-tab="entries"]')?.textContent?.includes("Home") === true
+          && harness.controller() !== null,
+        "entries tab ready",
+      );
+
+      // 1. Click "Add entry" -> opens dialog with editingEntryId = "__new__" in create mode.
+      const addBtn = [...mounted.element.querySelectorAll<HTMLButtonElement>(".apps-table-bar-actions button")]
+        .find((btn) => btn.textContent?.includes("Add entry"));
+      expect(addBtn).toBeDefined();
+      addBtn!.click();
+
+      await waitFor(
+        () =>
+          document.body.querySelector('.el-dialog [data-field="/panelId"] .sdk-reference-picker-select') !== null
+          && harness.reads.some((r) => r.memberPath[0]?.member === "entryPanelPicker" && r.dataName === "options"),
+        "entryPanelPicker ReferencePicker mounted and loaded panel options",
+      );
+
+      // Create mode shows Cancel + Create buttons immediately and omits "N changes" counter even after filling fields.
+      const actionTexts = () => [...document.body.querySelectorAll<HTMLButtonElement>(".el-dialog .sdk-owner-form-actions button")]
+        .map((btn) => btn.textContent?.trim());
+      expect(actionTexts()).toEqual(["Cancel", "Create"]);
+      expect(document.body.querySelector(".el-dialog .sdk-owner-form-unsaved")).toBeNull();
+
+      const filled = await harness.controller()!.fillForm!({
+        member: "entryForm",
+        values: { "/label": "Orders", "/panelId": "panel-orders" },
+      });
+      expect(filled).toMatchObject({ ok: true, filledFields: ["/label", "/panelId"] });
+
+      await waitFor(
+        () => document.body.querySelector<HTMLInputElement>('.el-dialog [data-field="/label"] input')?.value === "Orders",
+        "create form values updated",
+      );
+      expect(document.body.querySelector(".el-dialog .sdk-owner-form-unsaved")).toBeNull();
+      expect(actionTexts()).toEqual(["Cancel", "Create"]);
+
+      // 2. Switch to editing an existing entry -> opens in edit mode with Discard/Save + modified counter once edited.
+      harness.controller()!.applyState({ editingEntryId: null });
+      await waitFor(() => document.body.querySelector(".el-dialog .sdk-owner-form") === null, "dialog closed");
+
+      harness.controller()!.applyState({ editingEntryId: "e-1" });
+      await waitFor(
+        () => document.body.querySelector('.el-dialog [data-field="/panelId"] .sdk-reference-picker-select') !== null,
+        "edit entry dialog mounted with ReferencePicker",
+      );
+      await harness.controller()!.fillForm!({
+        member: "entryForm",
+        values: { "/label": "Home edited" },
+      });
+      await waitFor(
+        () => document.body.querySelector(".el-dialog .sdk-owner-form-unsaved") !== null,
+        "edit form shows modified counter",
+      );
+      expect(actionTexts()).toEqual(["Discard", "Save"]);
     } finally {
       mounted.app.unmount();
     }

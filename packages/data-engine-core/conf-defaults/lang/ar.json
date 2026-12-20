@@ -1,5 +1,25 @@
 [
   {
+    "key": "Episteme.errors.EPISTEME_DOCUMENT_DELETED",
+    "value": "The document was deleted. Restore it from the recycle bin first"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_DOCUMENT_PROCESSING",
+    "value": "Document processing is still running. Wait for completion or cancel the task before retrying"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_TASK_STATUS_UNAVAILABLE",
+    "value": "Cannot verify document task status. Deletion is blocked; try again later"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_DEFAULT_SPACE_PROTECTED",
+    "value": "لا يمكن حذف قاعدة المعرفة الشخصية الافتراضية"
+  },
+  {
+    "key": "Episteme.errors.EPISTEME_SPACE_REVISION_CHANGED",
+    "value": "تم تحديث مساحة المعرفة. حدّث الصفحة وحاول مرة أخرى"
+  },
+  {
     "key": "panels.modelSettings.modelCount",
     "value": "{count} نماذج"
   },
@@ -63,6 +83,7 @@
     "key": "panels.modelSettings.types.embedding",
     "value": "تضمين"
   },
+  { "key": "panels.modelSettings.types.rerank", "value": "إعادة الترتيب" },
   {
     "key": "panels.modelSettings.tags.defaultChat",
     "value": "المحادثة الافتراضي"
@@ -124,14 +145,6 @@
     "value": "الدور الافتراضي"
   },
   {
-    "key": "panels.agentDefinition.actionCreationName",
-    "value": "إنشاء Action بالمحادثة"
-  },
-  {
-    "key": "panels.agentDefinition.actionName",
-    "value": "توليد شيفرة Action"
-  },
-  {
     "key": "panels.agentDefinition.retrievalName",
     "value": "استرجاع البيانات"
   },
@@ -146,10 +159,6 @@
   {
     "key": "panels.modelSettings.usage.followLevelUnavailable",
     "value": "اتباع الافتراضي للنطاق يأخذ مستوى الاستدلال الخاص به أيضًا. اختر نموذجًا لتعيين مستوى."
-  },
-  {
-    "key": "panels.modelSettings.usage.sections.ontologyAgents",
-    "value": "وكلاء خدمة الأنطولوجيا"
   },
   {
     "key": "panels.modelSettings.reasoning.default",
@@ -207,6 +216,7 @@
     "key": "panels.modelSettings.specs.dimensions",
     "value": "{n} بُعد"
   },
+  { "key": "panels.modelSettings.specs.rerank", "value": "نموذج إعادة الترتيب" },
   {
     "key": "panels.modelSettings.usages.where",
     "value": "مُستخدم بواسطة"
@@ -250,6 +260,14 @@
   {
     "key": "panels.modelSettings.usage.followDefaultCurrent",
     "value": "اتباع الافتراضي للنطاق ({name} · {level})"
+  },
+  {
+    "key": "panels.modelSettings.usage.followDefaultUnset",
+    "value": "اتباع الافتراضي للنطاق (لم يتم تعيين نموذج افتراضي)"
+  },
+  {
+    "key": "panels.modelSettings.usage.followDefaultUnsetHint",
+    "value": "لم يتم تعيين نموذج افتراضي لهذا النطاق. قم بإعداده في «إعدادات النظام ← النماذج»، أو اختر نموذجًا محددًا هنا."
   },
   {
     "key": "panels.modelSettings.usage.followDefaultLevel",
@@ -505,7 +523,7 @@
   },
   {
     "key": "panels.objectDetail.classTableNotFound",
-    "value": "الجدول أو العرض المقابل لنوع الكائن هذا غير موجود في مصدر البيانات."
+    "value": "الجدول الفعلي أو العرض المقابل لنوع الكائن هذا غير موجود في مصدر البيانات بعد. يرجى إنشاء الجدول الفعلي في مصدر البيانات، أو ربط نوع الكائن هذا بجدول أو عرض موجود."
   },
   {
     "key": "panels.objectDetail.classColumnNotFound",
@@ -525,7 +543,7 @@
   },
   {
     "key": "panels.objectDetail.classForbidden",
-    "value": "ليس لديك إذن لقراءة نوع الكائن هذا."
+    "value": "ليس لديك صلاحية بيانات الأعمال لنوع الكائن هذا. يرجى التواصل مع المسؤول لمنح الإذن في سياسة بيانات الأعمال."
   },
   {
     "key": "panels.objectDetail.classReadFailed",
@@ -713,7 +731,7 @@
   },
   {
     "key": "Data.dataPermission.noPermission",
-    "value": "ليس لديك صلاحية الوصول إلى البيانات"
+    "value": "ليس لديك صلاحية بيانات الأعمال لنوع الكائن هذا. يرجى التواصل مع المسؤول لمنح الإذن في سياسة بيانات الأعمال."
   },
   {
     "key": "Data.object.notExist",
@@ -1110,6 +1128,14 @@
   {
     "key": "Action.notFound",
     "value": "الإجراء غير موجود"
+  },
+  {
+    "key": "Action.fileTooLarge",
+    "value": "يتجاوز الملف المرفوع الحد الأقصى البالغ {0} ميغابايت"
+  },
+  {
+    "key": "Action.filesTotalTooLarge",
+    "value": "يتجاوز الحجم الإجمالي للملفات المرفوعة الحد الأقصى البالغ {0} ميغابايت"
   },
   {
     "key": "Action.cannotModifySystem",
@@ -1720,6 +1746,14 @@
     "value": "مصفوفة أوقات"
   },
   {
+    "key": "PanelForm.parameter.type.object",
+    "value": "كائن"
+  },
+  {
+    "key": "PanelForm.parameter.type.objectArray",
+    "value": "مصفوفة كائنات"
+  },
+  {
     "key": "PanelForm.parameter.type.file",
     "value": "ملف"
   },
@@ -1860,14 +1894,6 @@
     "value": "مراجعة معرفة الأعمال وحفظ التوصيات"
   },
   {
-    "key": "OntologyAgent.action.name",
-    "value": "إنشاء إجراء"
-  },
-  {
-    "key": "OntologyAgent.action.description",
-    "value": "صِف في المحادثة إجراءً يغيّر البيانات، وسيعدّه الوكيل ويختبره"
-  },
-  {
     "key": "OntologyAgent.useDenied",
     "value": "لا يملك الحساب الحالي صلاحية استخدام {agent}. يرجى التواصل مع المسؤول."
   },
@@ -1961,7 +1987,7 @@
   },
   {
     "key": "Admin.form.fromclass",
-    "value": "نوع المصدر"
+    "value": "الكائن المصدر"
   },
   {
     "key": "Admin.form.fromField",
@@ -1969,7 +1995,7 @@
   },
   {
     "key": "Admin.form.toclass",
-    "value": "نوع الهدف"
+    "value": "الكائن المستهدف"
   },
   {
     "key": "Admin.form.toField",
@@ -2228,6 +2254,10 @@
     "value": "الكل"
   },
   {
+    "key": "platformSchedules.targetKind.agent",
+    "value": "وكيل"
+  },
+  {
     "key": "platformSchedules.targetKind.application",
     "value": "تطبيق"
   },
@@ -2254,6 +2284,14 @@
   {
     "key": "platformSchedules.frequency.belowMinimum",
     "value": "يجب أن يكون الرقم أكبر من أو يساوي {limit}"
+  },
+  {
+    "key": "platformSchedules.publicEvent.rateLimited",
+    "value": "يقبل مشغّل المهام هذا {limit} حدثًا كحد أقصى في الدقيقة. حاول مرة أخرى لاحقًا."
+  },
+  {
+    "key": "platformSchedules.publicEvent.tooLarge",
+    "value": "الحدث كبير جدًا. يجب ألا يتجاوز حجم الأحداث المرسلة دون تسجيل الدخول {limit} كيلوبايت."
   },
   {
     "key": "Trigger.effect.unsupported",
@@ -2817,7 +2855,7 @@
   },
   {
     "key": "Episteme.errors.EPISTEME_FILE_TOO_LARGE",
-    "value": "يتجاوز حجم الملف الحد الأقصى البالغ 48 ميجابايت"
+    "value": "يتجاوز حجم الملف الحد الأقصى البالغ 256 ميجابايت"
   },
   {
     "key": "Episteme.errors.EPISTEME_INVALID_DATE_RANGE",
@@ -2890,5 +2928,86 @@
   {
     "key": "CoreAssetReferences.objectDetailLabel",
     "value": "إعداد تفاصيل الكائن · {panel}"
-  }
+  },
+  {
+    "key": "PanelForm.error.valueTooLong",
+    "value": "يجب ألا يتجاوز {max} حرفًا."
+  },
+  {
+    "key": "PanelForm.error.parameterType.unsupported",
+    "value": "نوع المعامل غير مدعوم."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.required",
+    "value": "قيمة المعامل مطلوبة."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.string",
+    "value": "يجب أن تكون نصًا."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.number",
+    "value": "يجب أن تكون رقمًا."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.time",
+    "value": "يجب أن تكون نص وقت."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.stringArray",
+    "value": "يجب أن تكون مصفوفة نصوص."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.numberArray",
+    "value": "يجب أن تكون مصفوفة أرقام."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.timeArray",
+    "value": "يجب أن تكون مصفوفة أوقات."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.object",
+    "value": "يجب أن تكون كائن JSON."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.objectArray",
+    "value": "يجب أن تكون مصفوفة JSON من الكائنات."
+  },
+  {
+    "key": "PanelForm.error.parameterValue.file",
+    "value": "يجب أن تكون كائن ملف."
+  },
+  {
+    "key": "Action.trialMissingSampleData",
+    "value": "تفتقر البيئة المعزولة إلى بيانات عينة لنوع الكائن «{0}». وسّع «بيانات عينة مخصصة (JSON)» في نموذج التجربة لإضافة بضعة سجلات تجريبية ثم أعد المحاولة."
+  },
+  {
+    "key": "Action.trialMissingSampleDataGeneric",
+    "value": "تفتقر البيئة المعزولة إلى بيانات عينة للكائنات التي يصل إليها هذا الإجراء. وسّع «بيانات عينة مخصصة (JSON)» في نموذج التجربة لإضافة سجلات تجريبية ثم أعد المحاولة."
+  },
+  {
+    "key": "panels.action.trial.fields.output",
+    "value": "نتيجة التنفيذ"
+  },
+  {
+    "key": "panels.action.trial.fields.technicalDetail",
+    "value": "التفاصيل التقنية"
+  },
+  {
+    "key": "panels.action.trial.completedNoOutput",
+    "value": "اكتمل تنفيذ الإجراء دون قيمة إرجاع إضافية."
+  },
+  {
+    "key": "panels.action.trial.outputRowCount",
+    "value": "تم إرجاع {0} عنصر (وسّع التفاصيل التقنية لعرض المحتوى الكامل)."
+  },
+  {
+    "key": "panels.action.trial.executionFailed",
+    "value": "فشل تنفيذ التجربة في البيئة المعزولة (الرمز: ACTION_TRIAL_EXECUTION_FAILED). وسّع التفاصيل التقنية أدناه لعرض الخطأ الأصلي."
+  },
+  {
+    "key": "panels.action.trial.technicalDetailToggle",
+    "value": "عرض التفاصيل التقنية الأولية"
+  },
+  {"key": "Episteme.errors.EPISTEME_DOCUMENT_OFFLINE", "value": "This document is offline. Explicitly put it online before publishing or uploading a new version."}
 ]

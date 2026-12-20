@@ -1,0 +1,243 @@
+import {
+  createPlatformErrorBody,
+  defaultPlatformErrorCodeForStatus,
+  errorBodyParamsSchema,
+  isLikelyTechnicalPlatformErrorText,
+  parsePlatformErrorBody,
+  platformErrorBodyFromPayload,
+  platformFieldErrorSchema,
+  type ErrorBodyParams,
+  type PlatformErrorBody,
+  type PlatformFieldError,
+} from "@ontomato/contracts/error-body";
+import { getServiceLogContext } from "@ontomato/service-logging";
+import { DatabaseError as PgDatabaseError } from "pg";
+import { ZodError, type ZodIssue } from "zod";
+import { getRequestId } from "../logging/log-context";
+import { HttpError } from "./errors";
+
+export type UpstreamErrorSource = "java" | "praxis" | "workbench";
+
+export interface NormalizeErrorOptions {
+  status?: number;
+  correlationId?: string;
+  source?: UpstreamErrorSource;
+  /** When true, forces the message into `detail` and omits `message` (tier-3 fallback). */
+  treatAsTechnical?: boolean;
+}
+
+const PG_SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
+
+/**
+ * Type-based check for Workbench's own PostgreSQL (`pg`) driver exceptions (walking the `cause` chain).
+ * Java owns redaction of its JDBC/DataAccess exceptions before they reach Workbench.
+ */
+export function isPgDatabaseError(error: unknown): boolean {
+  const visited = new Set<unknown>();
+  let current: unknown = error;
+  while (current && typeof current === "object" && !visited.has(current)) {
+    visited.add(current);
+    if (current instanceof PgDatabaseError) return true;
+    if (current instanceof Error) {
+      const candidate = current as Error & Record<string, unknown>;
+      if (
+        typeof candidate.code === "string" &&
+        PG_SQLSTATE_PATTERN.test(candidate.code) &&
+        typeof candidate.severity === "string" &&
+        (typeof candidate.routine === "string" ||
+          typeof candidate.schema === "string" ||
+          typeof candidate.table === "string" ||
+          typeof candidate.column === "string" ||
+          typeof candidate.constraint === "string" ||
+          typeof candidate.file === "string" ||
+          typeof candidate.position === "string")
+      ) {
+        return true;
+      }
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+/** Maps a Zod validation issue into the unified `PlatformFieldError` shape. */
+export function zodIssuesToFieldErrors(issues: readonly ZodIssue[]): PlatformFieldError[] {
+  return issues.map((issue) => ({
+    field: issue.path.length > 0 ? issue.path.join(".") : "/",
+    code: issue.code,
+    ...(issue.message.trim() ? { message: issue.message.trim() } : {}),
+  }));
+}
+
+/** Maps an HTTP status code to a stable machine-readable fallback code. */
+export function defaultCodeForStatus(status: number, source?: UpstreamErrorSource): string {
+  if ((status === 502 || status === 503 || status === 504) && source === "praxis") return "PRAXIS_UNAVAILABLE";
+  return defaultPlatformErrorCodeForStatus(status);
+}
+
+function activeCorrelationId(explicit?: string): string | undefined {
+  const candidates = [explicit, getRequestId(), getServiceLogContext().correlationId];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+  }
+  return undefined;
+}
+
+function asNonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function asParams(value: unknown): ErrorBodyParams | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const parsed = errorBodyParamsSchema.safeParse(value);
+  return parsed.success && Object.keys(parsed.data).length > 0 ? parsed.data : undefined;
+}
+
+function asFieldErrors(value: unknown): PlatformFieldError[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const parsed: PlatformFieldError[] = [];
+  for (const item of value) {
+    const checked = platformFieldErrorSchema.safeParse(item);
+    if (checked.success) parsed.push(checked.data);
+  }
+  return parsed.length > 0 ? parsed : undefined;
+}
+
+function shouldDemoteToDetail(text: string | undefined, status: number, treatAsTechnical?: boolean): boolean {
+  if (!text) return false;
+  if (treatAsTechnical) return true;
+  if (status >= 500) return true;
+  return isLikelyTechnicalPlatformErrorText(text);
+}
+
+/**
+ * Normalizes any Java DataEngine, Praxis, Zod, HttpError, `pg.DatabaseError`, or raw Error payload
+ * into the unified `@ontomato/contracts/error-body` contract at the Workbench boundary.
+ */
+export function normalizeErrorBody(input: unknown, options: NormalizeErrorOptions = {}): PlatformErrorBody {
+  const status =
+    options.status ??
+    (input instanceof HttpError
+      ? input.status
+      : input instanceof ZodError
+        ? 400
+        : typeof (input as { status?: unknown } | null)?.status === "number"
+          ? ((input as { status: number }).status)
+          : 500);
+  const correlationId = activeCorrelationId(
+    (input && typeof input === "object" ? asNonEmptyString((input as Record<string, unknown>).correlationId) : undefined) ??
+      options.correlationId,
+  );
+
+  // Redact Workbench's own PostgreSQL driver errors before any text can reach `message` or `detail`.
+  if (isPgDatabaseError(input)) {
+    return createPlatformErrorBody({
+      code: "DATABASE_ERROR",
+      correlationId,
+    });
+  }
+
+  // Already conforms to the unified contract: the contracts package owns the one classification rule for
+  // whether its explicit message stays owner-facing or demotes into detail.
+  if (parsePlatformErrorBody(input)) {
+    return platformErrorBodyFromPayload(input, {
+      status,
+      correlationId,
+      treatAsTechnical: options.treatAsTechnical,
+    });
+  }
+
+  if (input instanceof ZodError) {
+    return createPlatformErrorBody({
+      code: "VALIDATION_ERROR",
+      correlationId,
+      fieldErrors: zodIssuesToFieldErrors(input.issues),
+    });
+  }
+
+  if (input instanceof HttpError) {
+    const attached = parsePlatformErrorBody((input as { problem?: unknown }).problem);
+    if (attached) {
+      return normalizeErrorBody(attached, { ...options, status, correlationId });
+    }
+    const code = input.code?.trim() || defaultCodeForStatus(status, options.source);
+    const demote = shouldDemoteToDetail(input.message, status, options.treatAsTechnical);
+    const extraDetail =
+      asNonEmptyString(input.technicalDetail) ??
+      (typeof input.details === "string"
+        ? input.details
+        : input.details && typeof input.details === "object" && "detail" in input.details
+          ? asNonEmptyString((input.details as Record<string, unknown>).detail)
+          : undefined);
+    const params =
+      input.params ??
+      (input.details && typeof input.details === "object" && "params" in input.details
+        ? asParams((input.details as Record<string, unknown>).params)
+        : undefined);
+    const fieldErrors = input.fieldErrors ?? asFieldErrors(input.details);
+    return createPlatformErrorBody({
+      code,
+      message: demote ? undefined : input.message,
+      params,
+      correlationId,
+      detail: extraDetail ?? (demote ? input.message : undefined),
+      fieldErrors,
+    });
+  }
+
+  if (input instanceof Error) {
+    const code =
+      asNonEmptyString((input as { code?: unknown }).code) ?? defaultCodeForStatus(status, options.source);
+    const demote = shouldDemoteToDetail(input.message, status, options.treatAsTechnical);
+    return createPlatformErrorBody({
+      code,
+      message: demote ? undefined : input.message,
+      correlationId,
+      detail: demote ? input.message : undefined,
+    });
+  }
+
+  return platformErrorBodyFromPayload(input, {
+    status,
+    correlationId,
+    code: defaultCodeForStatus(status, options.source),
+    treatAsTechnical: options.treatAsTechnical,
+  });
+}
+
+/**
+ * Reads a non-2xx upstream Response (Java DataEngine or Praxis) and converts it into a unified
+ * `PlatformErrorBody`, preserving reader-facing messages and moving raw/5xx diagnostics into `detail`.
+ */
+export async function normalizeUpstreamErrorResponse(
+  upstreamRes: globalThis.Response,
+  options: Omit<NormalizeErrorOptions, "status"> = {},
+): Promise<PlatformErrorBody> {
+  const status = upstreamRes.status;
+  const headerCorrelation =
+    upstreamRes.headers.get("x-correlation-id") ?? upstreamRes.headers.get("x-request-id") ?? undefined;
+  const contentType = (upstreamRes.headers.get("content-type") || "").toLowerCase();
+  const text = (await upstreamRes.text()).trim();
+  let unusableJson = false;
+  if (contentType.includes("json") || text.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return normalizeErrorBody(parsed, {
+          ...options,
+          status,
+          correlationId: options.correlationId ?? headerCorrelation,
+        });
+      }
+      unusableJson = true;
+    } catch {
+      unusableJson = true;
+    }
+  }
+  return normalizeErrorBody(text || `HTTP ${status}`, {
+    ...options,
+    status,
+    correlationId: options.correlationId ?? headerCorrelation,
+    treatAsTechnical: unusableJson || status >= 500 || isLikelyTechnicalPlatformErrorText(text) || text.startsWith("<"),
+  });
+}

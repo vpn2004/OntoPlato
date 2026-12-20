@@ -1,4 +1,4 @@
-import { workbenchManagement } from "@ontomato/contracts/workbench-management";
+import { workbenchManagement, workbenchRoutePath } from "@ontomato/contracts/workbench-management";
 import { assertManagement, requireManagement } from "../../../identity/management";
 import type {
   TestCase,
@@ -23,15 +23,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { type NextFunction, Request, Response, Router } from "express";
 
-import { t } from "../../../i18n";
+import { resolveLocale, t } from "../../../i18n";
 import { createLogger } from "../../../logging/logger";
-import { sendError } from "../../../utils/http-error-response";
+import { HttpError } from "../../../utils/errors";
+import { sendError, sendProblem } from "../../../utils/http-error-response";
+import { getLocaleFromRequest } from "../../../utils/request";
 import {
+  caseSetImportProblem,
   createEmptyCaseSet,
   deleteCaseSet,
   ensureUniqueCaseIds,
   getCaseSet,
   importCaseSet,
+  InvalidCaseSetImport,
   isEmptyCasePayload,
   listCaseSets,
   updateCaseSet,
@@ -88,7 +92,7 @@ function requireOwnedRun(req: Request, res: Response, next: NextFunction): void 
   const runId = req.params.id ?? req.params.runId;
   const meta = active?.runId === runId ? active : loadRunMeta(runId);
   if (!domainId || meta?.domainId !== domainId) {
-    res.status(404).json({ success: false, error: "Run not found" });
+    sendError(res, new HttpError(404, "Run not found"));
     return;
   }
   next();
@@ -104,7 +108,7 @@ router.use("/runs/:runId/cases/:caseId/artifacts", readRun, requireOwnedRun, cas
 /** Case sets belong to one business domain; every case-set route needs a verified domain. */
 router.use("/case-sets", (req: Request, res: Response, next) => {
   if (!(req as AuthenticatedRequest).domainId) {
-    res.status(403).json({ success: false, error: "A business domain is required" });
+    sendError(res, new HttpError(403, "A business domain is required"));
     return;
   }
   next();
@@ -113,14 +117,13 @@ router.use("/case-sets", (req: Request, res: Response, next) => {
 /**
  * GET /case-sets - List all case sets (without full case arrays).
  */
-router.get("/case-sets", requireManagement(workbenchManagement.opsCaseSetsRead), (req: Request, res: Response<HttpResponse<CaseSetListItem[]>>) => {
+router.get(workbenchRoutePath(workbenchManagement.opsCaseSetsRead.routes.list, "/api/observe/autotest"), requireManagement(workbenchManagement.opsCaseSetsRead), (req: Request, res: Response<HttpResponse<CaseSetListItem[]>>) => {
   try {
     const sets = listCaseSets(requireDomainId(req as AuthenticatedRequest));
     res.json({ success: true, data: sets });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    logger.error("Failed to list case sets", { error: msg });
-    res.status(500).json({ success: false, error: msg });
+    logger.error("Failed to list case sets", error instanceof Error ? error : new Error(String(error)));
+    sendError(res, error, 500);
   }
 });
 
@@ -130,7 +133,7 @@ router.get("/case-sets", requireManagement(workbenchManagement.opsCaseSetsRead),
  * Body: { name: string, cases: [...] }
  *   or: { name: string, payload: [...] }  (legacy array import)
  */
-router.post("/case-sets", requireManagement(req =>
+router.post(workbenchRoutePath(workbenchManagement.opsCaseSetsCreate.routes.write, "/api/observe/autotest"), requireManagement(req =>
   isEmptyCasePayload(req.body?.cases ?? req.body?.payload)
     ? workbenchManagement.opsCaseSetsCreate : workbenchManagement.opsCaseSetsImport), (req: Request, res: Response<HttpResponse<CaseSetImportResult>>) => {
   try {
@@ -141,7 +144,7 @@ router.post("/case-sets", requireManagement(req =>
     };
 
     if (!name || typeof name !== "string" || !name.trim()) {
-      res.status(400).json({ success: false, error: "name is required" });
+      sendError(res, new HttpError(400, "name is required"));
       return;
     }
 
@@ -152,7 +155,7 @@ router.post("/case-sets", requireManagement(req =>
     // path treats "no cases" as a valid new empty set.
     if (isEmptyCasePayload(data)) {
       const caseSet = createEmptyCaseSet(name.trim(), requireDomainId(req as AuthenticatedRequest));
-      logger.info("Empty case set created", { id: caseSet.id, name: caseSet.name });
+      logger.info(`Empty case set created id=${caseSet.id}`);
       res.status(201).json({
         success: true,
         data: {
@@ -171,12 +174,9 @@ router.post("/case-sets", requireManagement(req =>
       requireDomainId(req as AuthenticatedRequest),
     );
 
-    logger.info("Case set imported", {
-      id: caseSet.id,
-      name: caseSet.name,
-      caseCount: caseSet.cases.length,
-      warningCount: warnings.length,
-    });
+    logger.info(
+      `Case set imported id=${caseSet.id} caseCount=${caseSet.cases.length} warningCount=${warnings.length}`,
+    );
 
     res.status(201).json({
       success: true,
@@ -188,50 +188,53 @@ router.post("/case-sets", requireManagement(req =>
       },
     });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    logger.error("Failed to import case set", { error: msg });
-    res.status(400).json({ success: false, error: msg });
+    if (error instanceof InvalidCaseSetImport) {
+      const problem = caseSetImportProblem(error, resolveLocale(getLocaleFromRequest(req)));
+      logger.error(`Failed to import case set code=${problem.code}`, error);
+      sendProblem(res, 400, problem);
+      return;
+    }
+    logger.error("Failed to import case set", error instanceof Error ? error : new Error(String(error)));
+    sendError(res, error, 400);
   }
 });
 
 /**
  * GET /case-sets/:id - Get a single case set with all cases.
  */
-router.get("/case-sets/:id", requireManagement(workbenchManagement.opsCaseSetsRead), (req: Request, res: Response<HttpResponse<CaseSet>>) => {
+router.get(workbenchRoutePath(workbenchManagement.opsCaseSetsRead.routes.record, "/api/observe/autotest"), requireManagement(workbenchManagement.opsCaseSetsRead), (req: Request, res: Response<HttpResponse<CaseSet>>) => {
   try {
     const cs = getCaseSet(req.params.id, requireDomainId(req as AuthenticatedRequest));
     if (!cs) {
-      res.status(404).json({ success: false, error: "Case set not found" });
+      sendError(res, new HttpError(404, "Case set not found"));
       return;
     }
     res.json({ success: true, data: cs });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    res.status(500).json({ success: false, error: msg });
+    sendError(res, error, 500);
   }
 });
 
 /**
  * DELETE /case-sets/:id - Delete a case set.
  */
-router.delete("/case-sets/:id", requireManagement(workbenchManagement.opsCaseSetsDelete), (req: Request, res: Response<HttpAcknowledgement>) => {
+router.delete(workbenchRoutePath(workbenchManagement.opsCaseSetsDelete.routes.delete, "/api/observe/autotest"), requireManagement(workbenchManagement.opsCaseSetsDelete), (req: Request, res: Response<HttpAcknowledgement>) => {
   try {
     const deleted = deleteCaseSet(req.params.id, requireDomainId(req as AuthenticatedRequest));
     if (!deleted) {
-      res.status(404).json({ success: false, error: "Case set not found" });
+      sendError(res, new HttpError(404, "Case set not found"));
       return;
     }
     res.json({ success: true });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    res.status(500).json({ success: false, error: msg });
+    sendError(res, error, 500);
   }
 });
 
 /**
  * PUT /case-sets/:id - Update a case set (name and/or cases).
  */
-router.put("/case-sets/:id", requireManagement(workbenchManagement.opsCaseSetsChange), (req: Request, res: Response<HttpResponse<CaseSet>>) => {
+router.put(workbenchRoutePath(workbenchManagement.opsCaseSetsChange.routes.update, "/api/observe/autotest"), requireManagement(workbenchManagement.opsCaseSetsChange), (req: Request, res: Response<HttpResponse<CaseSet>>) => {
   try {
     const { name, cases } = req.body as {
       name?: string;
@@ -257,15 +260,14 @@ router.put("/case-sets/:id", requireManagement(workbenchManagement.opsCaseSetsCh
       ...(normalizedCases !== undefined ? { cases: normalizedCases } : {}),
     });
     if (!updated) {
-      res.status(404).json({ success: false, error: "Case set not found" });
+      sendError(res, new HttpError(404, "Case set not found"));
       return;
     }
 
-    logger.info("Case set updated", { id: updated.id, name: updated.name, caseCount: updated.cases.length });
+    logger.info(`Case set updated id=${updated.id} caseCount=${updated.cases.length}`);
     res.json({ success: true, data: updated });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    res.status(500).json({ success: false, error: msg });
+    sendError(res, error, 500);
   }
 });
 
@@ -278,7 +280,7 @@ router.put("/case-sets/:id", requireManagement(workbenchManagement.opsCaseSetsCh
  *
  * Body: { caseSetId: string, concurrency?: number, rounds?: number, caseTimeoutSeconds?: number }
  */
-router.post("/runs", requireManagement(workbenchManagement.opsRunsStart), async (req: Request, res: Response<HttpResponse<RunMeta>>) => {
+router.post(workbenchRoutePath(workbenchManagement.opsRunsStart.routes.start, "/api/observe/autotest"), requireManagement(workbenchManagement.opsRunsStart), async (req: Request, res: Response<HttpResponse<RunMeta>>) => {
   try {
     const { caseSetId, temporaryCases, concurrency, rounds, caseTimeoutSeconds } =
       req.body as Partial<RunConfig> & {
@@ -308,16 +310,15 @@ router.post("/runs", requireManagement(workbenchManagement.opsRunsStart), async 
       sendError(res, error);
       return;
     }
-    const msg = error instanceof Error ? error.message : String(error);
-    logger.error("Failed to start run", { error: msg });
-    res.status(400).json({ success: false, error: msg });
+    logger.error("Failed to start run", error instanceof Error ? error : new Error(String(error)));
+    sendError(res, error, 400);
   }
 });
 
 /**
  * GET /runs - List all runs.
  */
-router.get("/runs", readRun, async (req: Request, res: Response<HttpResponse<RetainedRunMeta[]>>) => {
+router.get(workbenchRoutePath(workbenchManagement.opsRunsRead.routes.list, "/api/observe/autotest"), readRun, async (req: Request, res: Response<HttpResponse<RetainedRunMeta[]>>) => {
   try {
     const active = getActiveRun();
     const keptKeys = await getArtifactRetentionSnapshot();
@@ -330,15 +331,14 @@ router.get("/runs", readRun, async (req: Request, res: Response<HttpResponse<Ret
     }));
     res.json({ success: true, data: runs });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    res.status(500).json({ success: false, error: msg });
+    sendError(res, error, 500);
   }
 });
 
 /**
  * GET /runs/:id - Get run detail.
  */
-router.get("/runs/:id", readRun, requireOwnedRun, async (req: Request, res: Response<HttpResponse<RetainedRunMeta>>) => {
+router.get(workbenchRoutePath(workbenchManagement.opsRunsRead.routes.record, "/api/observe/autotest"), readRun, requireOwnedRun, async (req: Request, res: Response<HttpResponse<RetainedRunMeta>>) => {
   try {
     const keptKeys = await getArtifactRetentionSnapshot();
     const withRetention = (meta: RunMeta) => ({
@@ -355,20 +355,19 @@ router.get("/runs/:id", readRun, requireOwnedRun, async (req: Request, res: Resp
 
     const meta = loadRunMeta(req.params.id);
     if (!meta) {
-      res.status(404).json({ success: false, error: "Run not found" });
+      sendError(res, new HttpError(404, "Run not found"));
       return;
     }
     res.json({ success: true, data: withRetention(settleStaleRunMeta(meta)) });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    res.status(500).json({ success: false, error: msg });
+    sendError(res, error, 500);
   }
 });
 
 /**
  * DELETE /runs/:id - Delete a completed historical run and its artifacts.
  */
-router.delete("/runs/:id", requireManagement(workbenchManagement.opsRunsDelete), requireOwnedRun, async (req: Request, res: Response<HttpAcknowledgement>) => {
+router.delete(workbenchRoutePath(workbenchManagement.opsRunsDelete.routes.delete, "/api/observe/autotest"), requireManagement(workbenchManagement.opsRunsDelete), requireOwnedRun, async (req: Request, res: Response<HttpAcknowledgement>) => {
   try {
     const runId = req.params.id;
     const active = getActiveRun();
@@ -377,46 +376,50 @@ router.delete("/runs/:id", requireManagement(workbenchManagement.opsRunsDelete),
       active?.runId === runId ? active : storedMeta ? settleStaleRunMeta(storedMeta) : null;
 
     if (!meta) {
-      res.status(404).json({ success: false, error: "Run not found" });
+      sendError(res, new HttpError(404, "Run not found"));
       return;
     }
 
     if (meta.status === "running" || meta.status === "stopping") {
-      res.status(409).json({ success: false, error: t("api.testBatchRunning") });
+      sendError(res, new HttpError(409, t("api.testBatchRunning")));
       return;
     }
 
     if (hasActiveRunArtifactWrites(runId)) {
-      res.status(409).json({ success: false, error: "Run artifacts are still being generated" });
+      sendError(res, new HttpError(409, "Run artifacts are still being generated"));
       return;
     }
 
     const deleted = deleteRun(runId);
     if (!deleted) {
-      res.status(500).json({ success: false, error: "Run delete failed" });
+      sendError(res, new HttpError(500, "Run delete failed"));
       return;
     }
 
     await clearArtifactRetentionBestEffort("autotest-run", runId);
     res.json({ success: true });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    logger.error("Failed to delete run", { error: msg, runId: req.params.id });
-    res.status(500).json({ success: false, error: msg });
+    logger.error(
+      `Failed to delete run runId=${req.params.id}`,
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    sendError(res, error, 500);
   }
 });
 
 /**
  * POST /runs/:id/stop - Stop a running run.
  */
-router.post("/runs/:id/stop", requireManagement(workbenchManagement.opsRunsStop), requireOwnedRun, (req: Request, res: Response<HttpResponse<RunMeta>>) => {
+router.post(workbenchRoutePath(workbenchManagement.opsRunsStop.routes.stop, "/api/observe/autotest"), requireManagement(workbenchManagement.opsRunsStop), requireOwnedRun, (req: Request, res: Response<HttpResponse<RunMeta>>) => {
   try {
     const meta = stopRun(req.params.id);
     res.json({ success: true, data: meta } satisfies HttpResponse<RunMeta>);
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    logger.error("Failed to stop run", { error: msg, runId: req.params.id });
-    res.status(400).json({ success: false, error: msg });
+    logger.error(
+      `Failed to stop run runId=${req.params.id}`,
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    sendError(res, error, 400);
   }
 });
 
@@ -427,11 +430,11 @@ router.post("/runs/:id/stop", requireManagement(workbenchManagement.opsRunsStop)
 /**
  * GET /runs/:id/results - List case results for a run.
  */
-router.get("/runs/:id/results", readRun, requireOwnedRun, (req: Request, res: Response<HttpResponse<RunResults>>) => {
+router.get(workbenchRoutePath(workbenchManagement.opsRunsRead.routes.results, "/api/observe/autotest"), readRun, requireOwnedRun, (req: Request, res: Response<HttpResponse<RunResults>>) => {
   try {
     const meta = loadRunMeta(req.params.id);
     if (!meta) {
-      res.status(404).json({ success: false, error: "Run not found" });
+      sendError(res, new HttpError(404, "Run not found"));
       return;
     }
 
@@ -461,8 +464,7 @@ router.get("/runs/:id/results", readRun, requireOwnedRun, (req: Request, res: Re
       },
     });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    res.status(500).json({ success: false, error: msg });
+    sendError(res, error, 500);
   }
 });
 
@@ -476,7 +478,7 @@ router.get("/runs/:id/results", readRun, requireOwnedRun, (req: Request, res: Re
  * Reads from data/autotest/runs/{runId}/{caseId}/.
  */
 router.get(
-  "/runs/:id/cases/:caseId/tree",
+  workbenchRoutePath(workbenchManagement.opsRunsRead.routes.caseTree, "/api/observe/autotest"),
   readRun, requireOwnedRun,
   (req: Request, res: Response<HttpResponse<ArtifactFileTreeNode[]>>) => {
     try {
@@ -485,22 +487,21 @@ router.get(
 
       const meta = loadRunMeta(runId);
       if (!meta) {
-        res.status(404).json({ success: false, error: "Run not found" });
+        sendError(res, new HttpError(404, "Run not found"));
         return;
       }
 
       const artifactDir = resolveCaseArtifactDir(autotestConfig.dataDir, runId, caseId);
       if (!artifactDir) {
-        res.status(404).json({ success: false, error: "Case artifacts not found" });
+        sendError(res, new HttpError(404, "Case artifacts not found"));
         return;
       }
 
       const tree = buildArtifactFileTree(artifactDir);
       res.json({ success: true, data: tree });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      logger.error("Failed to list case artifact tree", { error: msg });
-      res.status(500).json({ success: false, error: msg });
+      logger.error("Failed to list case artifact tree", error instanceof Error ? error : new Error(String(error)));
+      sendError(res, error, 500);
     }
   }
 );
@@ -511,7 +512,7 @@ router.get(
  * Reads from data/autotest/runs/{runId}/{caseId}/.
  */
 router.get(
-  "/runs/:id/cases/:caseId/files/*",
+  workbenchRoutePath(workbenchManagement.opsRunsRead.routes.caseFiles, "/api/observe/autotest"),
   readRun, requireOwnedRun,
   async (req: Request, res: Response<HttpResponse<ArtifactFilePreview>>) => {
     try {
@@ -520,44 +521,43 @@ router.get(
       const filePath = req.params[0];
 
       if (!filePath) {
-        res.status(400).json({ success: false, error: "File path is required" });
+        sendError(res, new HttpError(400, "File path is required"));
         return;
       }
 
       if (filePath.includes("..") || path.isAbsolute(filePath)) {
-        res.status(400).json({ success: false, error: "Invalid file path" });
+        sendError(res, new HttpError(400, "Invalid file path"));
         return;
       }
 
       const meta = loadRunMeta(runId);
       if (!meta) {
-        res.status(404).json({ success: false, error: "Run not found" });
+        sendError(res, new HttpError(404, "Run not found"));
         return;
       }
 
       const artifactDir = resolveCaseArtifactDir(autotestConfig.dataDir, runId, caseId);
       if (!artifactDir) {
-        res.status(404).json({ success: false, error: "Case artifacts not found" });
+        sendError(res, new HttpError(404, "Case artifacts not found"));
         return;
       }
 
       const fullPath = resolveArtifactFilePath(artifactDir, filePath);
       if (!fullPath) {
-        res.status(400).json({ success: false, error: "Invalid file path" });
+        sendError(res, new HttpError(400, "Invalid file path"));
         return;
       }
 
       const preview = await readPhysicalFilePreview(fullPath);
       if (!preview) {
-        res.status(404).json({ success: false, error: "File not found" });
+        sendError(res, new HttpError(404, "File not found"));
         return;
       }
 
       res.json({ success: true, data: preview });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      logger.error("Failed to serve case artifact file", { error: msg });
-      res.status(500).json({ success: false, error: msg });
+      logger.error("Failed to serve case artifact file", error instanceof Error ? error : new Error(String(error)));
+      sendError(res, error, 500);
     }
   }
 );
@@ -566,11 +566,11 @@ router.get(
  * GET /runs/:id/download - Download all run artifacts as a ZIP archive.
  * GET /runs/:id/cases/:caseId/download - Download single case artifacts as ZIP.
  */
-router.get("/runs/:id/download", readRun, requireOwnedRun, (req: Request, res: Response) => {
+router.get(workbenchRoutePath(workbenchManagement.opsRunsRead.routes.download, "/api/observe/autotest"), readRun, requireOwnedRun, (req: Request, res: Response) => {
   downloadArtifacts(res, req.params.id);
 });
 
-router.get("/runs/:id/cases/:caseId/download", readRun, requireOwnedRun, (req: Request, res: Response) => {
+router.get(workbenchRoutePath(workbenchManagement.opsRunsRead.routes.caseDownload, "/api/observe/autotest"), readRun, requireOwnedRun, (req: Request, res: Response) => {
   downloadArtifacts(res, req.params.id, req.params.caseId);
 });
 
@@ -578,7 +578,7 @@ async function downloadArtifacts(res: Response, runId: string, caseId?: string) 
   try {
     const meta = loadRunMeta(runId);
     if (!meta) {
-      res.status(404).json({ success: false, error: "Run not found" });
+      sendError(res, new HttpError(404, "Run not found"));
       return;
     }
 
@@ -586,7 +586,7 @@ async function downloadArtifacts(res: Response, runId: string, caseId?: string) 
     if (caseId) {
       const artifactDir = resolveCaseArtifactDir(autotestConfig.dataDir, runId, caseId);
       if (!artifactDir) {
-        res.status(404).json({ success: false, error: "Artifacts not found" });
+        sendError(res, new HttpError(404, "Artifacts not found"));
         return;
       }
       baseDir = artifactDir;
@@ -596,7 +596,7 @@ async function downloadArtifacts(res: Response, runId: string, caseId?: string) 
     }
 
     if (!fs.existsSync(baseDir)) {
-      res.status(404).json({ success: false, error: "Artifacts not found" });
+      sendError(res, new HttpError(404, "Artifacts not found"));
       return;
     }
 
@@ -616,12 +616,11 @@ async function downloadArtifacts(res: Response, runId: string, caseId?: string) 
     });
     await archive.finalize();
 
-    logger.info("Artifact archive downloaded", { runId, caseId: caseId || "all" });
+    logger.info(`Artifact archive downloaded runId=${runId} caseId=${caseId || "all"}`);
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    logger.error("Failed to create artifact archive", { error: msg });
+    logger.error("Failed to create artifact archive", error instanceof Error ? error : new Error(String(error)));
     if (!res.headersSent) {
-      res.status(500).json({ success: false, error: msg });
+      sendError(res, error, 500);
     }
   }
 }

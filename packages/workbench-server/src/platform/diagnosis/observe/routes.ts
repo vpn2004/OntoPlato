@@ -1,4 +1,4 @@
-import { workbenchManagement, type WorkbenchManagementOperation } from "@ontomato/contracts/workbench-management";
+import { workbenchManagement, workbenchRoutePath, type WorkbenchManagementOperation } from "@ontomato/contracts/workbench-management";
 import { requireManagement } from "../../../identity/management";
 import type {
   HttpResponse,
@@ -26,6 +26,7 @@ import {
 import { assistantEvidenceReader } from "./workspaces/assistant-source";
 import { parseTurnKey } from "../../../logging/log-context";
 import { HttpError } from "../../../utils/errors";
+import { sendError } from "../../../utils/http-error-response";
 import type {
   BackendLogQueryParams,
 } from "./types";
@@ -107,16 +108,15 @@ const readTurn = admit(workbenchManagement.opsTurnEvidenceRead);
  * GET /log-sources - List all log sources with availability status.
  */
 router.get(
-  "/log-sources",
+  workbenchRoutePath(workbenchManagement.opsLogSourcesRead.routes.sources, "/api/observe"),
   ...readLogSources,
   (_req: Request, res: Response<HttpResponse<LogSource[]>>) => {
     try {
       const sources = listLogSources();
       res.json({ success: true, data: sources });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      logger.error("Failed to list log sources", { error: msg });
-      res.status(500).json({ success: false, error: msg });
+      logger.error("Failed to list log sources", error instanceof Error ? error : new Error(String(error)));
+      sendError(res, error, 500);
     }
   },
 );
@@ -125,15 +125,14 @@ router.get(
  * GET /log-source-config - Get current log source configuration.
  */
 router.get(
-  "/log-source-config",
+  workbenchRoutePath(workbenchManagement.opsLogSourcesRead.routes.config, "/api/observe"),
   ...readLogSources,
   (_req: Request, res: Response<HttpResponse<LogSourceConfig>>) => {
     try {
       const config = getLogSourceConfig();
       res.json({ success: true, data: config });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      res.status(500).json({ success: false, error: msg });
+      sendError(res, error, 500);
     }
   },
 );
@@ -142,7 +141,7 @@ router.get(
  * PUT /log-source-config - Save log source configuration (runtime override).
  */
 router.put(
-  "/log-source-config",
+  workbenchRoutePath(workbenchManagement.opsLogSourcesChange.routes.update, "/api/observe"),
   ...admit(workbenchManagement.opsLogSourcesChange),
   (req: Request, res: Response<HttpResponse<LogSourceConfig>>) => {
     try {
@@ -165,14 +164,11 @@ router.put(
 
       setLogSourceConfig(config);
       refreshLiveLogSources();
-      logger.info("Log source config updated", {
-        backendNodeCount: config.backendNodes.length,
-      });
+      logger.info(`Log source config updated backendNodeCount=${config.backendNodes.length}`);
 
       res.json({ success: true, data: config });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      res.status(500).json({ success: false, error: msg });
+      sendError(res, error, 500);
     }
   },
 );
@@ -183,16 +179,14 @@ router.put(
  * Body: { sourceType: "data-agent-app" | "ontomato-app" | "agent-runtime" | "backend-node-api" }
  */
 router.post(
-  "/log-sources/probe",
+  workbenchRoutePath(workbenchManagement.opsLogSourcesProbe.routes.probe, "/api/observe"),
   ...admit(workbenchManagement.opsLogSourcesProbe),
   async (req: Request, res: Response<HttpResponse<LogSourceProbeResult>>) => {
     try {
       const { sourceType } = req.body as { sourceType?: LogSourceType };
 
       if (!sourceType) {
-        res
-          .status(400)
-          .json({ success: false, error: "sourceType is required" });
+        sendError(res, new HttpError(400, "sourceType is required"));
         return;
       }
 
@@ -201,9 +195,8 @@ router.post(
       });
       res.json({ success: true, data: result });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      logger.error("Probe failed", { error: msg });
-      res.status(500).json({ success: false, error: msg });
+      logger.error("Probe failed", error instanceof Error ? error : new Error(String(error)));
+      sendError(res, error, 500);
     }
   },
 );
@@ -218,7 +211,7 @@ router.post(
  * Body: { startTime?: string, endTime?: string }
  */
 router.post(
-  "/parse",
+  workbenchRoutePath(workbenchManagement.opsLogsRead.routes.parse, "/api/observe"),
   ...readLogs,
   async (req: Request, res: Response<HttpResponse<LogParseResult>>) => {
     try {
@@ -228,10 +221,7 @@ router.post(
       };
 
       if (!startTime) {
-        res.status(400).json({
-          success: false,
-          error: "startTime is required",
-        });
+        sendError(res, new HttpError(400, "startTime is required"));
         return;
       }
 
@@ -243,9 +233,8 @@ router.post(
         data: { appLogCount: appLogs.length, llmLogCount: 0 },
       });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      logger.error("Parse failed", { error: msg });
-      res.status(500).json({ success: false, error: msg });
+      logger.error("Parse failed", error instanceof Error ? error : new Error(String(error)));
+      sendError(res, error, 500);
     }
   },
 );
@@ -254,7 +243,7 @@ router.post(
  * GET /errors - Error summary across all log sources.
  */
 router.get(
-  "/errors",
+  workbenchRoutePath(workbenchManagement.opsLogsRead.routes.errors, "/api/observe"),
   ...readLogs,
   async (req: Request, res: Response<HttpResponse<ErrorSummary>>) => {
     try {
@@ -278,8 +267,7 @@ router.get(
       );
       res.json({ success: true, data: summary });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      res.status(500).json({ success: false, error: msg });
+      sendError(res, error, 500);
     }
   },
 );
@@ -294,7 +282,7 @@ router.get(
  * Body: { turnKey: string, force?: boolean }
  */
 router.post(
-  "/turns",
+  workbenchRoutePath(workbenchManagement.opsTurnEvidenceBuild.routes.build, "/api/observe"),
   ...admit(req => {
     const force: unknown = req.body?.force;
     if (force !== undefined && typeof force !== "boolean")
@@ -309,7 +297,7 @@ router.post(
       };
 
       if (!turnKey) {
-        res.status(400).json({ success: false, error: "turnKey is required" });
+        sendError(res, new HttpError(400, "turnKey is required"));
         return;
       }
 
@@ -338,9 +326,8 @@ router.post(
       });
       res.status(201).json({ success: true, data: manifest });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      logger.error("Failed to create turn workspace", { error: msg });
-      res.status(500).json({ success: false, error: msg });
+      logger.error("Failed to create turn workspace", error instanceof Error ? error : new Error(String(error)));
+      sendError(res, error, 500);
     }
   },
 );
@@ -349,7 +336,7 @@ router.post(
  * GET /turns - List all Turn workspaces.
  */
 router.get(
-  "/turns",
+  workbenchRoutePath(workbenchManagement.opsTurnEvidenceRead.routes.list, "/api/observe"),
   ...readTurn,
   async (
     req: Request,
@@ -371,8 +358,7 @@ router.get(
         }));
       res.json({ success: true, data: turns });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      res.status(500).json({ success: false, error: msg });
+      sendError(res, error, 500);
     }
   },
 );
@@ -381,7 +367,7 @@ router.get(
  * GET /turns/:turnKey - Get stored Turn manifest only.
  */
 router.get(
-  "/turns/:turnKey",
+  workbenchRoutePath(workbenchManagement.opsTurnEvidenceRead.routes.record, "/api/observe"),
   ...readTurn,
   async (
     req: Request,
@@ -391,9 +377,7 @@ router.get(
       const manifest = loadManifest(req.params.turnKey);
 
       if (!manifest) {
-        res
-          .status(404)
-          .json({ success: false, error: "Turn workspace not found" });
+        sendError(res, new HttpError(404, "Turn workspace not found"));
         return;
       }
 
@@ -410,8 +394,7 @@ router.get(
         },
       });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      res.status(500).json({ success: false, error: msg });
+      sendError(res, error, 500);
     }
   },
 );
@@ -420,15 +403,13 @@ router.get(
  * DELETE /turns/:turnKey - Delete a Turn workspace.
  */
 router.delete(
-  "/turns/:turnKey",
+  workbenchRoutePath(workbenchManagement.opsTurnEvidenceDelete.routes.delete, "/api/observe"),
   ...admit(workbenchManagement.opsTurnEvidenceDelete),
   async (req: Request, res: Response<HttpAcknowledgement>) => {
     try {
       const deleted = deleteWorkspace(req.params.turnKey);
       if (!deleted) {
-        res
-          .status(404)
-          .json({ success: false, error: "Turn workspace not found" });
+        sendError(res, new HttpError(404, "Turn workspace not found"));
         return;
       }
       await clearArtifactRetentionBestEffort(
@@ -437,8 +418,7 @@ router.delete(
       );
       res.json({ success: true });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      res.status(500).json({ success: false, error: msg });
+      sendError(res, error, 500);
     }
   },
 );
@@ -447,21 +427,18 @@ router.delete(
  * GET /turns/:turnKey/tree - File tree of Turn workspace.
  */
 router.get(
-  "/turns/:turnKey/tree",
+  workbenchRoutePath(workbenchManagement.opsTurnEvidenceRead.routes.tree, "/api/observe"),
   ...readTurn,
   (req: Request, res: Response<HttpResponse<ArtifactFileTreeNode>>) => {
     try {
       const tree = getFileTree(req.params.turnKey);
       if (!tree) {
-        res
-          .status(404)
-          .json({ success: false, error: "Turn workspace not found" });
+        sendError(res, new HttpError(404, "Turn workspace not found"));
         return;
       }
       res.json({ success: true, data: tree });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      res.status(500).json({ success: false, error: msg });
+      sendError(res, error, 500);
     }
   },
 );
@@ -470,7 +447,7 @@ router.get(
  * GET /turns/:turnKey/files/* - Preview a file from Turn workspace.
  */
 router.get(
-  "/turns/:turnKey/files/*",
+  workbenchRoutePath(workbenchManagement.opsTurnEvidenceRead.routes.files, "/api/observe"),
   ...readTurn,
   async (req: Request, res: Response<HttpResponse<ArtifactFilePreview>>) => {
     try {
@@ -478,21 +455,18 @@ router.get(
       const relativePath = req.params[0] || "";
 
       if (!relativePath) {
-        res
-          .status(400)
-          .json({ success: false, error: "File path is required" });
+        sendError(res, new HttpError(400, "File path is required"));
         return;
       }
 
       const preview = await readWorkspaceFilePreview(turnKey, relativePath);
       if (preview === null) {
-        res.status(404).json({ success: false, error: "File not found" });
+        sendError(res, new HttpError(404, "File not found"));
         return;
       }
       res.json({ success: true, data: preview });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      res.status(500).json({ success: false, error: msg });
+      sendError(res, error, 500);
     }
   },
 );
@@ -500,15 +474,13 @@ router.get(
 /**
  * GET /turns/:turnKey/download - Download Turn workspace as zip.
  */
-router.get("/turns/:turnKey/download", ...readTurn, (req: Request, res: Response) => {
+router.get(workbenchRoutePath(workbenchManagement.opsTurnEvidenceRead.routes.download, "/api/observe"), ...readTurn, (req: Request, res: Response) => {
   try {
     const turnKey = req.params.turnKey;
     const zipBuffer = createWorkspaceZip(turnKey);
 
     if (!zipBuffer) {
-      res
-        .status(404)
-        .json({ success: false, error: "Turn workspace not found" });
+      sendError(res, new HttpError(404, "Turn workspace not found"));
       return;
     }
 
@@ -519,8 +491,7 @@ router.get("/turns/:turnKey/download", ...readTurn, (req: Request, res: Response
     );
     res.send(zipBuffer);
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    res.status(500).json({ success: false, error: msg });
+    sendError(res, error, 500);
   }
 });
 
@@ -528,7 +499,7 @@ router.get("/turns/:turnKey/download", ...readTurn, (req: Request, res: Response
  * GET /turns/:turnKey/timeline - Get Turn timeline.
  */
 router.get(
-  "/turns/:turnKey/timeline",
+  workbenchRoutePath(workbenchManagement.opsTurnEvidenceRead.routes.timeline, "/api/observe"),
   ...readTurn,
   (req: Request, res: Response<HttpResponse<TimelineEvent[]>>) => {
     try {
@@ -537,16 +508,13 @@ router.get(
         `${WORKSPACE_DIRS.DIAGNOSTICS}/timeline.json`,
       );
       if (!stored) {
-        res
-          .status(404)
-          .json({ success: false, error: "Stored timeline not found" });
+        sendError(res, new HttpError(404, "Stored timeline not found"));
         return;
       }
 
       res.json({ success: true, data: JSON.parse(stored) });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      res.status(500).json({ success: false, error: msg });
+      sendError(res, error, 500);
     }
   },
 );
@@ -555,7 +523,7 @@ router.get(
  * GET /turns/:turnKey/flowchart - Get Turn flowchart.
  */
 router.get(
-  "/turns/:turnKey/flowchart",
+  workbenchRoutePath(workbenchManagement.opsTurnEvidenceRead.routes.flowchart, "/api/observe"),
   ...readTurn,
   (req: Request, res: Response<HttpResponse<Flowchart>>) => {
     try {
@@ -564,16 +532,13 @@ router.get(
         `${WORKSPACE_DIRS.DIAGNOSTICS}/flowchart.json`,
       );
       if (!stored) {
-        res
-          .status(404)
-          .json({ success: false, error: "Stored flowchart not found" });
+        sendError(res, new HttpError(404, "Stored flowchart not found"));
         return;
       }
 
       res.json({ success: true, data: JSON.parse(stored) });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      res.status(500).json({ success: false, error: msg });
+      sendError(res, error, 500);
     }
   },
 );
@@ -586,7 +551,7 @@ router.get(
  * GET /backend-logs - Query backend logs through turnKey -> query run -> sessions -> node windows.
  */
 router.get(
-  "/backend-logs",
+  workbenchRoutePath(workbenchManagement.opsLogsRead.routes.backend, "/api/observe"),
   ...readLogs,
   async (req: Request, res: Response<HttpResponse<ParsedLogRecord[]>>) => {
     try {
@@ -604,7 +569,7 @@ router.get(
       };
 
       if (!params.turnKey) {
-        res.status(400).json({ success: false, error: "turnKey is required" });
+        sendError(res, new HttpError(400, "turnKey is required"));
         return;
       }
 
@@ -613,8 +578,7 @@ router.get(
       });
       res.json({ success: true, data: logs });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      res.status(500).json({ success: false, error: msg });
+      sendError(res, error, 500);
     }
   },
 );

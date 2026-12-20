@@ -27,7 +27,11 @@ public class OntologyQueryController {
 
   @ExceptionHandler(SandboxException.class)
   public ResponseEntity<JSONObject> sandboxFailure(SandboxException failure) {
-    return ResponseEntity.status(failure.getStatusCode()).body(JSONObject.of("code",failure.getCode(),"message",failure.getReason()));
+    JSONObject body = JSONObject.of("code", failure.getCode(), "message", failure.getReason());
+    if (!failure.missingClasses().isEmpty()) {
+      body.put("missingClasses", failure.missingClasses());
+    }
+    return ResponseEntity.status(failure.getStatusCode()).body(body);
   }
   private final QueryAccessService authorization;
   private final OntologyQueryService ontology;
@@ -109,6 +113,17 @@ public class OntologyQueryController {
     var result = ontology.execute(body.getJSONObject("dsl"), access(request));
     validateSingleTableResult(result);
     return result;
+  }
+
+  @PostMapping("/internal/ontology/query/vector-attachment")
+  public ResponseEntity<Resource> vectorAttachment(@RequestBody JSONObject body, HttpServletRequest request) {
+    if (request.getAttribute(QueryGrantService.ATTRIBUTE) == null)
+      throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "A Python execution grant is required");
+    var file = ontology.vectorAttachment(body, access(request));
+    // The relay strips transport Content-Length when forwarding decoded responses.
+    return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)
+        .header("X-Ontomato-File-Bytes", Long.toString(file.length()))
+        .body(new org.springframework.core.io.FileSystemResource(file));
   }
 
   private static void validateSingleTableResult(Map<String, Object> result) {

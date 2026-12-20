@@ -28,8 +28,8 @@ export interface ComponentMetadata {
   readonly module: string;
   readonly exportName: string;
   readonly role: ComponentRole;
-  /** Purpose group for the component catalogue overview (list, detail, form, action, chart, graph, content, conversation, layout). */
-  readonly group: ComponentGroup;
+  /** Catalogue group key or a custom label. Omit to leave the component ungrouped. */
+  readonly group?: ComponentGroup;
   /**
    * What the component means in one sentence, as its readers and an agent need it: what it draws or does, and what it
    * does not. The catalogue's description is this text; a second copy is not kept.
@@ -37,6 +37,8 @@ export interface ComponentMetadata {
   readonly meaning: string;
   /** Its side effects, when it has any: a save, a run, a request. Absent for a component that only displays. */
   readonly effects?: string;
+  /** Whether read-only hosts (such as sign-in-free share links) omit this component instead of mounting it. */
+  readonly omitInReadOnlyHost?: true;
   /**
    * The facts it reads from the platform, by the name a projection's `data` gives each: what results that read may
    * produce, and whether every placement must supply it. A component that reads no platform data omits this, or declares

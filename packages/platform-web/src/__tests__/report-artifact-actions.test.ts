@@ -40,7 +40,7 @@ const OperationButtonStub = defineComponent({
 });
 
 describe("ReportArtifactActions", () => {
-  it("renders report operations only for report.md files and opens the created dashboard", async () => {
+  it("renders report operations only for report.md files and opens the created dashboard in panel mode", async () => {
     const navigate = vi.fn(async () => undefined);
     const notify = vi.fn();
     const provide = {
@@ -68,4 +68,73 @@ describe("ReportArtifactActions", () => {
     expect(notify).toHaveBeenCalledWith({ kind: "success", text: en.conversationResults.dashboardSaved });
     expect(navigate).toHaveBeenCalledWith("/dashboards?dashboardId=dash-99");
   });
+
+  it("supports host-shell callback mode including Create PPT only for reports when createPpt is supplied", async () => {
+    const downloadPdf = vi.fn(async () => undefined);
+    const createDashboard = vi.fn(async () => ({ id: "dash-42" }));
+    const createPpt = vi.fn(async () => undefined);
+
+    const nonReport = mount(ReportArtifactActions, {
+      props: { artifact: artifact("outputs/notes.md"), title: "Notes", downloadPdf, createDashboard, createPpt },
+      global: { plugins: [i18n] },
+    });
+    expect(nonReport.findAll("button")).toHaveLength(0);
+
+    const withoutPpt = mount(ReportArtifactActions, {
+      props: { artifact: artifact("outputs/reports/q4/report.md"), title: "Q4 Sales", downloadPdf, createDashboard },
+      global: { plugins: [i18n] },
+    });
+    expect(withoutPpt.findAll("button").map((b) => b.text())).toEqual([
+      en.conversationResults.pdf,
+      en.conversationResults.dashboard,
+    ]);
+
+    const report = mount(ReportArtifactActions, {
+      props: { artifact: artifact("outputs/reports/q4/report.md"), title: "Q4 Sales", downloadPdf, createDashboard, createPpt },
+      global: { plugins: [i18n] },
+    });
+    const buttons = report.findAll("button");
+    expect(buttons.map((b) => b.text())).toEqual([
+      en.conversationResults.pdf,
+      en.conversationResults.dashboard,
+      en.conversationResults.ppt,
+    ]);
+
+    await buttons[0]!.trigger("click");
+    expect(downloadPdf).toHaveBeenCalledWith("art-1");
+
+    await buttons[1]!.trigger("click");
+    await vi.waitFor(() => expect(report.emitted("openDashboard")).toEqual([["dash-42"]]));
+    expect(createDashboard).toHaveBeenCalledWith("art-1", "Q4 Sales");
+
+    await buttons[2]!.trigger("click");
+    expect(createPpt).toHaveBeenCalledWith(
+      en.conversationResults.pptRequest.replace("{source}", "outputs/reports/q4/report.md"),
+    );
+  });
+
+  it("surfaces pre-send working rejections and localizes standalone network rejections without rendering a duplicate toolbar error", async () => {
+    const notify = vi.fn();
+    const createPpt = vi.fn()
+      .mockRejectedValueOnce(new Error("Working"))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const report = mount(ReportArtifactActions, {
+      props: { artifact: artifact("outputs/reports/q4/report.md"), title: "Q4 Sales", createPpt },
+      global: {
+        plugins: [i18n],
+        provide: { [panelContextKey as symbol]: { notify } },
+      },
+    });
+
+    const pptButton = report.findAll("button").at(-1)!;
+    await pptButton.trigger("click");
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledWith({ kind: "error", text: "Working" }));
+
+    await pptButton.trigger("click");
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledWith({ kind: "error", text: en.assistant.sendNetworkUnreachable }));
+
+    expect(report.findAll("[data-error-display]")).toHaveLength(0);
+    expect(report.text()).not.toContain("Failed to fetch");
+  });
+
 });

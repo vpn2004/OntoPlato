@@ -2,6 +2,7 @@ import { computed, nextTick, reactive, ref, watch } from "vue";
 import {
   mountPanel,
   panelAddress,
+  provideEntryTargets,
   usePanelBack,
   usePanelContext,
   usePanelFormDraft,
@@ -44,6 +45,17 @@ const ProjectionDetailPanel = {
   setup() {
     const ctx = usePanelContext();
     const { instance, navigate, navigateBack, notify, t } = ctx;
+    provideEntryTargets({
+      [PROJECTION_TYPE]: PROJECTIONS_DETAIL_PAGE,
+      [PANEL_TYPE]: PANELS_PAGE,
+      [APPLICATION_TYPE]: APPLICATIONS_DETAIL_PAGE,
+      [SDK_COMPONENT_TYPE]: COMPONENTS_PAGE,
+      [ONTOLOGY_TYPE]: CAPABILITY_MAP,
+      [OBJECT_TYPE]: OBJECTS_PAGE,
+      [RELATIONSHIP_TYPE]: RELATIONS_PAGE,
+      [ACTION_TYPE]: ACTIONS_PAGE,
+      [METRIC_VIEW_TYPE]: METRICS_PAGE,
+    });
     const values = instance.state.values;
 
     const selected = computed(() => values.value.selected ?? null);
@@ -490,7 +502,6 @@ const ProjectionDetailPanel = {
 
     function onSaved() {
       instance.state.set("detailMode", "view");
-      notify({ kind: "success", text: t("notify.saved") });
     }
 
     function openCopy() {

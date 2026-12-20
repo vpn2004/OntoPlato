@@ -525,10 +525,6 @@
     .og {
       overflow: auto;
     }
-    .og-summary {
-      width: 100%;
-      justify-content: space-between;
-    }
     .og-grid {
       display: grid;
       height: auto;
@@ -582,7 +578,7 @@
   <section ref="rootRef" class="og" v-sdk-loading="loading">
     <page-header :title="t('panel.name')" :description="t('ontologyGraph.description')">
       <template #actions>
-        <div class="og-summary" :aria-label="t('ontologyGraph.statsLabel')">
+      <div class="og-summary" :aria-label="t('ontologyGraph.statsLabel')">
           <projection slot="objectStats"></projection>
           <template v-if="hasAttributeStats">
             <span class="og-summary-sep" aria-hidden="true">·</span>
@@ -607,7 +603,15 @@
       </template>
     </page-header>
 
-    <div v-if="readError" class="og-errors" data-graph-read-error>
+    <div v-if="graphForbidden" class="og-errors" data-graph-forbidden>
+      <info-banner
+        tone="warning"
+        :title="t('ontologyGraph.graphForbiddenTitle')"
+        :text="graphForbiddenMessage"
+      ></info-banner>
+    </div>
+
+    <div v-else-if="readError" class="og-errors" data-graph-read-error>
       <info-banner
         :compact="graphEverReady"
         tone="danger"
@@ -686,7 +690,8 @@
 
       <main class="og-graph">
         <div class="og-canvas">
-          <projection slot="graph" :values="{ hint: graphHint }"></projection>
+          <segmented-control v-if="dataSource !== 'platform'" floating class="og-model-tabs" :model-value="modelLayer" :options="modelLayerOptions" :aria-label="t('modelLayer.label')" @update:model-value="setModelLayer"></segmented-control>
+          <projection v-if="canRenderGraph" :key="`${dataSource}:${modelLayer}`" slot="graph" :values="{ hint: graphHint }"></projection>
         </div>
         <div v-if="graphEmpty" class="og-graph-empty">
           <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M9 3v6M15 3v6M6 9h12v4a6 6 0 0 1-6 6 6 6 0 0 1-6-6z"/></svg>
@@ -733,7 +738,7 @@
                     </span>
                   </template>
                   <template #actions>
-                    <sdk-button v-if="objectReady" class="og-instances" size="small" @click="exploreInstances">
+                    <sdk-button v-if="canExploreInstances" class="og-instances" size="small" @click="exploreInstances">
                       <span class="og-modeling-inner">
                         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
                           <path d="M2 4.5h12M2 8h12M2 11.5h12" />
@@ -741,15 +746,31 @@
                         {{ t("ontologyGraph.viewInstances") }}
                       </span>
                     </sdk-button>
-                    <sdk-button v-if="directoryPath" class="og-directory" size="small" @click="openDirectory">
+                    <entry-link
+                      v-if="directoryPath"
+                      appearance="button"
+                      button-size="small"
+                      class="og-directory"
+                      :to="directoryPath"
+                      hide-when-unavailable
+                      @navigate="openDirectory"
+                    >
                       <span class="og-modeling-inner">
                         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
                           <path d="M1.8 4.4a1.2 1.2 0 0 1 1.2-1.2h3l1.4 1.6h5.6a1.2 1.2 0 0 1 1.2 1.2v6a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2z" />
                         </svg>
                         {{ t("ontologyGraph.viewDirectory") }}
                       </span>
-                    </sdk-button>
-                    <sdk-button v-if="modelingPath" class="og-modeling" size="small" @click="openModeling">
+                    </entry-link>
+                    <entry-link
+                      v-if="modelingPath"
+                      appearance="button"
+                      button-size="small"
+                      class="og-modeling"
+                      :to="modelingPath"
+                      hide-when-unavailable
+                      @navigate="openModeling"
+                    >
                       <span class="og-modeling-inner">
                         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
                           <rect x="2" y="2" width="4.5" height="4.5" rx="1" />
@@ -758,7 +779,7 @@
                         </svg>
                         {{ t("ontologyGraph.goModeling") }}
                       </span>
-                    </sdk-button>
+                    </entry-link>
                   </template>
                 </projection>
               </div>
@@ -860,7 +881,15 @@
                     </span>
                   </template>
                   <template #actions>
-                    <sdk-button v-if="modelingPath" class="og-modeling" size="small" @click="openModeling">
+                    <entry-link
+                      v-if="modelingPath"
+                      appearance="button"
+                      button-size="small"
+                      class="og-modeling"
+                      :to="modelingPath"
+                      hide-when-unavailable
+                      @navigate="openModeling"
+                    >
                       <span class="og-modeling-inner">
                         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
                           <rect x="2" y="2" width="4.5" height="4.5" rx="1" />
@@ -869,7 +898,7 @@
                         </svg>
                         {{ t("ontologyGraph.goModeling") }}
                       </span>
-                    </sdk-button>
+                    </entry-link>
                   </template>
                 </projection>
               </div>

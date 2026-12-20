@@ -176,7 +176,7 @@ class AgentWritePostgresContractTest {
       when(gate.write(any(), any())).thenAnswer(call -> ((Supplier<?>) call.getArgument(1)).get());
       ReflectionTestUtils.setField(actions, "retrievalGate", gate);
       actions.initIndex();
-      var assets = new ActionServiceImpl();
+      var assets = new ActionServiceImpl(mock(io.ontomato.dataengine.service.authorization.DomainCoauthorValidator.class));
       var authorization = mock(ActionAuthorization.class);
       var subject = mock(SubjectContext.class);
       when(authorization.subject(any(QueryAccessService.GrantUser.class))).thenReturn(subject);
@@ -191,7 +191,7 @@ class AgentWritePostgresContractTest {
       try (var identity = mockStatic(SystemUtils.class)) {
         identity.when(SystemUtils::getCurUser).thenReturn(new QueryAccessService.GrantUser("test", "contract"));
         assertTrue(assets.importActions(bundle, "en").getBooleanValue("success"));
-        verify(authorization).requireCreate(subject);
+        verify(authorization).requireSave(subject);
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM action", Integer.class));
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM function", Integer.class));
       }

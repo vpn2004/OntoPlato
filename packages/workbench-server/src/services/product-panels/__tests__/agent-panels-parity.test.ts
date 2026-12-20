@@ -9,7 +9,7 @@ const repoRoot = path.resolve(__dirname, "../../../../../..");
 describe("agent-settings and agent-detail builtin panels", () => {
   it("pass builtin panel source checks without authoring violations", async () => {
     const { checkBuiltinPanelSource } = await import(
-      path.resolve(repoRoot, "skills/en/ontoplato-app-builder/scripts/panel-check.mjs")
+      path.resolve(repoRoot, "skills/en/ontoplato-panel-builder/scripts/panel-check.mjs")
     );
     const settingsResult = await checkBuiltinPanelSource(
       builtinPanelDir("agent-settings"),
@@ -34,7 +34,8 @@ describe("agent-settings and agent-detail builtin panels", () => {
     expect(json.manifest.state.creating.deepLink).toBe(true);
     expect(json.manifest.members.list.config.columns[0]).toMatchObject({ key: "agentTitle", labelKey: "col.name" });
     expect(html).toContain("#cell-agentTitle=");
-    expect(html).toContain("agents-avatar");
+    expect(html).toContain("<agent-avatar");
+    expect(module).not.toMatch(/AVATAR_APP_ICON_KEYS|AVATAR_COLORS/);
     expect(html).toContain(":disabled=\"createButtonDisabled\"");
     expect(module).toContain("memberContext(\"createForm\")");
     expect(module).toContain("data.use(\"createForm\")");
@@ -54,13 +55,33 @@ describe("agent-settings and agent-detail builtin panels", () => {
       changeSummaryTitle: "detail.changeSummary",
       presentation: "tabs",
     });
+    expect(json.manifest.members.chat).toMatchObject({
+      component: "OperationButton",
+      target: "selected",
+      operation: "agents.createSession",
+      config: { triggerOnly: true, labelKey: "action.chatWithAgent" },
+    });
+    expect(json.manifest.state.selected.leaveWhenRemoved).toBe("catalogPath");
+    expect(json.manifest.members.remove).toMatchObject({
+      component: "OperationButton",
+      target: "selected",
+      operation: "agents.delete",
+      config: { type: "danger", plain: true, icon: "trash", hideWhenUnavailable: true },
+    });
+    expect(html).toContain('slot="remove"');
+    expect(html).not.toContain("<sdk-dropdown");
+    expect(module).not.toContain("onRemoveDone");
+    expect(module).not.toContain("usePanelOperation");
+    expect(html).toContain('operation="chat.createSession"');
+    expect(html).toContain("trigger-only");
+    expect(html).toContain('@trigger="openChat"');
     expect(html).toContain(':values="{ title: liveTitle, fallbackTitle: selectedKey }"');
     expect(html).toContain("#leading");
 
     expect(html).toContain(':draft="detailDraft"');
     expect(html).not.toContain("agent-detail-savebar");
     expect(module).not.toContain("dirtyItemCount");
-    expect(module).toContain("sectionHint.sharingSystem");
+    expect(module).toContain("option?.locked");
 
     expect(module).toContain(
       'const SECTION_KEYS = ["basics", "model", "prompt", "capabilities", "data", "sharing"];',

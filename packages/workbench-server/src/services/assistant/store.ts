@@ -61,6 +61,7 @@ export interface TurnRow {
   governance_record_id: string | null;
   input_hash: string;
   class_names: string[];
+  knowledge_space_ids?: string[];
   admitted: boolean;
   // The turn's child retrievals have been closed after it ended.
   settled: boolean;
@@ -79,16 +80,18 @@ export interface StoredAgentDefinition {
   modelSelection: ModelSelection;
   skills: RuntimeSkillRef[];
   classNames: string[];
+  knowledgeSpaceIds?: string[];
   enabledMcpServiceIds: string[];
   delegationTargets: AssistantAgentDefinition["delegationTargets"] | null;
+  starterPrompts?: string[];
   sortOrder: number;
-  applicationId: string;
+  applicationId: string | null;
   executionUserId: string | null;
-  modelReferenceMigrated: boolean;
 }
 
 export interface AgentRow {
   owner_id: string | null;
+  coauthor_ids?: string[];
   execution_user_id: string | null;
   id: string;
   domain_id: string;
@@ -103,11 +106,12 @@ export interface AgentRow {
   model_selection: ModelSelection;
   skills: RuntimeSkillRef[];
   class_names: string[];
+  knowledge_space_ids?: string[];
   enabled_mcp_service_ids: string[];
   delegation_targets?: AssistantAgentDefinition["delegationTargets"] | null;
+  starter_prompts?: string[];
   sort_order: number;
-  application_id: string;
-  model_reference_migrated?: boolean;
+  application_id: string | null;
 }
 
 export function agentRowFromStoredRecord(record: StoredProductRecord): AgentRow {
@@ -116,6 +120,9 @@ export function agentRowFromStoredRecord(record: StoredProductRecord): AgentRow 
     id: record.id,
     domain_id: record.domainId,
     owner_id: record.ownerId,
+    ...((record.effectiveCoauthorIds ?? record.coauthorIds) !== undefined && {
+      coauthor_ids: record.effectiveCoauthorIds ?? record.coauthorIds,
+    }),
     revision: record.revision,
     kind: def.kind!,
     name: def.name ?? record.name,
@@ -123,16 +130,17 @@ export function agentRowFromStoredRecord(record: StoredProductRecord): AgentRow 
     icon: def.icon ?? null,
     enabled: def.enabled ?? record.status !== "DISABLED",
     system_prompt: def.systemPrompt ?? null,
-    engine: def.engine ?? "pi",
+    engine: def.engine ?? null,
     model_selection: def.modelSelection ?? { modelId: null },
     skills: def.skills ?? [],
     class_names: def.classNames ?? [],
+    knowledge_space_ids: def.knowledgeSpaceIds ?? [],
     enabled_mcp_service_ids: def.enabledMcpServiceIds ?? [],
     delegation_targets: def.delegationTargets ?? null,
+    starter_prompts: def.starterPrompts ?? [],
     sort_order: def.sortOrder ?? 0,
-    application_id: def.applicationId ?? "agents",
+    application_id: def.applicationId === undefined ? "agents" : def.applicationId,
     execution_user_id: def.executionUserId ?? null,
-    model_reference_migrated: def.modelReferenceMigrated ?? true,
   };
 }
 
@@ -144,16 +152,17 @@ export function storedAgentDefinitionFromRow(row: AgentRow): StoredAgentDefiniti
     icon: row.icon,
     enabled: row.enabled,
     systemPrompt: row.system_prompt,
-    engine: row.engine ?? "pi",
+    engine: row.engine ?? null,
     modelSelection: row.model_selection,
     skills: row.skills,
     classNames: row.class_names,
+    knowledgeSpaceIds: row.knowledge_space_ids ?? [],
     enabledMcpServiceIds: row.enabled_mcp_service_ids,
     delegationTargets: row.delegation_targets ?? null,
+    starterPrompts: row.starter_prompts ?? [],
     sortOrder: row.sort_order,
     applicationId: row.application_id,
     executionUserId: row.execution_user_id,
-    modelReferenceMigrated: row.model_reference_migrated ?? true,
   };
 }
 
@@ -169,11 +178,14 @@ function compareAgentOrder(
   return 0;
 }
 
-function visibilityMatcher(range: ObjectVisibilityRange): (agent: Pick<AgentRow, "owner_id" | "id">) => boolean {
+function visibilityMatcher(range: ObjectVisibilityRange): (agent: Pick<AgentRow, "owner_id" | "coauthor_ids" | "id">) => boolean {
   if (range.all) return () => true;
   const ids = new Set(range.objectIds);
   return (agent) =>
-    (range.authorId !== null && agent.owner_id !== null && agent.owner_id === range.authorId)
+    (range.authorId !== null && (
+      agent.owner_id === range.authorId
+      || (agent.coauthor_ids?.includes(range.authorId) ?? false)
+    ))
     || ids.has(agent.id);
 }
 
@@ -267,7 +279,7 @@ export const assistantStore = {
     );
     return items.map(item => item.id);
   },
-  async channelAgents(domainId: string, _client?: unknown): Promise<AgentRow[]> {
+  async channelAgents(domainId: string): Promise<AgentRow[]> {
     return loadDomainAgents(domainId);
   },
   async appBuilder(domainId: string): Promise<AgentRow> {
@@ -281,11 +293,11 @@ export const assistantStore = {
     const records = await getStoredProducts(domainId, "AGENT", ids);
     return new Map([...records.entries()].map(([id, record]) => [id, agentRowFromStoredRecord(record)]));
   },
-  async findAgent(id: string, domainId: string, _client?: unknown): Promise<AgentRow | undefined> {
+  async findAgent(id: string, domainId: string): Promise<AgentRow | undefined> {
     const record = await getStoredProduct(domainId, "AGENT", id);
     return record ? agentRowFromStoredRecord(record) : undefined;
   },
-  async agent(id: string, owner: AssistantOwner, _client?: unknown): Promise<AgentRow> {
+  async agent(id: string, owner: AssistantOwner): Promise<AgentRow> {
     const agent = await this.findAgent(id, owner.domainId);
     if (!agent) throw new HttpError(404, "Agent not found", "NOT_FOUND");
     return agent;

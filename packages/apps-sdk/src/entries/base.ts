@@ -53,6 +53,14 @@ export { default as PageHeader } from "../base/PageHeader.vue";
 export type { PageHeaderDraft, PageHeaderLabels } from "@ontomato/panel-runtime/core/page-header-types";
 export { default as AppMenu } from "../base/AppMenu.vue";
 export type { AppMenuGroup, AppMenuIcon, AppMenuItem } from "@ontomato/panel-runtime/core/app-menu-types";
+export { default as EntryLink } from "../base/EntryLink.vue";
+export {
+  isEntryAddressOpenable,
+  provideEntryTargets,
+  resolveReferenceEntryPath,
+  useEntryOpenable,
+  type EntryTargetMap,
+} from "../base/entry-navigation";
 export { default as TypedValue } from "../base/TypedValue.vue";
 export { default as RecordTemplate } from "../base/RecordTemplate.vue";
 export { default as InfoBanner } from "../base/InfoBanner.vue";
@@ -126,7 +134,7 @@ export type {
 export { default as EffectivePermissionsView } from "../base/EffectivePermissionsView.vue";
 export { default as ObjectPermissions } from "../base/ObjectPermissions.vue";
 export type {
-  EffectiveManagementGroupItem,
+  EffectiveManagementOperationItem,
   EffectivePermissionDataRow,
   EffectivePermissionOrgRoleGrant,
   EffectivePermissionOrgShareItem,

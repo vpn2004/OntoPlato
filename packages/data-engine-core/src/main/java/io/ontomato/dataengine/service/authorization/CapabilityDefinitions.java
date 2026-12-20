@@ -33,11 +33,25 @@ public class CapabilityDefinitions {
     }
 
     public SubjectContext subject(User user) {
-        return authorization.resolveSubject(new VerifiedIdentity(user.getDomainId(), user.getId(), CredentialLimit.UNRESTRICTED));
+        return subject(user, CredentialLimit.UNRESTRICTED);
+    }
+
+    public SubjectContext subject(User user, CredentialLimit limit) {
+        return authorization.resolveSubject(new VerifiedIdentity(user.getDomainId(), user.getId(), limit));
     }
 
     public boolean canRead(SubjectContext subject, ObjectAccess use) {
         return readDecision(subject, use).allowed();
+    }
+
+    public boolean canReadStored(SubjectContext subject, MetricView metric) {
+        return authorization.decideStoredDefinitionRead(subject.asJavaUser(), access(metric, Verb.VIEW)).allowed();
+    }
+
+    public boolean canReadStored(SubjectContext subject, Function function) {
+        String operation = function.getOperation();
+        return (Function.OPERATION_READ.equals(operation) || Function.OPERATION_WRITE.equals(operation))
+                && authorization.decideStoredDefinitionRead(subject.asJavaUser(), access(function, Verb.VIEW)).allowed();
     }
 
     public void requireRead(SubjectContext subject, ObjectAccess use) {
@@ -58,13 +72,18 @@ public class CapabilityDefinitions {
         if (!decision.allowed()) throw new Denied(decision);
     }
 
+    public void requireSave(SubjectContext subject, Kind kind, ObjectAccess existing) {
+        require(subject, ObjectSave.request(kind));
+        if (existing != null) require(subject, existing);
+    }
+
     public Decision decide(SubjectContext subject, Request request) {
         return authorization.decide(subject.asJavaUser(), request);
     }
 
     public static ObjectAccess access(MetricView metric, Verb verb) {
         return access(metric.getDomainId(), Kind.METRIC, metric.getId(), metric.getCreatedBy(),
-                metric.getStatus(), MetricView.STATUS_PENDING_REVIEW, verb);
+                metric.getCoauthorIds(), metric.getStatus(), MetricView.STATUS_PENDING_REVIEW, verb);
     }
 
     public static Kind functionKind(String operation) {
@@ -73,7 +92,9 @@ public class CapabilityDefinitions {
 
     public static ObjectAccess access(Function function, Verb verb) {
         return new ObjectAccess(new ObjectTarget(function.getDomainId(), functionKind(function.getOperation()), function.getId()),
-                verb, new OwnerFacts(author(function.getCreatedBy()), function.isPublished() ? DefinitionState.PUBLISHED : DefinitionState.DRAFT));
+                verb, new OwnerFacts(author(function.getCreatedBy()),
+                        function.isPublished() ? DefinitionState.PUBLISHED : DefinitionState.DRAFT,
+                        function.getCoauthorIds()));
     }
 
     public static ObjectAccess access(Trigger trigger, Verb verb) {
@@ -92,10 +113,10 @@ public class CapabilityDefinitions {
                 new OwnerFacts(author(workflow.getCreatedBy()), state, workflow.getCoauthorIds()));
     }
 
-    private static ObjectAccess access(String domainId, Kind kind, String id, String owner, String status,
-                                       String draftStatus, Verb verb) {
+    private static ObjectAccess access(String domainId, Kind kind, String id, String owner, List<String> coauthors,
+                                       String status, String draftStatus, Verb verb) {
         return new ObjectAccess(new ObjectTarget(domainId, kind, id), verb,
-                new OwnerFacts(author(owner), status == null || draftStatus.equals(status) ? DefinitionState.DRAFT : DefinitionState.PUBLISHED));
+                new OwnerFacts(author(owner), status == null || draftStatus.equals(status) ? DefinitionState.DRAFT : DefinitionState.PUBLISHED, coauthors));
     }
 
     private static String author(String stored) {

@@ -10,7 +10,11 @@ import ElementPlus from "element-plus";
 import { appsSdkComponentCatalogEntrySchema } from "@ontomato/contracts/apps-sdk";
 import { expandPanelAuthoringMember } from "@ontomato/contracts/panel-authoring-expansion";
 import { panelAuthoringManifestSchema } from "@ontomato/contracts/panel-authoring";
-import { AGENT_DEFINITION, AGENT_SESSION } from "@ontomato/contracts/platform-object-identifiers";
+import { AGENT_DEFINITION, AGENT_SESSION, USER } from "@ontomato/contracts/platform-object-identifiers";
+import {
+  APPLICATION_ASSET_MAX_FILE_BYTES,
+  APPLICATION_ASSET_UPLOAD_ACCEPT,
+} from "@ontomato/contracts/application-assets";
 import {
   APPLICATION,
   APPLICATION_CREATE_DRAFT,
@@ -20,6 +24,7 @@ import {
   APPLICATION_ROLLBACK_BUILDER_RELEASE,
   APPLICATION_SYNC_BUILDER_SOURCE,
   APPLICATION_UPDATE_BUILDER_META,
+  APPLICATION_UPLOAD_BUILDER_ASSET,
   platformObjectTypes,
 } from "@ontomato/contracts/platform-object-types";
 import { platformTypeTableEntrySchema } from "@ontomato/contracts/platform-type-table";
@@ -67,6 +72,7 @@ const applicationTypeEntry = platformTypeTableEntrySchema.parse({
     { id: APPLICATION_UPDATE_BUILDER_META, kind: "action", effect: "write", batch: false, inputSchema: { type: "object" }, target: { source: "input", input: "target" } },
     { id: APPLICATION_PUBLISH_BUILDER_SOURCE, kind: "form.save", effect: "write", batch: false, inputSchema: { type: "object" }, target: { source: "draft" } },
     { id: APPLICATION_ROLLBACK_BUILDER_RELEASE, kind: "action", effect: "write", batch: false, inputSchema: { type: "object", properties: { releaseId: { type: "string" } } }, target: { source: "input", input: "target" } },
+    { id: APPLICATION_UPLOAD_BUILDER_ASSET, kind: "action", effect: "write", batch: false, inputSchema: { type: "object", properties: { file: { type: "object" } }, required: ["file"] }, target: { source: "input", input: "app" }, uploads: [{ input: "/file", accept: [...APPLICATION_ASSET_UPLOAD_ACCEPT], maxBytes: APPLICATION_ASSET_MAX_FILE_BYTES }] },
   ],
 });
 
@@ -91,6 +97,7 @@ const expandedBuilderMembers = Object.fromEntries(
           [APPLICATION]: applicationTypeEntry,
           [AGENT_SESSION]: platformTypeTableEntrySchema.parse({ ...platformObjectTypes[AGENT_SESSION], operations: [] }),
           [AGENT_DEFINITION]: platformTypeTableEntrySchema.parse({ ...platformObjectTypes[AGENT_DEFINITION], operations: [] }),
+          [USER]: platformTypeTableEntrySchema.parse({ ...platformObjectTypes[USER], operations: [] }),
         },
       },
       components: catalogue,
@@ -185,7 +192,7 @@ async function setupAppBuilder(options?: {
         const projection = builderProjectionsMap["builtin-product-app-builder-chat"];
         if (projection?.status !== "ready") throw new Error("Chat projection unavailable");
         return ready(Object.fromEntries(Object.entries(projection.projection.operations ?? {}).map(([name, binding]) => [name, {
-          kind: "action", effect: "write", batch: false, label: name, handlerRef: binding.operation.id,
+          kind: "action", effect: "write", batch: false, label: name, handlerRef: "operation" in binding ? binding.operation.id : binding.unmappedInput,
           target: { source: "input", input: binding.target && "input" in binding.target ? binding.target.input : "" },
           inputSchema: { type: "object" }, resultSchema: { type: "object" },
         }])));

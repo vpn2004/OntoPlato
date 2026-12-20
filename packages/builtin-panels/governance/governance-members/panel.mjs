@@ -18,7 +18,7 @@ import {
 await mountPanel({
   setup() {
     const panel = usePanelContext();
-    const { instance, navigate, notify, t } = panel;
+    const { instance, navigate, t } = panel;
     const state = instance.state.values;
     const detailPath = computed(() => (typeof state.value.detailPath === "string" ? state.value.detailPath : ""));
     const roleDetailPath = computed(() => (typeof state.value.roleDetailPath === "string" ? state.value.roleDetailPath : ""));
@@ -62,15 +62,6 @@ await mountPanel({
     const batchApiKeyOp = usePanelOperation("batchApiKeySubmit", "issueApiKeyBatch", { entry: false });
     const addMemberBusy = computed(() => addMemberOp.running?.value === true || addMemberOp.dispatching?.value === true);
     const batchApiKeyBusy = computed(() => batchApiKeyOp.running?.value === true || batchApiKeyOp.dispatching?.value === true);
-    const batchApiKeyDescriptor = computed(() =>
-      batchApiKeyOp.state.value.status === "ready"
-        ? (batchApiKeyOp.state.value.value?.issueApiKeyBatch ?? null)
-        : null,
-    );
-    const batchApiKeyUnavailableReason = computed(() => {
-      const reason = batchApiKeyDescriptor.value?.unavailable?.reason;
-      return typeof reason === "string" ? reason.trim() : "";
-    });
 
     // Keep scalar roleIds state synchronized with checked platform:Role refs for users.addMember.
     watch(
@@ -211,7 +202,6 @@ await mountPanel({
 
     function onCreateSaved() {
       closeCreateImmediate();
-      notify({ kind: "success", text: t("create.saved") });
     }
 
     function openAddMember() {
@@ -251,11 +241,9 @@ await mountPanel({
     function onAddMemberDone(outcome) {
       if (outcome?.kind !== "success") return;
       closeAddMember();
-      notify({ kind: "success", text: t("addMember.added") });
     }
 
     function openBatchApiKey() {
-      if (batchApiKeyUnavailableReason.value) return;
       const initialScope = checkedCount.value > 0 ? "selected" : "all";
       instance.state.setState({
         batchApiKeyDialog: true,
@@ -307,7 +295,6 @@ await mountPanel({
       batchApiKeyBusy,
       batchScopeModel,
       batchRegenerateModel,
-      batchApiKeyUnavailableReason,
       batchApiKeySubmitDisabled,
       openDetail,
       onRowAction,

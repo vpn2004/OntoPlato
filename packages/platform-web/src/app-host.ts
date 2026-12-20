@@ -1,4 +1,5 @@
 import type { AppExecutionContext } from "@ontomato/contracts/execution-context";
+import { normalizeGatewayTimeoutErrorBody } from "@ontomato/contracts/error-body";
 import {EXECUTION_CONTEXT_HEADER,previewExecutionContextHeader} from '@ontomato/contracts/execution-context';
 import { defineComponent,ref,watch,h,type App } from "vue";
 import { ElCheckbox } from "element-plus";
@@ -17,7 +18,7 @@ import {
 import type { PlatformPreferences } from "@ontomato/platform-admin";
 import { workbenchAuth } from "@ontomato/platform-core/utils/auth";
 import { readRuntimeConfig } from "./config";
-import { fetchWorkbench, nodeApiRequest } from '@ontomato/platform-core';
+import { ApiRequestError, fetchWorkbench, nodeApiRequest } from '@ontomato/platform-core';
 import {invalidateProductData} from '@ontomato/contracts/product-invalidation';
 import {installAppBridge} from './app-bridge';
 import type {PanelObjectChange} from '@ontomato/panel-runtime';
@@ -114,12 +115,26 @@ export async function confirmPanelIntent(
   if(!options?.skipDialog&&confirmation.kind!=='none'&&!await askPerson(label,confirmation,choice,options?.appendTo))return {decision:'cancel'};
   options?.onConfirmed?.();
   if (options?.beforeDispatch) await options.beforeDispatch();
-  const sent=await nodeApiRequest(`/api/panel-operations/intents/${encodeURIComponent(intentId)}/dispatch`,{
-    method:'POST', headers, body:JSON.stringify({...(candidate&&{source:scope}),...(option&&{option:choice.option})}),
-  });
-  const answer=await sent.json();
-  if(!sent.ok)throw new Error(answer.error?.message??'Operation request failed');
-  const response=panelHumanOperationDispatchResponseSchema.parse(answer);
+  let response: PanelHumanOperationDispatchResponse;
+  try {
+    const sent=await nodeApiRequest(`/api/panel-operations/intents/${encodeURIComponent(intentId)}/dispatch`,{
+      method:'POST', headers, body:JSON.stringify({...(candidate&&{source:scope}),...(option&&{option:choice.option})}),
+    });
+    const answer=await sent.json();
+    if(!sent.ok)throw new Error(answer.error?.message??'Operation request failed');
+    response=panelHumanOperationDispatchResponseSchema.parse(answer);
+  } catch (error) {
+    // A gateway timeout on the dispatch POST leaves delivery unknowable: the server may already have accepted
+    // the write behind the proxy, so report the same `unknown` outcome contract instead of advising a retry.
+    if (error instanceof ApiRequestError && error.status === 504) {
+      const normalized = error.problem ? normalizeGatewayTimeoutErrorBody(error.problem) : null;
+      const detail = normalized?.detail ?? "504 Gateway Timeout";
+      const message = normalized?.correlationId ? `${detail}\ncorrelationId: ${normalized.correlationId}` : detail;
+      response = { kind: "dispatched", intentId, outcome: { kind: "unknown", message } };
+    } else {
+      throw error;
+    }
+  }
   // The page hears the answer while it still shows what the write ran on, before the changes below reach it.
   options?.onDispatched?.(response);
   // What the owner reports changed reaches the page the way a conversation's change does: every shown object is read again.
@@ -134,6 +149,10 @@ export async function confirmPanelIntent(
   return {decision:'confirm',response};
 }
 
+function confirmationObjectKey(item: PanelOperationImpact['objects'][number]): string {
+  return `${item.target.objectType}\0${item.target.primaryKey}`;
+}
+
 /**
  * The platform's dialog naming what an operation acts on and what its owner said goes with it; true when confirmed. The
  * owner's one option is a checkbox whose state the dialog writes into `answer`.
@@ -141,6 +160,7 @@ export async function confirmPanelIntent(
 function askPerson(label:string,confirmation:Exclude<PanelHumanOperationConfirmation,{kind:'none'}>,answer:{option?:boolean},appendTo?:HTMLElement){
   const {t,locale}=workbenchI18n().global;
   // The owner's names are text: each is rendered as a text node, never as markup.
+  const list=(objects:PanelOperationImpact['objects'])=>objects.length?[h('ul',objects.map(object=>h('li',object.label)))]:[];
   const names=({objects,total}:Pick<PanelOperationImpact,'objects'|'total'>)=>[
     h('ul',objects.map(object=>h('li',object.label))),
     h('p',t('platform.confirmOperationTotal',{total})),
@@ -151,8 +171,34 @@ function askPerson(label:string,confirmation:Exclude<PanelHumanOperationConfirma
     ?confirmation.uploads.map(upload=>h('p',t('platform.confirmUploadFile',{name:upload.name,size:panelUploadSize(upload.size,locale.value)}))):[];
   const option=confirmation.kind==='impact'&&confirmation.impact.option;
   const checkbox=option?[h(ConfirmationOption,{label:option.label,checked:option.checked,onChange:(checked:boolean)=>{answer.option=checked;}})]:[];
-  const message=h('div',confirmation.kind==='impact'?[...files,...impact(confirmation.impact),...checkbox]
-    :[...names(confirmation.targets),...(confirmation.skippedSummary?[h('p',confirmation.skippedSummary)]:[]),...(confirmation.impact?impact(confirmation.impact):[])]);
+  let body;
+  if(confirmation.kind==='impact'){
+    body=[...files,...impact(confirmation.impact),...checkbox];
+  }else{
+    // Deduplicate target objects against impact objects so batch confirmations never repeat targets or totals.
+    const seen=new Set(confirmation.targets.objects.map(confirmationObjectKey));
+    const extraImpactObjects=confirmation.impact
+      ?confirmation.impact.objects.filter(item=>{
+        const key=confirmationObjectKey(item);
+        if(seen.has(key))return false;
+        seen.add(key);
+        return true;
+      })
+      :[];
+    const total=confirmation.impact
+      ?Math.max(confirmation.targets.total+extraImpactObjects.length,confirmation.impact.total)
+      :confirmation.targets.total;
+    body=[
+      ...list(confirmation.targets.objects),
+      ...(confirmation.skippedSummary?[h('p',confirmation.skippedSummary)]:[]),
+      ...(confirmation.impact?[
+        ...(confirmation.impact.summary?[h('p',confirmation.impact.summary)]:[]),
+        ...list(extraImpactObjects),
+      ]:[]),
+      h('p',t('platform.confirmOperationTotal',{total})),
+    ];
+  }
+  const message=h('div',body);
   return confirmDanger(message,label,{
     confirmButtonText:label,
     cancelButtonText:t('common.cancel'),
@@ -192,6 +238,9 @@ export function hostThemeMode(): "light" | "dark" {
 export function platformRouter(): Router {
   if (!hostRouter) throw new Error("The platform's router comes with its app host, which is not installed");
   return hostRouter;
+}
+export function maybePlatformRouter(): Router | undefined {
+  return hostRouter ?? undefined;
 }
 
 export function installAppHost(options: {

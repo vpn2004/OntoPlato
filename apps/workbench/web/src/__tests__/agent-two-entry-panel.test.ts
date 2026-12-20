@@ -1,3 +1,4 @@
+import { productProjectionSchema } from "@ontomato/contracts/product-panels";
 import { EditorView } from "../../../../../packages/foundation-ui/node_modules/@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineComponent, h, nextTick, onBeforeUnmount } from "vue";
@@ -10,7 +11,7 @@ import type { ProductPanelReadRequest } from "@ontomato/contracts/panel-host";
 import { panelAddress } from "@ontomato/contracts/panel-host";
 import { definePanel } from "@ontomato/contracts/panel-manifest";
 import type { PanelFormDescription, PanelFormValues } from "@ontomato/contracts/panel-projection";
-import { DELETE_AGENT, platformObjectTypes } from "@ontomato/contracts/platform-object-types";
+import { CREATE_AGENT_SESSION, DELETE_AGENT, platformObjectTypes } from "@ontomato/contracts/platform-object-types";
 import { platformTypeTableEntrySchema } from "@ontomato/contracts/platform-type-table";
 import type { ApplicationPanelUse, ProductProjection } from "@ontomato/contracts/product-panels";
 import { components } from "../../../../../packages/apps-sdk/src/catalogue";
@@ -59,11 +60,27 @@ const typeTable = {
                 inputSchema: { type: "object" },
                 target: { source: "input", input: "agent" },
               },
+              {
+                id: CREATE_AGENT_SESSION,
+                kind: "action",
+                effect: "write",
+                batch: false,
+                inputSchema: { type: "object" },
+                target: { source: "input", input: "agent" },
+              },
             ]
           : id === "platform:PermissionPolicy"
             ? [
                 {
                   id: "permissionPolicies.changeObjectPermission",
+                  kind: "action",
+                  effect: "write",
+                  batch: false,
+                  inputSchema: { type: "object" },
+                  target: { source: "none" },
+                },
+                {
+                  id: "objectCoauthors.update",
                   kind: "action",
                   effect: "write",
                   batch: false,
@@ -104,7 +121,7 @@ function compilePanel(
         typeTable,
         components: builtinCatalogue,
       });
-      projections.set(entry.id!, {
+      projections.set(entry.id!, productProjectionSchema.parse({
         ...projection,
         id: entry.id!,
         name: memberName,
@@ -116,7 +133,7 @@ function compilePanel(
         revision: 1,
         createdAt: "2026-11-24T00:00:00.000Z",
         updatedAt: "2026-11-24T00:00:00.000Z",
-      });
+      }));
       return [memberName, { ...placement, target: { projectionId: entry.id! } }];
     }),
   );
@@ -489,6 +506,29 @@ function mountTwoEntryApp(options: {
             },
           });
         }
+        if (member === "chat") {
+          if (!targetRef?.primaryKey) return Response.json({ status: "ready", value: {} });
+          const found = agentList.find((item) => item.id === targetRef.primaryKey);
+          const unavailable = found?.enabled === false
+            ? { reason: "This agent is disabled and cannot start a conversation." }
+            : undefined;
+          return Response.json({
+            status: "ready",
+            value: {
+              createSession: {
+                kind: "action",
+                handlerRef: CREATE_AGENT_SESSION,
+                label: "Create conversation",
+                effect: "write",
+                target: { source: "input", input: "agent" },
+                inputSchema: {},
+                resultSchema: {},
+                batch: false,
+                ...(unavailable ? { unavailable } : {}),
+              },
+            },
+          });
+        }
         if (member === "remove") {
           if (!targetRef?.primaryKey) return Response.json({ status: "ready", value: {} });
           const found = agentList.find((item) => item.id === targetRef.primaryKey);
@@ -558,7 +598,7 @@ function mountTwoEntryApp(options: {
         const override = member === "header" ? options.recordResponse?.(id) : null;
         if (override) return override;
         const found = agentList.find((item) => item.id === id);
-        if (!found) return Response.json({ status: "error", message: "Agent definition not found" });
+        if (!found) return Response.json({ status: "error", error: { code: "PANEL_READ_FAILED", message: "Agent definition not found" } });
         return Response.json({ status: "ready", value: agentRecord(found) });
       }
       if (member === "permissions") {
@@ -577,18 +617,18 @@ function mountTwoEntryApp(options: {
             id: found.id,
             name: found.name,
             canManage,
-            fixedDistribution: false,
             kindDescriptor: {
               kind: "AGENT",
               label: "Agent",
               action: false,
               supportsDomainWide: true,
-              creatable: true,
-              levels: [
-                { id: "USE", label: "Use" },
-                { id: "VIEW", label: "View" },
-                { id: "EDIT", label: "Edit" },
-              ],
+              levels: found.category === "system"
+                ? [{ id: "USE", label: "Use" }]
+                : [
+                    { id: "USE", label: "Use" },
+                    { id: "VIEW", label: "View" },
+                    { id: "EDIT", label: "Edit" },
+                  ],
             },
             domainWide: {
               supported: true,
@@ -601,9 +641,6 @@ function mountTwoEntryApp(options: {
             },
             authorRow: found.category === "custom"
               ? { authors: [{ id: "u-owner", name: "Alice" }], levelLabel: "Edit", userCount: 1 }
-              : null,
-            platformBuiltinRow: found.category === "system"
-              ? { label: "Domain Admin", levelLabel: "Edit" }
               : null,
             policies: rows.map((row) => ({
               policyId: row.policyId,
@@ -787,12 +824,17 @@ function mountTwoEntryApp(options: {
           },
         });
       }
+      const saveValues = (meta?.input?.values ?? {}) as Record<string, unknown>;
+      if (meta?.targetId && typeof saveValues.enabled === "boolean") {
+        const targetAgent = agentList.find((item) => item.id === meta.targetId);
+        if (targetAgent) targetAgent.enabled = saveValues.enabled;
+      }
       return Response.json({
         kind: "dispatched",
         intentId,
         outcome: {
           kind: "success",
-          data: meta?.input?.values ?? {},
+          data: saveValues,
           affected: {
             objects: meta?.targetId ? [{ objectType: AGENT_DEFINITION, primaryKey: meta.targetId }] : [],
             objectTypes: [AGENT_DEFINITION],
@@ -874,22 +916,19 @@ async function openDetailSection(page: { element: HTMLElement }, label: string) 
   await nextTick();
 }
 
-function headerMoreButton(page: { element: HTMLElement }): HTMLButtonElement | undefined {
+function headerDeleteButton(page: { element: HTMLElement }): HTMLButtonElement | undefined {
   return [...page.element.querySelectorAll<HTMLButtonElement>(".sdk-page-header button")]
-    .find((button) => button.textContent?.trim() === "···");
+    .find((button) => button.textContent?.trim() === "Delete agent");
 }
 
 async function clickHeaderDelete(page: { element: HTMLElement }) {
-  const more = headerMoreButton(page);
-  expect(more, "Expected header overflow menu button").toBeTruthy();
-  more!.click();
-  const item = await vi.waitFor(() => {
-    const found = [...document.querySelectorAll<HTMLElement>(".el-dropdown-menu__item")]
-      .find((candidate) => candidate.textContent?.trim() === "Delete");
-    if (!found) throw new Error("Expected Delete item in header overflow menu");
+  const button = await vi.waitFor(() => {
+    const found = headerDeleteButton(page);
+    if (!found) throw new Error("Expected visible Delete agent button in the page header");
     return found;
   });
-  item.click();
+  expect(button.disabled).toBe(false);
+  button.click();
 }
 
 afterEach(() => {
@@ -1043,7 +1082,7 @@ describe("agent-settings & agent-detail two-entry builtin panels", () => {
       // A new agent has no ID yet: the skill catalogue is read for a draft rather than waiting for a selection.
       await vi.waitFor(() => expect(app.reads.some((r) => r.memberPath[0]?.member === "skills"
         && "dataName" in r && r.dataName === "options" && r.inputs.agentTarget === "draft")).toBe(true));
-      expect(page.element.querySelector(".agent-detail-dropdown-danger")).toBeNull();
+      expect(headerDeleteButton(page)).toBeUndefined();
       expect(document.querySelector(".el-dialog")).toBeNull();
       const promptSection = [...page.element.querySelectorAll<HTMLButtonElement>(".agent-detail-nav-item")]
         .find(btn => btn.textContent?.trim() === detailSource.content.messages.en["section.prompt"])!;
@@ -1133,10 +1172,13 @@ describe("agent-settings & agent-detail two-entry builtin panels", () => {
       });
       expect(page.element.textContent).toContain("Quality Diagnosis");
       expect(page.element.textContent).toContain("System");
-      expect(page.element.textContent).toContain("only support changing their model configuration");
+      expect(page.element.textContent).toContain("platform-managed prompts and built-in skills and cannot be disabled or deleted");
       expect(page.element.querySelector('[data-field="/systemPrompt"]')).toBeNull();
-      // Delete is not offered in the header overflow menu for system built-in agents.
-      expect(headerMoreButton(page)).toBeUndefined();
+      // Delete is not offered in the page header for system built-in agents and its member wrapper stays hidden.
+      expect(headerDeleteButton(page)).toBeUndefined();
+      await vi.waitFor(() => {
+        expect(page.element.querySelector<HTMLElement>('[data-member="remove"]')?.hidden).toBe(true);
+      });
     } finally {
       page.app.unmount();
     }
@@ -1164,7 +1206,10 @@ describe("agent-settings & agent-detail two-entry builtin panels", () => {
       expect(page.element.textContent).toContain("Preset");
       // View class is only shown in ontology manager context, not under /agents/settings/detail.
       expect(page.element.textContent).not.toContain("View class");
-      expect(headerMoreButton(page)).toBeUndefined();
+      expect(headerDeleteButton(page)).toBeUndefined();
+      await vi.waitFor(() => {
+        expect(page.element.querySelector<HTMLElement>('[data-member="remove"]')?.hidden).toBe(true);
+      });
 
       // Back returns to /agents/settings (the wired catalogPath).
       const backBtn = page.element.querySelector<HTMLButtonElement>(".sdk-page-header-back");
@@ -1241,11 +1286,33 @@ describe("agent-settings & agent-detail two-entry builtin panels", () => {
         .find((btn) => btn.textContent?.trim() === "View class");
       expect(viewClassBtn).toBeUndefined();
 
-      // Delete lives in the header overflow menu and returns to /ontology/agents.
+      // Delete is directly visible in the page header and returns to /ontology/agents.
       await clickHeaderDelete(page);
       await vi.waitFor(() => {
         expect(deletedId).toBe(CUSTOM_ID);
         expect(app.router.currentRoute.value.path).toBe("/ontology/agents");
+      });
+    } finally {
+      page.app.unmount();
+    }
+  });
+
+  it("returns to /agents/settings after deleting a custom agent from the Agent platform entry", async () => {
+    let deletedId: string | null = null;
+    const app = mountTwoEntryApp({
+      appId: "agents",
+      initialPath: panelAddress("/agents/settings/detail", { selected: CUSTOM_ID }),
+      onDeleted: (id) => { deletedId = id; },
+    });
+    const page = await app.open();
+    try {
+      await vi.waitFor(() => {
+        expect(page.element.querySelector('[data-field="/name"] input')).toBeTruthy();
+      });
+      await clickHeaderDelete(page);
+      await vi.waitFor(() => {
+        expect(deletedId).toBe(CUSTOM_ID);
+        expect(app.router.currentRoute.value.path).toBe("/agents/settings");
       });
     } finally {
       page.app.unmount();
@@ -1373,7 +1440,7 @@ describe("agent-settings & agent-detail two-entry builtin panels", () => {
       ]);
       expect(page.element.querySelector(".sdk-obj-perm")).toBeNull();
       expect(app.reads.some((r) => "dataName" in r && r.memberPath[0]?.member === "permissions")).toBe(false);
-      expect(headerMoreButton(page)).toBeUndefined();
+      expect(headerDeleteButton(page)).toBeUndefined();
 
       await openDetailSection(page, "Basic information");
       await vi.waitFor(() => {
@@ -1393,11 +1460,12 @@ describe("agent-settings & agent-detail two-entry builtin panels", () => {
     try {
       await vi.waitFor(() => {
         expect(page.element.textContent).toContain("feature access gate");
-        expect(page.element.textContent).toContain("Domain Admin");
+        expect(page.element.textContent).toContain("Everyone in domain");
       });
+      expect(page.element.querySelector(".sdk-obj-perm")).toBeTruthy();
+      expect(page.element.textContent).not.toContain("Platform built-in");
       const screenHead = page.element.querySelector(".agent-detail-screen-head")?.textContent ?? "";
-      expect(screenHead).toContain("Manage audience and policy access.");
-      expect(screenHead).not.toContain("execution identity");
+      expect(screenHead).toContain("Manage audience, policy access and unattended execution identity.");
       expect(detailSectionButton(page, "Permissions").getAttribute("aria-current")).toBe("page");
     } finally {
       page.app.unmount();
@@ -1477,5 +1545,64 @@ describe("agent-settings & agent-detail two-entry builtin panels", () => {
 
     await runChatScenario();
     await runChatScenario("/applications/custom-app/workbench");
+  });
+
+  it("disables the chat button with the owner reason for a disabled agent and re-enables it after saving enabled", async () => {
+    const disabledAgent: MockAgent = {
+      id: CUSTOM_ID,
+      name: "Paused Analyst",
+      description: "Currently disabled",
+      enabled: false,
+      category: "custom",
+    };
+    const app = mountTwoEntryApp({
+      appId: "ontology",
+      agents: [disabledAgent],
+      initialPath: panelAddress("/ontology/agents/detail", { selected: CUSTOM_ID }),
+    });
+    const page = await app.open();
+    try {
+      const findChatButton = () => [...page.element.querySelectorAll<HTMLButtonElement>(".sdk-page-header button")]
+        .find((btn) => btn.textContent?.trim() === "Chat with this agent") ?? null;
+
+      await vi.waitFor(() => {
+        const btn = findChatButton();
+        expect(btn?.disabled).toBe(true);
+        const trigger = page.element.querySelector<HTMLElement>(".agent-detail-chat-action .sdk-unavailable-trigger");
+        expect(trigger?.getAttribute("aria-label")).toContain("This agent is disabled and cannot start a conversation.");
+      });
+
+      findChatButton()!.click();
+      await nextTick();
+      expect(app.router.currentRoute.value.path).toBe("/ontology/agents/detail");
+
+      // Re-enable in the form and save; owner availability re-reads and restores the chat button.
+      const enabledOption = [...page.element.querySelectorAll<HTMLElement>('[data-field="/enabled"] .el-segmented__item')]
+        .find((el) => el.textContent?.trim() === "Enabled");
+      expect(enabledOption).toBeTruthy();
+      enabledOption!.click();
+
+      const saveBtn = await vi.waitFor(() => {
+        const found = [...page.element.querySelectorAll<HTMLButtonElement>(".sdk-page-header-draft button")]
+          .find((btn) => btn.textContent?.trim() === "Save");
+        if (!found) throw new Error("Expected Save button after enabling agent");
+        return found;
+      });
+      saveBtn.click();
+
+      await vi.waitFor(() => {
+        const btn = findChatButton();
+        expect(btn?.disabled).toBe(false);
+        expect(page.element.querySelector(".agent-detail-chat-action .sdk-unavailable-trigger")).toBeNull();
+      });
+
+      findChatButton()!.click();
+      await vi.waitFor(() => {
+        expect(app.router.currentRoute.value.path).toBe("/agents/chat");
+      });
+      expect(app.router.currentRoute.value.query.agentId).toBe(CUSTOM_ID);
+    } finally {
+      page.app.unmount();
+    }
   });
 });

@@ -8,7 +8,6 @@ import {
   type ManagerCredential,
   type ManagerDataFallbacks,
 } from "./manager-api";
-import { metricViewsKey } from "@ontomato/apps-sdk/clients";
 import type { MessageKey, SharedKey, TextParams } from "@ontomato/platform-core/ontology-i18n";
 
 export type ManagerTheme = "light" | "dark";
@@ -43,8 +42,7 @@ const clientKey: InjectionKey<ManagerClient> = Symbol("ontology-manager-client")
 
 /**
  * The Manager's page-wide state for one page load: the context its components read and the one request client.
- * `install` provides them to the whole app, so the shell's navigation and the Manager pages share them, and provides
- * the client's MetricView reads to the `MetricViewData` the object views share with SDK apps.
+ * `install` provides them to the whole app, so the shell's navigation and the Manager pages share them.
  */
 export function createManager(options: ManagerOptions) {
   const context: ManagerContext = {
@@ -76,7 +74,6 @@ export function createManager(options: ManagerOptions) {
     install(app: App) {
       app.provide(contextKey, context);
       app.provide(clientKey, client);
-      app.provide(metricViewsKey, client.metricViews);
     },
   };
 }
@@ -88,7 +85,6 @@ export function provideManager(manager: Manager) {
   return {
     [contextKey as symbol]: manager.context,
     [clientKey as symbol]: manager.client,
-    [metricViewsKey as symbol]: manager.client.metricViews,
   };
 }
 
@@ -126,13 +122,4 @@ export function useSharedText() {
   const { t: translate } = useI18n();
   const t = (key: SharedKey, params?: TextParams) => translate(key, params ?? {});
   return { t };
-}
-
-/**
- * The platform's own words, from its groups (`platform`, ...) of the page's vue-i18n tree: an application's name is one
- * entry, read by the rail and by the application's own column, so the two cannot name it differently.
- */
-export function usePlatformText() {
-  const { t: translate } = useI18n();
-  return { pt: (key: "platform.operations") => translate(key) };
 }

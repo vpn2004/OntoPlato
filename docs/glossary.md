@@ -8,7 +8,7 @@ This glossary is the canonical Chinese ↔ English terminology reference for `do
 2. **Authoritative UI locale sources**:
    - `packages/data-engine-core/conf-defaults/lang/en.json` (and `zh-CN.json`)
    - `packages/data-engine-core/src/main/resources/applications/*.json` (built-in application and menu entry names)
-   - `packages/workbench-server/src/services/applications/builtins.ts` & `packages/workbench-server/src/i18n/locales/en.ts`
+   - `packages/data-engine-core/src/main/resources/applications/` & `packages/workbench-server/src/i18n/locales/en.ts`
    - `packages/platform-core/src/locales/base/en.ts` & `overrides/en.ts`
    - `packages/platform-core/src/locales/base/platform-schedules-en.ts` & `packages/contracts/resources/schedule-run-lang/en.json`
    - `packages/platform-core/src/ontology-i18n/locales/en.ts`
@@ -22,6 +22,7 @@ This glossary is the canonical Chinese ↔ English terminology reference for `do
 | --- | --- | --- | --- |
 | 个人工作台 | Personal workspace | `workbench-server` (`builtins.ts`), `builtin-panels` (`workspace/personal-workspace/panel.json`) | Default landing page (`/home`). |
 | 应用广场 | Application gallery | `builtin-panels` (`workspace/application-gallery/panel.json`) | Sentence case in UI (`gallery`, not `Gallery`). |
+| 稷下 | Stoa | `apps/workbench/web/src/edition/ProductApplicationIdentity.vue` | Product identity of the Agent platform; distinct from the Data Agent named 探微. |
 | 智能体平台 | Agent Platform | `platform-core` (`base/en.ts`: `app.name`), `conf-defaults/lang/en.json` | Main conversation workspace. |
 | 仪表盘（看板） | Dashboards | `workbench-server` (`builtins.ts`) | Singular: `dashboard`. |
 | 任务触发 | Task triggers | `applications/ontology.json`, `platform-core` (`base/platform-schedules-en.ts`, `base/en.ts`) | Unified replacement for legacy schedules and write tasks. |
@@ -29,11 +30,13 @@ This glossary is the canonical Chinese ↔ English terminology reference for `do
 | 智能体构建 | Agent Builder | `platform-core` (`base/en.ts`: `agentBuilder`) | Sidebar entry for configuring agents. |
 | 应用构建 | App builder | `workbench-server` (`builtins.ts`), `platform-core` (`base/en.ts`: `appBuilder.title`) | Sentence case in UI. |
 | 本体管理器 | Ontology manager | `applications/ontology.json`, `platform-core` (`base/en.ts`) | Four-layer semantic & governance console. |
+| 模型分层 | Model layer | `builtin-panels` (`ontology/ontology-graph/panel.json`) | Model browsing scope; independent of permissions. |
+| 业务模型 | Business model | `builtin-panels` (`ontology/ontology-graph/panel.json`) | Model browsing scope; independent of permissions. |
+| 知识模型 | Knowledge model | `builtin-panels` (`ontology/ontology-graph/panel.json`) | Model browsing scope; independent of permissions. |
 | 质量诊断 | Quality diagnosis | `workbench-server` (`builtins.ts`), `platform-core` (`base/en.ts`) | Built-in diagnostics app (`/ops`). |
 | 权限管理 | Permissions | `applications/permissions.json` | Domain identity, roles, policies, and organization. |
 | 系统设置 | System settings | `applications/settings.json`, `platform-core` (`base/en.ts`) | Domain models, connections, general settings, logs. |
 | 超管控制台 | Super Admin Console | `platform-admin` (`en.ts`: `superAdmin.title`) | Platform-level console for `superAdmin` (`#/super-admin`). |
-| 数据治理平台 | Data Governance | `applications/data-governance.json` | External/integrated governance entry when enabled. |
 
 ## 2. Ontology Manager Layers and Sections
 
@@ -54,6 +57,7 @@ Source: `packages/data-engine-core/src/main/resources/applications/ontology.json
 | 动作 | Actions / Action | `applications/ontology.json` (`ontology-actions`), `conf-defaults/lang/en.json` | Permission-checked write operation on business objects. |
 | 工作流 | Workflows / Workflow | `applications/ontology.json` (`ontology-workflows`) | Multi-step process orchestrating actions and roles. |
 | 技能 | Skill / Skills | `applications/ontology.json` (`ontology-skills`), `platform-core` (`base/en.ts`: `nav.skills`) | Navigation label under Capabilities is `Skill`; refer to the collection or concept as `Skills` / `skill`. |
+| 下载外部 Agent 技能包 | Download external Agent skills | `packages/builtin-panels/ontology/skills-library/panel.json` (`panel.downloadBundle`) | Skills page header action that downloads the current instance's built-in `ontoplato-*` skill bundle by language. |
 | 能力图谱 | Capability map | `applications/ontology.json` (`capability-map`) | `platform-core` (`ontology-i18n/locales/en.ts`) also capitalizes as `Capability Map`. |
 | 治理层 | Governance | `applications/ontology.json` (`groups.governance`) | Layer 3: shares pages with **Permissions**. |
 | 产品层 | Products | `applications/ontology.json` (`groups.products`) | Layer 4: components, projections, panels, applications, agents. |
@@ -75,6 +79,10 @@ Source: `packages/data-engine-core/src/main/resources/applications/ontology.json
 | 接口权限 / 功能组 | Interface permissions / Function groups | `platform-core` (`base/en.ts`: `effectivePermissionsManagementGroups`) | One of the three policy categories, granted by owner-declared function group (`READ` / `CHANGE`). |
 | 入口与对象 | Entry and object permissions | `platform-core` (`base/en.ts`: `effectivePermissionsEntryAndObject`) | Policy category covering app entries, metrics, actions, agents, panels, triggers. |
 | 业务数据 / 数据权限 | Data permissions | `platform-core` (`base/en.ts`), `platform-admin` (`en.ts`) | Row filters and column permissions per object type. |
+| 全部设为… | Set all to… | `builtin-panels` (`governance/governance-policy-detail/panel.json`: `detail.objectSetAll`) | Bulk tier action on each object-kind group in a policy's **Objects** tab. |
+| 清空 | Clear | `builtin-panels` (`governance/governance-policy-detail/panel.json`: `detail.objectClear`) | In the policy **Objects** tab, clears grants only in the current filtered result for that kind. |
+| 只看已给的 | Granted only | `builtin-panels` (`governance/governance-policy-detail/panel.json`: `detail.onlyGranted`) | Checkbox filtering the policy **Objects** tab to existing grants. |
+| 全选当前结果 | Select all current results | `apps-sdk` (`src/base/PickerDialog.vue`: `pickerSelectAll`) | Shared multi-select picker action; selects only enabled rows already loaded in the current filtered result. |
 | 模型 | Models | `applications/settings.json` (`groups.models`) | Settings group. |
 | 服务商和模型 | Providers & models | `applications/settings.json` (`model-connections`) | Model provider registration and connectivity test. |
 | 模型用途 | Model usage | `applications/settings.json` (`model-usage`) | Default chat model, embedding model, and vector rebuild. |
@@ -83,12 +91,15 @@ Source: `packages/data-engine-core/src/main/resources/applications/ontology.json
 | 数据适配器 | Data adapters | `applications/settings.json` (`data-adapters`) | Single-source and multi-source datasource setup. |
 | 外部 MCP 服务 | External MCP services | `applications/settings.json` (`external-mcp`) | Third-party MCP servers invoked by platform agents. |
 | 对外 MCP 服务 | Published MCP services | `applications/settings.json` (`published-mcp`), `platform-core` (`base/en.ts`) | Platform MCP endpoints (`/mcp/analysis-agents`, `/mcp/ops-agent`). |
+| 沙箱出网 | Sandbox egress | `applications/settings.json` (`sandbox-egress`), `builtin-panels` (`settings/sandbox-egress/panel.json`) | Domain egress policy and outbound audit records under **System settings → Connections**. |
 | 日志与监控 | Logs and monitoring | `applications/settings.json` (`groups.records`) | Settings group. |
 | 审计日志 | Audit log | `applications/settings.json` (`audit-log`) | Domain change audit history. |
 | 系统监控 | System monitoring | `applications/settings.json` (`system-monitor`) | Running version, build ID, and process/resource view. |
 | 域 | Domains | `platform-admin` (`en.ts`: `superAdmin.accountDomains`) | Isolated data and governance space; singular: `domain`. |
 | 账号（全局账号） | Accounts / Global accounts | `platform-admin` (`en.ts`: `superAdmin.accountsSection`) | Platform-wide user accounts managed in Super Admin Console. |
 | 身份插件 | Identity Plugins | `platform-admin` (`en.ts`: `superAdmin.identityPluginsSection`) | Use lowercase `identity plugin` in running prose. |
+| 预览同步 | Preview Sync | `platform-admin` (`en.ts`: `superAdmin.identityPlugins.previewSync`) | Read-only directory sync preview on **Super Admin Console → Identity Plugins**. |
+| 立即同步 | Sync Now | `platform-admin` (`en.ts`: `superAdmin.identityPlugins.syncNow`) | Runs directory sync on **Super Admin Console → Identity Plugins**. |
 | Turn 取证 | Turn evidence | `workbench-server` (`builtins.ts`) | Evidence inspection view in Quality diagnosis. |
 | 发现问题 | Find issues | `workbench-server` (`builtins.ts`) | Quality diagnosis sidebar group: **User feedback** (`用户反馈`), **Test results** (`测试结果`). |
 | 查原因 | Find the cause | `workbench-server` (`builtins.ts`) | Quality diagnosis sidebar group: **Turn evidence**, **Operations knowledge**, **Live logs**, **DSL execution**. |
@@ -149,7 +160,33 @@ Source: `packages/data-engine-core/src/main/resources/applications/ontology.json
 | 中文 | English | Source | Meaning |
 | --- | --- | --- | --- |
 | 本体增强知识库 | Ontology-enhanced knowledge base | `packages/data-engine-core/src/main/resources/applications/episteme.json` | Knowledge application |
+| 在线编辑 | Edit online | `apps/workbench/web/src/episteme/EpistemePage.vue` | Opens the configured document editor. |
+| 保存为新版本 | Save as new version | `apps/workbench/web/src/episteme/KnowledgeDocumentEditor.vue` | Saves an edited source as a draft for processing and later publication. |
+| 知识空间 | Knowledge space | `apps/workbench/web/src/episteme/text.ts` | Document and access management unit. |
+| 当前知识空间 | Current knowledge space | `apps/workbench/web/src/episteme/KnowledgeWorkspaceNav.vue` | Selected space. |
+| 知识空间权限与范围 | Knowledge space access and scope | `apps/workbench/web/src/episteme/EpistemePage.vue` | Space settings. |
+| 删除知识空间 | Delete knowledge space | `apps/workbench/web/src/episteme/EpistemePage.vue` | Deactivate a space. |
+| 删除文档 | Delete document | `apps/workbench/web/src/episteme/EpistemePage.vue` | Document deletion preview. |
+| 移入回收站 | Move to recycle bin | `apps/workbench/web/src/episteme/EpistemePage.vue` | Recoverable document deletion. |
+| 文档回收站 | Document recycle bin | `apps/workbench/web/src/episteme/EpistemePage.vue` | Restore deleted documents. |
+| 来源已删除 | Source deleted | `apps/workbench/web/src/episteme/KnowledgeConversation.vue` | Unavailable historical citation. |
 | 相关知识 | Related knowledge | `packages/builtin-panels/ontology/object-detail/panel.json` | Object knowledge projection |
+| 新建知识空间 | New knowledge space | `apps/workbench/web/src/episteme/KnowledgeWorkspaceNav.vue` | Creates and selects a knowledge space. |
+| 个人知识空间 | Personal | `apps/workbench/web/src/episteme/KnowledgeSpaceFields.vue` | Private to the creator unless shared. |
+| 部门知识空间 | Department | `apps/workbench/web/src/episteme/KnowledgeSpaceFields.vue` | Uses organization membership for access. |
+| 企业共享知识空间 | Company shared | `apps/workbench/web/src/episteme/KnowledgeSpaceFields.vue` | Readable by members of the current domain. |
+| 场景知识范围 | Scenario scope | `apps/workbench/web/src/episteme/KnowledgeSpaceFields.vue` | A virtual selection of existing documents. |
+| 知识范围 | Knowledge scope | `packages/workbench-server/src/i18n/locales/en.ts` | Limits an Agent's knowledge retrieval. |
+| 智能体知识范围 | Agent knowledge scope | `apps/workbench/web/src/episteme/EpistemePage.vue` | Configures scopes for an editable Agent. |
+| 可查看 | Reader | `apps/workbench/web/src/episteme/KnowledgeSpaceFields.vue` | Reads a shared knowledge space. |
+| 可维护 | Contributor | `apps/workbench/web/src/episteme/KnowledgeSpaceFields.vue` | Reads and maintains a shared knowledge space. |
+| 可管理 | Manager | `apps/workbench/web/src/episteme/KnowledgeSpaceFields.vue` | Maintains content and configures sharing. |
+| 切片设置 | Chunk settings | `apps/workbench/web/src/episteme/EpistemePage.vue` | Per-upload text chunk length and overlap. |
+| 文档间关系 | Document relationships | `apps/workbench/web/src/episteme/DocumentRelations.vue` | Explicit links between documents. |
+| 复审与有效期 | Review and validity | `apps/workbench/web/src/episteme/text.ts` | Document date status, independent of extracted content review. |
+| 复审日期已到 | Review date reached | `apps/workbench/web/src/episteme/text.ts` | The active document reached its scheduled review date. |
+| 有效期已过 | Validity expired | `apps/workbench/web/src/episteme/text.ts` | The active document passed its validity end date. |
+| 处理提醒 | Manage reminder | `apps/workbench/web/src/episteme/text.ts` | Opens document metadata to check and update dates. |
 | 文档库 | Documents | `apps/workbench/web/src/episteme/text.ts` | Episteme workspace |
 | 知识检索 | Knowledge search | `apps/workbench/web/src/episteme/text.ts` | Episteme workspace |
 | 术语表 | Terms | `apps/workbench/web/src/episteme/text.ts` | Episteme workspace |
@@ -183,3 +220,24 @@ Source: `packages/data-engine-core/src/main/resources/applications/ontology.json
 | 展开上下文 | Show context | `apps/workbench/web/src/episteme/KnowledgeEvidence.vue` | Source text and readable neighbors. |
 | 折叠分组 | Collapse groups | `apps/workbench/web/src/episteme/ObjectBacklinks.vue` | Collapse source document groups. |
 | 展开分组 | Expand groups | `apps/workbench/web/src/episteme/ObjectBacklinks.vue` | Expand source document groups. |
+| 市场 | Market | `builtin-panels/workspace/application-gallery/panel.json` | Secondary view in Application gallery combining the merged installable catalog and installed package management. |
+| 可安装 / 已安装 | Installable / Installed | `builtin-panels/workspace/application-gallery/panel.json` | Switch inside the Market view between browsing configured source catalogs and managing installed market instances. |
+| 我维护的 | Maintained by me | `builtin-panels/workspace/application-gallery/panel.json` | Switch in the Gallery view that replaces the cards with a table of applications the current user has maintenance permission for; each row has export and local-maintenance buttons. |
+| 导出 | Export | `builtin-panels/workspace/application-gallery/panel.json` (`market.export`) | Row button in the Maintained by me table that opens the export form. |
+| 导出安装包 | Export package | `builtin-panels/workspace/application-gallery/panel.json` | Export a maintainable application as a market package ZIP archive. |
+| 市场包 | Market package | `builtin-panels/workspace/application-gallery/panel.json` | Portable ZIP archive distributed for market installation and upgrade. |
+| 统一清单 | Unified manifest | Docs convention (`ontoplato-market.json`) | Market manifest every market package carries next to its original format. |
+| 包标识 | Package ID | `workbench-server` (`en.ts`: `panels.market.packageId`) | Market identifier in `publisher:kind:name` form, without source level. |
+| 公开来源 / 私有来源 | Public source / Private source | `builtin-panels/workspace/application-gallery/panel.json` | Market sources a deployment reads its catalog from. |
+| 来源仓 | Source repository | Docs convention | Reviewed repository whose pipeline runs `market-cli stage` and publishes a market source. |
+| 从文件安装 | Install from file | `builtin-panels/workspace/application-gallery/panel.json` | Upload market package ZIP archive(s), review preflight, map inputs, and publish directly. |
+| 转为本地维护 | Transfer to local maintenance | `builtin-panels/workspace/application-gallery/panel.json` | Irreversibly detach a market-managed application so the current domain maintains it locally. |
+| 市场托管（受管） | Managed by market | `builtin-panels/workspace/application-gallery/panel.json` | Managed state of an application installed from the market; prevents direct local edits until transferred to local maintenance. |
+| 执行引擎 | Execution engine | `workbench-server` (`en.ts`: `panels.agentForm.engine`) | Agent field selecting the engine that runs the model-and-tool loop for new sessions. |
+| 执行引擎适配器 | Execution engine adapter | `platform-admin` (`en.ts`: `kindExecutionEngineAdapter`) | Market kind `execution-engine-adapter`; deployment-level plugin loaded by `agent-runtime`. Lowercase in running prose. |
+| 本次启动运行态 / 磁盘待生效变更 | Runtime this startup / Pending disk changes | `platform-admin` (`en.ts`: `runtimeLoadedColumn`, `pendingChangesColumn`) | Installed deployment plugin columns in Super Admin Console → Market. |
+| 已加载 / 失败 | Loaded / Failed | `platform-admin` (`en.ts`: `runtimeStatusLoaded`, `runtimeStatusFailed`) | Runtime state of an installed deployment plugin at this startup. |
+| 待启用 / 待替换 / 待移除 | Pending enable / Pending replacement / Pending removal | `platform-admin` (`en.ts`: `pendingEnable`, `pendingReplace`, `pendingRemove`) | Disk changes that take effect after the owning service restarts. |
+| 任一等价来源即可 | Accept any equivalent source | `apps/workbench/web/src/episteme/KnowledgeRecordsPanel.vue` | Curator-confirmed alternative evidence. |
+| 失败环节 | Failure stage | `apps/workbench/web/src/episteme/KnowledgeRecordsPanel.vue` | Retrieval, citation, or answer-status failure. |
+| 受策略限制的片段 | Policy-restricted chunks | `apps/workbench/web/src/episteme/EpistemePage.vue` | Chunks blocked from embedding by label policy. |

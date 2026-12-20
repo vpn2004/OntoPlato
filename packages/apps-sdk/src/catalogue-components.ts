@@ -13,7 +13,6 @@ import { packageComponent, type ComponentPackageReader } from "@ontomato/panel-r
 /** One fetch per component, shared by every projection of every panel that names it. */
 const LAZY: Record<string, () => Promise<Component>> = {
   ...baseComponents,
-  MetricViewData: () => import("./base/MetricViewData.vue").then((module) => module.default),
   EChart: () => import("@ontomato/foundation-ui/chart").then((module) => module.EChart),
   FormFields: () => import("@ontomato/foundation-ui/form").then((module) => module.FormFields),
   CodeEditor: () => import("@ontomato/foundation-ui/code").then((module) => module.CodeEditor),
@@ -44,6 +43,11 @@ export function registerComponent(componentId: string, component: Component): vo
   if (LAZY[componentId] || fetched.has(componentId))
     throw new Error(`Component '${componentId}' is already registered`);
   fetched.set(componentId, component);
+}
+
+/** Looks up the catalogue entry of one component of this version without throwing when absent. */
+export function findComponentMeta(componentId: string): ComponentMetadata | undefined {
+  return META.get(componentId);
 }
 
 /** The catalogue entry of one component of this version. */

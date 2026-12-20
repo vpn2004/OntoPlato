@@ -7,14 +7,12 @@ import io.ontomato.dataengine.service.authorization.AuthorizationPolicies;
 import io.ontomato.dataengine.service.authorization.AuthorizationService;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.CredentialLimit;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.VerifiedIdentity;
-import io.ontomato.dataengine.service.authorization.AuthorizationTypes.ManagementGroupGrant;
 import io.ontomato.dataengine.service.authorization.AuthorizationTypes.ObjectGrant;
 import io.ontomato.dataengine.service.authorization.ManagementEndpoint;
-import io.ontomato.dataengine.service.authorization.ManagementOperations;
 import io.ontomato.dataengine.service.identity.SaTokenIdentityService;
 import io.ontomato.dataengine.service.sys.PostPermissionSvc;
 import io.ontomato.dataengine.service.sys.panel.GovernancePanelCopy;
-import java.util.LinkedHashMap;
+import io.ontomato.dataengine.service.sys.panel.PermissionPolicyObjectForm;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -34,41 +32,42 @@ public class PolicyConfigurationController {
     private final AuthorizationService authorization;
     private final SaTokenIdentityService identity;
     private final PostPermissionSvc dataPermissions;
+    private final PermissionPolicyObjectForm objectForm;
 
     public record Policy(String policyId) {}
-    public record ManagementSelection(String policyId, List<ManagementGroupGrant> groups) {}
+    public record ManagementSelection(String policyId, List<String> managementOperations) {}
     public record Rule(String id) {}
+
+    public record PolicyAction(String id, String name, String targetClass) {}
+
+    @GetMapping("/action-catalog")
+    @ManagementEndpoint(AuthorizationPolicies.READ)
+    public R<List<PolicyAction>> actionCatalog() {
+        return R.ok(objectForm.actionCatalog(identity.getCurrentUser().getDomainId()).stream()
+                .map(item -> new PolicyAction(item.id(), item.label(), item.description()))
+                .toList());
+    }
 
     @GetMapping("/management-catalog")
     @ManagementEndpoint(AuthorizationPolicies.READ)
-    public R<List<AuthorizationPolicies.ManagementGroupCatalogEntry>> managementCatalog(
+    public R<AuthorizationPolicies.ManagementOperationCatalog> managementCatalog(
             @RequestHeader(value = ControllerConst.LANG_HEADER_KEY, required = false) String lang) {
-        return R.ok(policies.managementGroupCatalog(GovernancePanelCopy.of(lang)));
+        return R.ok(policies.managementOperationCatalog(GovernancePanelCopy.of(lang)));
     }
 
     @PostMapping("/management")
     @ManagementEndpoint(AuthorizationPolicies.READ)
-    public R<List<ManagementGroupGrant>> management(@RequestBody Policy input) {
-        return R.ok(policies.listManagementGroupGrants(subject(), input.policyId()));
+    public R<List<String>> management(@RequestBody Policy input) {
+        return R.ok(policies.listManagementOperations(subject(), input.policyId()).stream().sorted().toList());
     }
 
     @PostMapping("/management/replace")
     @ManagementEndpoint(AuthorizationPolicies.CHANGE)
     public R<Boolean> replaceManagement(@RequestBody ManagementSelection input) {
-        if (input == null || input.groups() == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Management groups are required.");
+        if (input == null || input.managementOperations() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Management operations are required.");
         }
-        var groups = new LinkedHashMap<String, ManagementOperations.Access>();
-        for (var grant : input.groups()) {
-            if (grant == null || grant.groupId() == null || grant.access() == null) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Management groupId and access are required.");
-            }
-            if (groups.putIfAbsent(grant.groupId(), grant.access()) != null) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                        "Duplicate group_id " + grant.groupId() + " for policy_id " + input.policyId());
-            }
-        }
-        policies.replaceManagementGroups(subject(), input.policyId(), groups);
+        policies.replaceManagementOperations(subject(), input.policyId(), input.managementOperations());
         return R.ok(true);
     }
 

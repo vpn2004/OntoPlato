@@ -25,7 +25,6 @@ import io.ontomato.dataengine.dao.FunctionDao;
 import io.ontomato.dataengine.dao.JSONRuleDao;
 import io.ontomato.dataengine.dao.VectorRebuildState;
 import io.ontomato.dataengine.service.*;
-import io.ontomato.dataengine.service.agent.ActionCreationService;
 import io.ontomato.dataengine.service.agent.AgentHttpException;
 import io.ontomato.dataengine.service.agent.AgentRuntimeClient;
 import io.ontomato.dataengine.service.agent.OntologyAgentAccess;
@@ -53,42 +52,29 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class JacksonAgentBoundaryTest {
   @Test
-  void agentCatalogueUsesCurrentDomainActionCreateWithoutConsultingKnowledgePermissions() throws Exception {
+  void agentCatalogueExposesOnlyPermittedRetrieverInCurrentDomain() throws Exception {
     var identity = mock(SaTokenIdentityService.class);
     var caller = new OntologyAgentStore.Owner("creator", "domain-a");
     when(identity.getCurrentUser()).thenReturn(new QueryAccessService.GrantUser(caller.userId(), caller.domainId()));
-    var subjects = mock(AuthorizationSubjects.class);
-    var policies = mock(JdbcAuthorizationStore.class);
-    var roles = Set.of("member");
-    var policy = "action-policy";
-    when(subjects.resolveRoles(caller.domainId(), caller.userId()))
-        .thenReturn(new RoleResolution(roles, roles, List.of(), Set.of(), Map.of(), false));
-    when(policies.policies(caller.domainId(), roles))
-        .thenReturn(List.of(new PolicyRef("member", policy, PolicyKind.OBJECT)));
-    var createTarget = new ObjectTarget(caller.domainId(), Kind.ACTION, "");
-    when(policies.objectGrants(createTarget, Verb.CREATE, Set.of(policy)))
-        .thenReturn(List.of(new ObjectGrant(policy, createTarget, Verb.CREATE, null)), List.of());
-
-    var authorization = new AuthorizationService(subjects, policies, null, null, null);
     var retrieval = mock(OntologyRetrievalService.class);
-    when(retrieval.canUse(caller)).thenReturn(true);
+    when(retrieval.canUse(caller)).thenReturn(true, false);
     var labels = mock(OntologyAgentLabels.class);
     when(labels.localize(anyString(), any(), anyString())).thenAnswer(call -> call.getArgument(1));
-    var host = new OntologyAgentHost(null, null, retrieval, null, null, labels, authorization);
+    var definitions = mock(io.ontomato.dataengine.service.agent.OntologyAgentDefinitions.class);
+    when(definitions.readRetrieverDefinition(caller.domainId())).thenReturn(new JSONObject());
+    var host = new OntologyAgentHost(null, null, retrieval, null, labels, definitions);
     var access = new OntologyAgentAccess(null, identity, null, null);
     var mvc = statusBoundary(host, access);
-    var action = "$.agents[?(@.id == '%s')]".formatted(ActionCreationService.AGENT);
     var retriever = "$.agents[?(@.id == '%s')]".formatted(OntologyAgentStore.RETRIEVER);
 
     mvc.perform(get("/ontology/ai/agents").header("X-Domain-Id", "other-domain"))
         .andExpect(status().isOk())
-        .andExpect(jsonPath(action).isNotEmpty())
+        .andExpect(jsonPath("$.agents.length()").value(1))
         .andExpect(jsonPath(retriever).isNotEmpty());
 
     mvc.perform(get("/ontology/ai/agents"))
         .andExpect(status().isOk())
-        .andExpect(jsonPath(action).isEmpty())
-        .andExpect(jsonPath(retriever).isNotEmpty());
+        .andExpect(jsonPath("$.agents.length()").value(0));
   }
 
   @Test
@@ -115,7 +101,7 @@ class JacksonAgentBoundaryTest {
           gate.requireRetrievable("domain-a");
           return null;
         });
-    var controller = new OntologyGenerationController(null, null, access, null, null, null);
+    var controller = new OntologyGenerationController(null, null, access, null, null);
     ReflectionTestUtils.setField(controller, "platform", platform);
     var mvc = MockMvcBuilders.standaloneSetup(controller)
         .setControllerAdvice(new OntologyAgentErrors(messages), new BaseControllerAdvice())
@@ -137,7 +123,7 @@ class JacksonAgentBoundaryTest {
     var authority = new QueryAccessService.Access(new QueryAccessService.GrantUser("author", "domain-a"),
         null, null, null, null, List.of("student", "workflow_run", "unrelated"));
     when(access.current(any())).thenReturn(new OntologyAgentAccess.Context(owner, authority, null, null, "en", null, null));
-    var controller = new OntologyGenerationController(generation, null, access, null, null, null);
+    var controller = new OntologyGenerationController(generation, null, access, null, null);
     var mvc = MockMvcBuilders.standaloneSetup(controller)
         .setControllerAdvice(new OntologyAgentErrors((language, key) -> key))
         .setMessageConverters(new MappingJackson2HttpMessageConverter()).build();

@@ -15,7 +15,7 @@ describe("EffectivePermissionsView", () => {
             organizationRoleGrants: ["Dept Manager — Engineering / Platform"],
             entryPermissions: ["Governance / Members"],
             objectPermissions: ["Workflow / Weekly review"],
-            managementGroupCount: 2,
+            managementOperationCount: 2,
           },
         },
         orgShares: [
@@ -33,9 +33,27 @@ describe("EffectivePermissionsView", () => {
             },
           },
         ],
-        managementGroups: [
-          { id: "workflow", fields: { id: "workflow", name: "Workflow", access: "Read, Change", operationCount: 2 } },
-          { id: "records", fields: { id: "records", name: "Logs & Monitoring", access: "Read", operationCount: 4 } },
+        managementOperations: [
+          {
+            id: "workflow.save",
+            fields: {
+              id: "workflow.save",
+              name: "Save workflow",
+              groupLabel: "Workflow",
+              accessLabel: "Change",
+              sources: ["Ops Role → Admin Policy"],
+            },
+          },
+          {
+            id: "audit.logs.read",
+            fields: {
+              id: "audit.logs.read",
+              name: "View audit logs",
+              groupLabel: "Audit Logs",
+              accessLabel: "View",
+              sources: ["Auditor → Read Policy"],
+            },
+          },
         ],
         subjectData: [
           { id: "no-rules", fields: { fullData: false, coverage: "No rules" } },
@@ -77,19 +95,78 @@ describe("EffectivePermissionsView", () => {
     expect(targets.text()).toContain("Governance / Members");
     expect(targets.text()).toContain("Workflow / Weekly review");
 
-    // Collapsible searchable management function groups.
+    // Collapsible searchable per-operation interface permissions with group, access, and sources.
+    expect(wrapper.text()).toContain("2 interface operations");
     expect(wrapper.find(".sdk-epv-api-list").exists()).toBe(false);
     const expandBtn = wrapper.findAll("button").find(btn => btn.text().trim() === "Expand")!;
     await expandBtn.trigger("click");
     expect(wrapper.findAll(".sdk-epv-api-row")).toHaveLength(2);
+    expect(wrapper.text()).toContain("Ops Role → Admin Policy");
     await wrapper.get(".sdk-epv-api-search input").setValue("workflow");
     expect(wrapper.findAll(".sdk-epv-api-row")).toHaveLength(1);
+    expect(wrapper.get(".sdk-epv-api-row").text()).toContain("Change");
     expect(wrapper.get(".sdk-epv-api-row").text()).toContain("Workflow");
+    expect(wrapper.get(".sdk-epv-api-row").text()).toContain("Save workflow");
 
     // Data permission tabs: effective tab shows visible + group-only tags and skips no-access column.
     expect(wrapper.text()).toContain("Sales Order");
     expect(wrapper.text()).toContain("Amount (amount)");
     expect(wrapper.text()).toContain("Region (region) · Group only");
     expect(wrapper.text()).not.toContain("Secret (secret)");
+  });
+
+  it("renders allManagementOperations, wildcardObjectGrants, and wildcardSources badges", async () => {
+    const wrapper = mount(EffectivePermissionsView, {
+      props: {
+        record: {
+          fieldLabels: {
+            allManagementOperations: "All management operations (including future operations)",
+            wildcardObjectGrants: "Granted by a wildcard policy",
+          },
+          fields: {
+            directRoles: [{ label: "Admin" }],
+            allManagementOperations: true,
+            managementOperationCount: 42,
+            wildcardObjectGrants: {
+              kind: "json",
+              value: [
+                { kind: "ENTRY", targetKey: "*", verb: "ENTER" },
+                { kind: "PANEL", targetKey: "*", verb: "EDIT" },
+              ],
+            },
+          },
+        },
+        managementOperations: [
+          {
+            id: "workflow.save",
+            fields: {
+              id: "workflow.save",
+              name: "Save workflow",
+              groupLabel: "Workflow",
+              accessLabel: "Change",
+              sources: ["Admin → Admin Management"],
+              wildcardSources: {
+                kind: "json",
+                value: [
+                  { policyId: "p-admin-mgmt", roleId: "r-admin", targetKey: "*", label: "Granted by a wildcard policy" },
+                ],
+              },
+            },
+          },
+        ],
+      },
+      global: { plugins: [workbenchI18n()] },
+    });
+
+    expect(wrapper.get("[data-wildcard-management]").text()).toContain("All management operations");
+    const wildcardTags = wrapper.findAll("[data-wildcard-object-grant]");
+    expect(wildcardTags.map(tag => tag.text())).toEqual([
+      "ENTRY · * · ENTER",
+      "PANEL · * · EDIT",
+    ]);
+
+    const expandBtn = wrapper.findAll("button").find(btn => btn.text().trim() === "Expand")!;
+    await expandBtn.trigger("click");
+    expect(wrapper.get("[data-api-wildcard-source]").text()).toContain("Granted by a wildcard policy (*)");
   });
 });

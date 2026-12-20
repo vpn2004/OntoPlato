@@ -25,7 +25,11 @@ const resolved = useGraphRecords(props.edgeEnds);
 const nodes = computed(() => resolved.value.nodes);
 const links = computed(() => resolved.value.links);
 const loading = computed(() => resolved.value.loading);
-const readError = computed(() => resolved.value.error);
+const readError = computed(() =>
+  resolved.value.forbidden
+    ? (resolved.value.forbiddenReason || t("platform.dataForbidden"))
+    : resolved.value.error,
+);
 const edgesNotice = computed(() => resolved.value.edgesNotice);
 const coverageNotice = computed(() => resolved.value.coverageNotice);
 
@@ -64,6 +68,7 @@ function includeAdjacent() {
     :field="field.field.value"
     :path="field.field.value.path"
     :error="field.error.value ?? readError ?? undefined"
+    :immediate-error="Boolean(readError)"
     :changed="field.changed.value"
     :disabled="field.disabled.value"
     :value="field.value.value"

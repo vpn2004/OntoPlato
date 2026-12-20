@@ -38,6 +38,8 @@ const props = withDefaults(
     artifactRenderers?: readonly ArtifactRendererOverride[];
     /** Optional continuation callback for renderers that support continuing a conversation. */
     continueConversation?: (message: string) => Promise<void>;
+    /** Optional callback to ask the active agent to turn the previewed report into a PPTX when it carries the report skill. */
+    createPpt?: (message: string) => Promise<void>;
     /** Standalone mode only: authenticated artifact port. */
     client?: PanelChatHost["artifacts"];
     /** Standalone mode only: localized shell labels from `useShellLabels()`. */
@@ -49,6 +51,7 @@ const props = withDefaults(
     inline: true,
     artifactRenderers: undefined,
     continueConversation: undefined,
+    createPpt: undefined,
     client: undefined,
     labels: undefined,
   },
@@ -81,7 +84,7 @@ const defaultLabels = useShellLabels();
 const hostArtifactActions = computed(() => chatHost?.artifactActions ?? null);
 const pdfOperation = computed(() => Boolean(member?.projection.operations?.downloadReportPdf));
 const dashboardOperation = computed(() => Boolean(member?.projection.operations?.createReportDashboard));
-const hasReportOperations = computed(() => pdfOperation.value || dashboardOperation.value);
+const hasReportActions = computed(() => pdfOperation.value || dashboardOperation.value || Boolean(props.createPpt));
 
 const currentArtifact = shallowRef<AgentArtifactTarget | null>(props.artifact ?? null);
 watch(
@@ -119,15 +122,16 @@ function handleArtifactUpdate(next: AgentArtifactTarget | null) {
       @loaded="emit('loaded', $event)"
     >
       <template v-if="$slots.artifact" #artifact="scope"><slot name="artifact" v-bind="scope" /></template>
-      <template v-if="$slots['artifact-actions'] || hostArtifactActions || hasReportOperations" #artifact-actions="scope">
+      <template v-if="$slots['artifact-actions'] || hostArtifactActions || hasReportActions" #artifact-actions="scope">
         <slot v-if="$slots['artifact-actions']" name="artifact-actions" v-bind="scope" />
         <template v-else>
           <ReportArtifactActions
-            v-if="hasReportOperations && !hostArtifactActions"
+            v-if="hasReportActions && !hostArtifactActions"
             :artifact="scope.artifact"
             :title="scope.title"
             :pdf-operation="pdfOperation"
             :dashboard-operation="dashboardOperation"
+            :create-ppt="createPpt"
           />
           <component v-if="hostArtifactActions" :is="hostArtifactActions" v-bind="scope" />
         </template>

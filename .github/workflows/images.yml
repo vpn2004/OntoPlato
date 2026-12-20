@@ -1,16 +1,17 @@
 name: Images
 
-# develop pushes publish the moving dev tag;
-# v<major>.<minor>.<patch>-rc.<N> tags (on a release/* branch) publish <version> and rc;
-# v<major>.<minor>.<patch> tags (on main) publish <version> and latest;
+# develop pushes (and manual runs on develop) publish the moving dev tag (linux/amd64 only);
+# v<major>.<minor>.<patch>-rc.<N> tags (on a release/* branch) publish <version> and rc (amd64 + arm64);
+# v<major>.<minor>.<patch> tags on main promote the final RC indexes to <version> and latest;
 # other v* tag shapes do not build or publish images.
-# ci/** branch pushes build, smoke-test and rehearse the publish: they push the per-build
-# tags (which contain "-ci", so mirrors excluding CI build tags ignore them) and assemble
+# ci/** branch pushes build, smoke-test and rehearse the publish (amd64 + arm64): they push the
+# per-build tags (which contain "-ci", so mirrors excluding CI build tags ignore them) and assemble
 # the multi-architecture <build> tag, but never move dev, rc, latest, or a version.
 # One checkout at repository root.
 # Steps live in scripts/registry.sh; this file only decides when and where they run.
 #
-# Checks and builds run side by side; nothing is published until both pass.
+# Post-merge checks run independently in .github/workflows/pr-checks.yml;
+# develop publishes :dev after the amd64 build passes. RCs build both architectures.
 # Runs of one ref queue behind each other: the running one finishes, and only the
 # newest pending run is kept, so an older commit never overwrites a newer dev image.
 
@@ -32,17 +33,13 @@ env:
   REGISTRY: ghcr.io/ontomato-ai
 
 jobs:
-  checks:
-    if: github.ref_type == 'branch' && !startsWith(github.ref_name, 'ci/') && vars.IMAGES_AUTO_BUILD != 'false'
-    uses: ./.github/workflows/pr-checks.yml
-
   # Release/RC tags must match vX.Y.Z (on main) or vX.Y.Z-rc.N (on release/*)
   # and their public docs must not link to develop. Other v* tags skip publishing.
   tag-guard:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     outputs:
-      publish: ${{ steps.guard.outputs.publish }}
+      kind: ${{ steps.guard.outputs.kind }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -55,17 +52,12 @@ jobs:
 
   build:
     needs: [tag-guard]
-    if: ${{ !cancelled() && ((needs.tag-guard.result == 'success' && needs.tag-guard.outputs.publish == 'true') || (github.ref_type == 'branch' && (github.event_name != 'push' || github.ref != 'refs/heads/develop' || vars.IMAGES_AUTO_BUILD != 'false'))) }}
+    if: ${{ !cancelled() && ((needs.tag-guard.result == 'success' && needs.tag-guard.outputs.kind == 'rc') || (github.ref_type == 'branch' && (github.event_name != 'push' || github.ref != 'refs/heads/develop' || vars.IMAGES_AUTO_BUILD != 'false'))) }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+      matrix: ${{ fromJson(github.ref == 'refs/heads/develop' && '{"include":[{"arch":"amd64","runner":"ubuntu-24.04"}]}' || '{"include":[{"arch":"amd64","runner":"ubuntu-24.04"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]}') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 45
     outputs:
       builds: ${{ steps.push.outputs.builds }}
     env:
@@ -123,8 +115,13 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   index:
-    needs: [checks, tag-guard, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' && (github.ref == 'refs/heads/develop' || (github.ref_type == 'tag' && needs.tag-guard.outputs.publish == 'true') || startsWith(github.ref, 'refs/heads/ci/')) && (github.ref_type == 'tag' || startsWith(github.ref, 'refs/heads/ci/') || needs.checks.result == 'success') }}
+    needs: [tag-guard, build]
+    if: >-
+      ${{ !cancelled() && (
+        (needs.tag-guard.result == 'success' && needs.tag-guard.outputs.kind == 'release') ||
+        (needs.build.result == 'success' && (github.ref == 'refs/heads/develop' ||
+          startsWith(github.ref, 'refs/heads/ci/') || needs.tag-guard.outputs.kind == 'rc'))
+      ) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -137,10 +134,9 @@ jobs:
 
       - uses: docker/setup-buildx-action@v4
 
-      - name: Publish the multi-architecture tags
+      - name: Publish the image tags
         env:
           BUILDS: ${{ needs.build.outputs.builds }}
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          printf '%s\n' "$BUILDS" > "$RUNNER_TEMP/builds"
-          bash scripts/registry.sh index "$RUNNER_TEMP/builds"
+          bash scripts/registry.sh index <<< "$BUILDS"

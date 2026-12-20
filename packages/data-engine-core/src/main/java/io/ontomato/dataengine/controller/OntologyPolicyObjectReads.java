@@ -1,7 +1,6 @@
 package io.ontomato.dataengine.controller;
 
 import static io.ontomato.dataengine.service.authorization.AuthorizationTypes.*;
-import static io.ontomato.dataengine.service.authorization.CapabilityDefinitions.access;
 
 import io.ontomato.dataengine.dao.MetricViewDao;
 import io.ontomato.dataengine.panelreads.WorkbenchPanelRead;
@@ -55,7 +54,7 @@ class OntologyPolicyObjectReads {
         });
     }
 
-    record PolicyFacts(List<Name> names, List<AuthorizationPolicyGovernanceController.PolicyCreateKind> createKinds) {}
+    record PolicyFacts(List<Name> names) {}
 
     @Bean
     WorkbenchPanelRead ontologyObjectGrantPolicies(MemberPermissionPolicyDirectory policies, ManagementRequestAccess management) {
@@ -67,10 +66,7 @@ class OntologyPolicyObjectReads {
                     .map(ObjectGrant::policyId).collect(Collectors.toSet());
             var names = scope.outgoing() ? List.<Name>of() : policies.policyNamesInDomain(domain, ids).stream()
                     .map(policy -> new Name(policy.id(), policy.name(), null)).toList();
-            var createKinds = store.policyCreateGrants(domain, ids, KINDS).stream()
-                    .map(grant -> new AuthorizationPolicyGovernanceController.PolicyCreateKind(grant.policyId(), grant.target().kind()))
-                    .distinct().toList();
-            return new PolicyFacts(names, createKinds);
+            return new PolicyFacts(names);
         });
     }
 
@@ -101,7 +97,7 @@ class OntologyPolicyObjectReads {
     WorkbenchPanelRead ontologyPolicyObjectMetricNames(MetricViewDao metrics, CapabilityDefinitions definitions) {
         return namesRead("policyObjectMetricNames", Set.of(Kind.METRIC),
                 (viewer, ids) -> metrics.definitionDirectoryEntries(viewer.identity().domainId(), ids).stream()
-                        .filter(row -> definitions.canRead(viewer, access(row, Verb.USE)))
+                        .filter(row -> definitions.canReadStored(viewer, row))
                         .map(row -> new Name(row.getId(), row.getName(), null, row.getStatus())).toList());
     }
 

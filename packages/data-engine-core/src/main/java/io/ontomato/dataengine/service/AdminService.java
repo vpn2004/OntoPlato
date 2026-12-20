@@ -11,8 +11,6 @@ public interface AdminService {
 
 	public void setDataSetDesc(String dataSetDesc, User user);
 	
-	public void setClassInStarChart(String className, boolean inStarChart, User user);
-	
 	public void setClassAttrTimeFormat(String className, String attr, String format, User user);
 	
 	public void addBucketIndicator(String className, String attrName, String indicatorName, String indicatorDesc, String indicatorUnit, String lang, User user) throws Exception;
@@ -42,6 +40,12 @@ public interface AdminService {
 	public String getRelationshipByClassNames(List<String> classNames, String domainId);
 	
 	public String queryDistinctAttrValue(String className, String attrName, String like, int limit, UserDataPermission permission, String domainId);
+
+	default String queryDistinctAttrValue(String className, String attrName, String like, int limit,
+			UserDataPermission permission, String domainId,
+			io.ontomato.dataengine.dataAdapter.AdapterQueryContext queryContext) {
+		return queryDistinctAttrValue(className, attrName, like, limit, permission, domainId);
+	}
 
 	public String getBussinessKnowledgeMarkdown(String domainId);
 	

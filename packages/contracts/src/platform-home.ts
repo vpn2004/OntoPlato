@@ -58,14 +58,11 @@ export type FavoriteTargetGroup = z.infer<typeof favoriteTargetGroupSchema>;
 export const favoriteMoveDirectionSchema = z.enum(["up", "down"]);
 export type FavoriteMoveDirection = z.infer<typeof favoriteMoveDirectionSchema>;
 
-/** One pinned business object shown in the user's favorites, deduplicated by className + primaryKey. */
-export const homePinnedObjectSchema = z
-  .object({
-    className: z.string().min(1).max(200),
-    primaryKey: z.string().min(1).max(1000),
-    title: z.string().trim().min(1).max(200),
-  })
-  .strict();
+/** One pinned business object reference shown in the user's favorites, deduplicated by className + primaryKey. Titles always come live from the object owner. */
+export const homePinnedObjectSchema = z.object({
+  className: z.string().min(1).max(200),
+  primaryKey: z.string().min(1).max(1000),
+});
 export type HomePinnedObject = z.infer<typeof homePinnedObjectSchema>;
 
 export const homePinnedObjectsSchema = z
@@ -82,6 +79,11 @@ export const homeStateSchema = z
   .object({
     favorites: homeFavoritesSchema.shape.items,
     dashboardIds: homeDashboardsSchema.shape.ids,
+    /**
+     * What the domain shows everyone in the rail, in order, ahead of the reader's own favorites: the defaults its
+     * administrators chose, or the product's when they never chose. Like favorites, references only.
+     */
+    railDefaults: homeFavoritesSchema.shape.items,
     /** One row per application: the last time its entry was opened. */
     recentApplications: z.array(z.object({ applicationId: z.string().min(1), lastOpenedAt: runtimeTimestampSchema }).strict()),
     /**

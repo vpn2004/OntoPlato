@@ -13,7 +13,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 /** Extracts entry root changes from application declarations and appends them to {@link PlatformEvents}. */
 public final class ApplicationEntryEvents {
     private static final String TYPE = PlatformEvents.APPLICATION_ENTRY_ROOTS_CHANGED;
-    private static final String PLATFORM_CONVERSATION_PANEL_ID = "builtin-product-agents-conversation";
 
     private ApplicationEntryEvents() {}
 
@@ -24,8 +23,6 @@ public final class ApplicationEntryEvents {
         static final Roots EMPTY = new Roots(List.of(), List.of(), null);
     }
 
-    public record EntryRoots(String entryId, Roots roots, String domainId) {}
-
     public record Event(String type, String sequence, String occurredAt, String domainId, String actorId,
                         String entryId, Roots before, Roots after) implements PlatformEvents.PlatformEvent {}
 
@@ -33,27 +30,37 @@ public final class ApplicationEntryEvents {
         return applicationId + "/" + useId;
     }
 
+    public static Map<String, Roots> rootsInDomain(ApplicationCatalog catalog, String domainId, String entryKey) {
+        var result = new LinkedHashMap<String, Roots>();
+        for (var application : catalog.entriesInDomain(domainId)) {
+            var app = application.application();
+            var roots = roots(app, application.entries());
+            for (var entry : application.entries()) {
+                var key = entryId(app.getString("id"), entry.id());
+                if (entryKey == null || entryKey.equals(key)) result.put(key, roots.getOrDefault(key, Roots.EMPTY));
+            }
+        }
+        return result;
+    }
+
     static Map<String, Roots> roots(JSONObject app, List<ApplicationPanelUse> entries) {
         var applicationId = app.getString("id");
-        return roots(applicationId, entries, ApplicationCatalog.entryFramePanelId(app));
+        var frame = ApplicationCatalog.admissionFrameId(app);
+        return roots(applicationId, entries, frame);
     }
 
     static Map<String, Roots> roots(String applicationId, List<ApplicationPanelUse> entries, String framePanelId) {
         var result = new LinkedHashMap<String, Roots>();
         for (var entry : entries) {
-            var panels = new LinkedHashSet<String>();
-            if (entry.panelEntry()) {
-                panels.add(entry.panelId());
-                if (framePanelId != null) panels.add(framePanelId);
-            }
-            if (entry.frameConversationEntry()) panels.add(PLATFORM_CONVERSATION_PANEL_ID);
-            var agents = entry.defaultAgent() != null && "id".equals(entry.defaultAgent().kind())
-                    ? List.of(entry.defaultAgent().id()) : List.<String>of();
-            if (!panels.isEmpty() || !agents.isEmpty()) {
+            var panels = ApplicationCatalog.entryPanels(framePanelId, entry, null);
+            var agent = entry.defaultAgent();
+            var agents = agent == null ? List.<String>of()
+                    : List.of("id".equals(agent.kind()) ? agent.id() : "preset:" + agent.agentKind());
+            if (!panels.ids().isEmpty() || !agents.isEmpty()) {
                 var inputs = entry.inputs();
-                var boundPanel = entry.panelEntry() && inputs != null && !inputs.isEmpty()
-                        ? new BoundPanelRoot(entry.panelId(), inputs, entry.panelId().equals(framePanelId)) : null;
-                result.put(entryId(applicationId, entry.id()), new Roots(List.copyOf(panels), agents, boundPanel));
+                var boundPanel = panels.content() != null && inputs != null && !inputs.isEmpty()
+                        ? new BoundPanelRoot(panels.content(), inputs, panels.content().equals(panels.frame())) : null;
+                result.put(entryId(applicationId, entry.id()), new Roots(panels.ids(), agents, boundPanel));
             }
         }
         return result;

@@ -13,13 +13,36 @@ OntoPlato is an ontology platform: it describes a business domain and uses that 
 - Workflow orchestration and step-authorization hooks: `ontoplato-workflow-admin`;
 - Cross-domain configuration migration: `ontoplato-domain-config`.
 
-This package ships complete HTTP contracts in local references (no standalone CLI script; call with an available HTTP client and authorized identity—no product checkout needed):
+Use the bundled commands below for Action grants and interface permissions. Consult the relevant references for other tasks.
 
 - [API Reference](references/api.md): full HTTP endpoints, authentication, and request examples;
 - [Permission Architecture Configuration Guide](references/permission-guide.md): administrator guide for organizations, positions, grants, and batch API Keys;
 - [User Attribute Row Permission Operations Manual](references/user-attribute-row-permissions.md): dynamic parameter row conditions and troubleshooting.
 
-All HTTP paths route through the platform frontend base URL: `<envUrl>/api/data-query<path>`. Verify task-relevant response contracts against the target deployment: organization snapshots include `grantScopes` and member rows include `locked` (`0`/`1`, no primary/secondary distinction), and parameter-catalog `account` entries carry `reference`/`type`. External authentication and directory synchronization integrate uniformly through JAR identity plugins installed in `backend_data/identity-plugins/<id>/` and registered in `backend_data/identity-plugins.yaml`.
+Ask only about unresolved business choices that affect the outcome. Keep inquiries read-only. When the requested change, audience and scope are clear, act directly without asking the user to choose a policy type, reconfirm steps or submit a form.
+
+## Apply Action and interface grants
+
+Distinguish standalone Actions from workflow tasks. A workflow step and its assigned principal govern a work item. Use `ontoplato-workflow-admin` or `ontoplato-workflow-operator` for those requests. Do not grant standalone execution to fix an inbox task.
+
+Run `node <this-skill>/scripts/permission.mjs` with the current run identity. Outside the platform use `ONTOMATO_URL` and either `ONTOMATO_TK` or `ONTOMATO_API_KEY`. Roles, policies and Actions accept exact names or IDs.
+
+**Choose by intent. The examples below are independent.** Use `inspect` for a read-only inquiry, `grant` to add or `revoke` to remove. Each write command locates the target, reads existing grants, changes only the requested item and reads back the result. Run it once when the inputs are known. Look up only missing information with `actions` for an Action name, `fields` for a field name or `operations` for an operation ID.
+
+```sh
+node <this-skill>/scripts/permission.mjs actions "Approve order"
+node <this-skill>/scripts/permission.mjs fields --action "Approve order"
+node <this-skill>/scripts/permission.mjs inspect --role "Sales managers" --action "Approve order"
+node <this-skill>/scripts/permission.mjs grant --role "Sales managers" --action "Approve order" --scope self_organization --field department
+node <this-skill>/scripts/permission.mjs revoke --policy "Order maintenance" --action "Approve order" --edit
+node <this-skill>/scripts/permission.mjs operations "workflow"
+node <this-skill>/scripts/permission.mjs grant --role "Workflow designers" --operation workflow.save
+```
+
+- Use `--role` for a single role. The script reads role and domain sources, creates and binds a dedicated policy when needed and revokes only from dedicated policies. Use `--policy` only for a requested change to that policy, which affects every linked role. Reserve `--everyone` for an explicit domain-wide audience. Pass `--operation "*"` to toggle the all-management-operations wildcard, or `--action "*"` for wildcard action execution (`--scope all` only) or wildcard action edit (`--edit`). Revoking a concrete operation or Action removes only its raw exact row and never alters or clears a `*` wildcard; when an active wildcard still covers the target, the receipt returns `stillEffective: true` with `wildcardNotice`—pass `--operation "*"` or `--action "*"` explicitly to revoke the wildcard.
+- Use `--scope` for execution or `--edit` for editing. Use `all` only for explicit access to all records. For `self_organization`, `self_subtree`, `self_descendants`, `initiated_by_self` or `assigned_to_self`, look up the target field with `fields`. A role may apply through multiple organizations. Ask only if the business meaning of the field remains ambiguous.
+- **Use the receipt to report the change**. `changedPolicies` lists the policies modified. An empty list means nothing changed. The `sources` for the selected audience include linked roles (`audience`), the domain-wide flag (`domainWide`), execution scopes (`scopes`) and edit access (`edit`). Role results include shared and domain-wide sources. See `fixedAccess` for administrator privileges.
+- Grants combine across sources. If any source still grants `all`, adding or removing a department scope cannot narrow that execution grant. Report only the scope established by these grants. It does not guarantee a business operation will succeed. For policy configuration alone, skip custom HTTP calls, domain membership scans and business data queries. Seek further evidence only when asked to verify specific users or data.
 
 ## Permission model overview
 
@@ -37,23 +60,23 @@ Role (sys_role)
   └── Bound Policies (sys_role_post_rlt)
 
 Permission Policies (sys_post / PolicyTypes)
-  ├── Interface Permission Policy (postType=1): per-function-group READ / CHANGE grants (CHANGE satisfies READ on mixed groups)
-  ├── Business Data Policy (postType=2): sys_data_permission row (dataType=1) & field (dataType=2) rules; fullData=1 grants all business data
-  └── Entrypoint & Object Policy (postType=3): concrete entrypoints plus associated panels, projections, components, agents, Actions, and metrics
+  ├── Interface permissions (postType=1): individual management operations, or all-operations wildcard (operation_id='*' / allManagementOperations=true)
+  ├── Business Data Policy (postType=2): sys_data_permission row (dataType=1) & field (dataType=2) rules, or all-business-data wildcard (fullData=1, including future classes)
+  └── Entry and object permissions (postType=3): concrete entry/object grants, or wildcards (ENTRY:*, ENTRY:<appId>/*, and <KIND>:*)
 ```
 
 Key hard constraints:
 
 - **One organization tree per domain**: the first unit is the root; a second unit with empty `parentId` is rejected. `unit/save` ignores client-supplied `code` and generates `org-<uuid>`—never use `code` as a business key.
-- **Role types and required fields**: `roleName` is unique per domain (and serves as `roleCode` in workflow steps). Use `roleType=0` for normal business roles; `roleType=1` is an administrative role (domain admins hold all management operations by distribution rule—never casually create `roleType=1`). Always supply `roleDesc` on `role/save`.
-- **Association APIs use full-set replace semantics**: `addRoleUserRlt`, `addRolePostRlt`, and management-operation binding replace the entire set—always read existing bindings first and submit the complete union so existing grants are not dropped.
+- **Roles** — The domain-unique `roleName` doubles as the workflow step’s `roleCode`. Use `roleType=0` for ordinary roles and include `roleDesc` when saving. Administrative roles (`roleType=1`) have all interface permissions. Never grant one to satisfy a narrow request.
+- **Set replacement** — Role members, management operations and each submitted object grant field replace their respective sets. Read the existing set and apply only the requested additions or removals.
 - **All sources union together**: adding a narrow rule never narrows a broader all-row grant from another source. Deleting units, positions, or grants checks references—remove children, members, and grants first.
 
 ## Preparation and identity
 
 Authorization references class names, attribute names, and row conditions from the live ontomap without altering business relationships. Inspect metadata and effective permissions first, then map business intent to existing rules; check references after model renames without widening grants to hide mismatches.
 
-Intra-domain operations use current-domain admin credentials (`tk` header, obtained either from an existing valid token or by calling `GET /sso/publicKey`, encrypting `loginCode` and `password` with RSA PKCS#1 v1.5, and posting to `POST /sso/doLogin`). Domain-free `superAdmin` is required for global account enable/disable/delete and directory plugin sync. Call `GET /user/getCur` first to confirm identity and domain—never attempt to switch domains via request body or self-escalate privileges.
+For manual HTTP requests follow [Connection and Identity](references/api.md#connection-and-identity) and call `GET /user/getCur` to check the identity and domain. In a platform run use its existing identity without asking for login credentials. Global account activation, deactivation, deletion and directory sync require a domain-free `superAdmin`.
 
 Identify accounts precisely by `loginCode` or stable `userId` (never guess by duplicate display name); identify organizations and positions by server ID and verify full org paths when names collide. Account profiles are global; memberships, org grants, permission attributes, and API Keys are domain-scoped.
 
@@ -74,9 +97,16 @@ Identify accounts precisely by `loginCode` or stable `userId` (never guess by du
 
 ## Policies and user-attribute row permissions
 
-- **Interface permission policies (`postType=1`)**: read the owner-declared function group catalog first (`GET /platform/governance/policy-configuration/management-catalog`) and update bound `{groupId, access}` (`READ` / `CHANGE`) grants using full-set replace semantics.
+- **Creating or saving definitions** — Select operation IDs in an [interface permission policy](references/api.md#interface-permissions). Editing an existing object also requires edit permission on that object.
+- **Object coauthors vs. policy `EDIT` (prefer coauthors)** — All 11 saveable object kinds (applications, panels, projections, base components, agents, metric views, read functions, write functions, actions, workflows, and task triggers) support dual-track edit access via **object coauthors** and **policy `EDIT`**. **Do NOT grant object `EDIT` through permission policies unless necessary** (for example, a cross-object super-admin policy). For everyday collaboration or ownership handover (including application handover), add coauthors on the object's **Permissions** tab or via `POST /platform/object-coauthors` (the creator stays immutable; anyone with the kind's save permission and current edit access can manage coauthors without policy-management permissions). App-owned panels and projections inherit their owning application's authors at read time without granting edit access to referenced external panels.
+- **Wildcard switches and domain defaults across all three policy types**:
+  - **Interface permissions (`postType=1`)**: `/allManagementOperations: true` stores `operation_id = '*'` and covers all registered and future management operations in the domain (never granting administrator identity, super-admin access, or cross-domain access); turning it off saves the exact submitted operation list without secretly restoring prior selections.
+  - **Business data (`postType=2`)**: `/fullData: true` sets `full_data = 1` and clears stale per-class rows, granting all rows and columns of all current and future data classes; turning it off opens per-class configuration.
+  - **Entries and objects (`postType=3`)**: entries accept `"*"` (all application entries, including future applications) and `"<appId>/*"` (all entries of that application, including future entries); every object kind accepts `targetKey = "*"` under that kind's and policy's existing tier restrictions (for example, the reserved Everyone-in-domain policy allows only `USE`, never `VIEW` or `EDIT`; Action wildcards separate Execute-all-data from Edit-all). Unpublished drafts remain author/coauthor-private, built-in products never receive `EDIT` via wildcard, and entry wildcards never bypass `PANEL:USE`, action execution, or business-data row/column checks.
+  - **New-domain defaults**: the built-in domain `admin` role defaults to full wildcards across all three policy types; the regular `user` role and reserved `domain_member` role receive **no wildcards by default**.
+- **Target existence and kind validation**: when saving or importing entry and object grants, the authorization owner validates that every added or changed target is registered in the current domain and matches the declared read/write function kind (`READ_FUNCTION` vs. `WRITE_FUNCTION`); removing previously dangling entries remains allowed.
 - **Business data policies (`postType=2`)**: row rules (`dataType=1`) and column rules (`dataType=2`: `0` hidden / `1` visible / `2` group-only) store `permission` as a stringified JSON payload; see [API Reference](references/api.md#saving-row-and-column-rules).
-- **Entrypoint & object policies (`postType=3`)**: managed through two tabs (**Entries** and **Objects**) in policy detail covering entrypoints, all governed object kinds (panels, projections, base components, applications, agents, metrics, read functions, write functions, actions, workflows, and task triggers), creatable object kinds (`CREATE`), and execution scopes (`EXECUTE`) for published Actions. Object tiers expand along a ladder (panels/projections/components/metrics/read functions/triggers: Use → Edit; agents: Use → View → Edit; applications/workflows/write functions: Edit only; actions: independent Execute (scope) and Edit). Changing grants requires human confirmation and goes through `/permissions/policies` or each object detail page's unified **Permissions** tab (`permissionPolicies.changeObjectPermission`, paired with `ontoplato-page-operator` inside platform conversations)—no direct data-engine write endpoint is exposed; see [API Reference](references/api.md#managing-entrypoint-and-object-policies-posttype3).
+- **Opening pages and using or editing specific objects** — Use the commands above for Actions. See [Entry and object permissions](references/api.md#entry-and-object-permissions) for other objects and entries. When a page operation is needed, let the platform apply the session’s confirmation setting. Follow `ontoplato-page-operator` on `awaiting_confirmation`.
 - **User-attribute row permissions**: reference existing account fields with `{{account.*}}`; store domain-specific business values as user attribute arrays via `POST /user/importPermissionAttributes` (submit changed keys only; `[]` clears; never maintain single attributes through the full account save endpoint). Use exact catalog references and single-value vs. array types without hardcoding personal values. Missing values evaluate as unknown (`or` keeps other true branches, `and` fails, `not` never permits on missing values). Match delimited name lists with the four-branch exact-name pattern instead of `%name%` substring wildcards. Shared org data evaluates each covered member's complete condition separately before unioning without cross-mixing parameters. When the mapping already lives in an ontology class (for example, employee number by enterprise WeChat account in an employee class), define a derived attribute (`POST /user/savePermissionAttributeSource`) that the platform reads per account instead of importing a copy; one attribute name cannot be both derived and stored.
 
 ## External identity-plugin directory synchronization
@@ -87,13 +117,15 @@ Standard sequence before syncing:
 
 1. Check `GET /platform/identity-plugins` for plugin health and policy summary;
 2. **Run read-only preview first**: `POST /platform/identity-plugins/{pluginId}/directory/preview` to verify per-domain change counts, `orgsWithoutRoleGrants` notices, warnings, and `skipped` entries;
-3. After explicit user confirmation, invoke `POST /platform/identity-plugins/{pluginId}/directory/sync` (concurrent runs return HTTP `409 SYNC_ALREADY_RUNNING`);
+3. If the user requested an actual sync, invoke `POST /platform/identity-plugins/{pluginId}/directory/sync` (concurrent runs return `409 SYNC_ALREADY_RUNNING`). If the preview shows changes beyond the request, explain the impact and clarify the scope first.
 4. Report exact per-domain status (`SUCCESS` / `PARTIAL` / `FAILED`) and `skipped` items truthfully—never report partial success as full success or grant broad fallback access for skipped users.
 
 Unified sync rule: locked memberships (`locked=1`) are always preserved; unlocked memberships inside `managedScope.rootOrgPaths` follow the snapshot; manual memberships outside managed scope stay untouched; domains missing a root unit fail and roll back per domain without silently creating a root or clearing direct domain roles.
 
 ## Verification and delivery
 
-After every write, read back live account, organization, or grant state, then call `POST /user/getEffectivePermissions` to inspect individual, shared-org, and effective data permissions plus their sources (check `fullData` and `fullRowPermissions` together; never compute final permissions in the Agent instead of reading the server view).
+Use the bundled command’s receipt. For manual API calls, read back the grants and associations that changed. For row and column access, also call `POST /user/getEffectivePermissions` to verify individual, shared and effective data permissions and their sources. Check both `fullData` and `fullRowPermissions`.
 
-Any non-2xx HTTP status or `success: false` response is a failure: halt dependent writes immediately, report already-succeeded changes, read back before retrying, and never escalate privileges to work around errors. When valid credentials for a target regular member are available, verify via their live query entrypoint; otherwise explicitly state that only configuration read-back and effective permission views were verified. Deliver modified targets, verification results, credential file paths, and open items without exposing passwords or tokens.
+Treat a non-2xx response, `success: false` or a refused operation as a failure. Stop dependent writes, report completed changes and the reason for refusal, and never escalate privileges. Report credential file locations only, never plaintext passwords or tokens.
+
+**Reporting to users** — Briefly explain in plain language whose access changed, what they gained or lost, the scope and what remains. Omit permission codes, policy types, endpoints, internal IDs and procedural details unless requested. Limit claims to what you verified. A single policy tells you only its own effect. Members may have other grants. For example, “I added access to the product catalog to the Store Staff policy. No roles use this policy yet, so nobody gained access from this change.”

@@ -249,6 +249,12 @@ public class TaskStore {
         definition.frequency().toString(), definition.timeZone(), definition.notifyEmail(), notifyEmailSetBy, locale, reviewer, publish ? 1 : 0, timestamp(next), id);
   }
 
+  public void updateCoauthors(String id, String domainId, List<String> coauthors) {
+    db.update("""
+        UPDATE trigger_def SET coauthor_ids=?::jsonb, revision=revision+1, updated_at=now() WHERE id=? AND domain_id=?
+        """, JSON.valueToTree(coauthors == null ? List.of() : coauthors).toString(), id, domainId);
+  }
+
   public void lifecycle(String id, String status, boolean enabled, String reviewer, boolean publish, Instant next) {
     db.update("""
         UPDATE trigger_def SET status=?,enabled=?,reviewed_by=?,version=version+?,next_run_at=?,
@@ -349,12 +355,12 @@ public class TaskStore {
     return db.update("UPDATE trigger_run SET status='running' WHERE id=? AND status='queued'", id) == 1;
   }
 
-  boolean cancel(UUID id, String reason) {
+  boolean cancel(UUID id) {
     return db.update("""
         UPDATE trigger_run
-           SET status='cancelled',error_code='cancelled',error_message=?,finished_at=now()
+           SET status='cancelled',error_code=NULL,error_message=NULL,finished_at=now()
          WHERE id=? AND status IN ('queued','running')
-        """, reason, id) == 1;
+        """, id) == 1;
   }
 
   record RunViews(String id, UUID active, UUID latestResult, JsonNode link, Run lastRun) {}
@@ -430,6 +436,13 @@ public class TaskStore {
     return rows == 1 ? run(id) : null;
   }
 
+  /** Runs this trigger admitted during the last minute, whatever became of them. */
+  public int admittedInLastMinute(String taskId) {
+    return db.queryForObject(
+        "SELECT count(*)::integer FROM trigger_run WHERE task_id=? AND started_at > now() - interval '1 minute'",
+        Integer.class, taskId);
+  }
+
   public Run admitEvent(Trigger task, String executor, UUID id, String trigger,
       TaskDefinition definition, String orderingKey) {
     int rows = db.update("""
@@ -451,6 +464,16 @@ public class TaskStore {
   }
 
   public void deleteUser(String id) {
+    if (Boolean.TRUE.equals(db.queryForObject("SELECT to_regclass('object_policy_grant') IS NOT NULL", Boolean.class))) {
+      db.update("""
+          DELETE FROM object_policy_grant g
+          USING trigger_def t
+          WHERE t.creator_id = ?
+            AND g.domain_id = t.domain_id
+            AND g.target_kind = 'TRIGGER'
+            AND g.target_key = t.id
+          """, id);
+    }
     db.update("DELETE FROM trigger_def WHERE creator_id=?", id);
     db.update("DELETE FROM platform_task_credential WHERE creator_id=?", id);
   }

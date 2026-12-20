@@ -9,8 +9,6 @@ import io.ontomato.dataengine.service.authorization.AuthorizationService.Subject
 import io.ontomato.dataengine.service.sys.panel.GovernancePanelCopy;
 import io.ontomato.dataengine.service.sys.panel.UserGovernancePanelSvc;
 import io.ontomato.dataengine.service.sys.panel.UserGovernancePanelSvc.MemberOperation;
-import io.ontomato.dataengine.service.sys.panel.UserGovernancePanelSvc.OperationInspection;
-import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,10 +21,6 @@ import org.springframework.web.server.ResponseStatusException;
 @Configuration(proxyBeanMethods = false)
 class UserPanelReads {
     private static final String TYPE = "platform:User";
-    private static final Map<String, String> API_KEY_MANAGEMENT_OPERATIONS = Map.of(
-            MemberOperation.REVOKE_API_KEY.id(), UserController.Operations.API_KEY_REVOKE,
-            MemberOperation.ISSUE_API_KEY_BATCH.id(), UserController.Operations.API_KEYS_ISSUE_BATCH);
-
     private final UserGovernancePanelSvc members;
     private final AuthorizationService authorization;
 
@@ -50,8 +44,7 @@ class UserPanelReads {
             if (inspectKeys) requireManagement(subject, UserController.Operations.API_KEYS_INSPECT);
             var copy = copy();
             if (rowOperations.isEmpty() || result.members().isEmpty()) return members.queryResult(result, copy);
-            var answer = members.queryWithOperationReasons(result,
-                    operationAuthorizationRefusals(subject, rowOperations), rowOperations, copy);
+            var answer = members.queryWithOperationReasons(result, rowOperations, copy);
             return new WorkbenchPanelRead.RowOperationsResult(answer.value(), memberConclusions(answer.operationReasons()));
         });
     }
@@ -72,19 +65,16 @@ class UserPanelReads {
     @Bean
     WorkbenchPanelRead memberOperationRefusals() {
         return new WorkbenchPanelRead(TYPE, "operationRefusals", (subject, parameters) -> {
-            var inspections = ((List<?>) parameters.get("inspections")).stream().map(value -> {
-                var item = (Map<?, ?>) value;
-                return new OperationInspection((String) item.get("name"), (String) item.get("operation"),
-                        item.get("ids") == null ? null : GovernancePanelController.stringList(item.get("ids")));
-            }).toList();
-            if (inspections.stream().anyMatch(UserGovernancePanelSvc::inspectsApiKeys))
+            String operation = (String) parameters.get("operation");
+            if (operation == null || operation.isBlank()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected an operation");
+            }
+            var primaryKeys = WorkbenchPanelRead.availabilityPrimaryKeys(parameters);
+            if (UserGovernancePanelSvc.inspectsApiKeys(operation))
                 requireManagement(subject, UserController.Operations.API_KEYS_INSPECT);
-            if (inspections.stream().anyMatch(item -> MemberOperation.REMOVE.id().equals(item.operation())))
+            if (MemberOperation.REMOVE.id().equals(operation))
                 requireManagement(subject, UserController.Operations.READ);
-            var authorizationRefusals = operationAuthorizationRefusals(subject,
-                    inspections.stream().map(OperationInspection::operation).toList());
-            return members.inspectOperations(subject.identity().domainId(), authorizationRefusals,
-                    inspections, copy());
+            return members.inspectOperation(subject.identity().domainId(), operation, primaryKeys, copy());
         });
     }
 
@@ -178,17 +168,6 @@ class UserPanelReads {
             requireManagement(subject, operation);
             return reader.read(subject, copy(), parameters);
         });
-    }
-
-    private Map<String, String> operationAuthorizationRefusals(SubjectContext subject, Collection<String> operations) {
-        Map<String, String> refusals = new LinkedHashMap<>();
-        for (String operation : operations) {
-            String managementOperation = API_KEY_MANAGEMENT_OPERATIONS.get(operation);
-            if (managementOperation == null || refusals.containsKey(operation)) continue;
-            var decision = authorization.decide(subject, new Management(managementOperation));
-            if (!decision.allowed()) refusals.put(operation, decision.reason());
-        }
-        return refusals;
     }
 
     private void requireManagement(SubjectContext subject, String operation) {

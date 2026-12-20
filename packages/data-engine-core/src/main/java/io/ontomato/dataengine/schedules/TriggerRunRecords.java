@@ -7,7 +7,11 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.ontomato.dataengine.panelreads.WorkbenchPanelRead.ValueResult;
 import java.math.BigDecimal;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -23,19 +27,31 @@ final class TriggerRunRecords {
   private static final Pattern FENCE = Pattern.compile("```[\\s\\S]*?```");
   private static final String LINE_PREFIX = "^\\s{0,3}(?:#{1,6}\\s+|>\\s*|[-*+]\\s+)";
   private final Function<String, String> labels;
+  private final Function<Collection<String>, Map<String, String>> principalNames;
 
-  TriggerRunRecords(Function<String, String> labels) {
+  TriggerRunRecords(Function<String, String> labels, Function<Collection<String>, Map<String, String>> principalNames) {
     this.labels = labels;
+    this.principalNames = principalNames;
   }
 
   Object page(List<TaskStore.Run> runs, String nextCursor, String member) {
-    var result = object("rows", runs.stream().map(run -> row(run.wire(member), false)).toList());
+    var ids = new LinkedHashSet<String>();
+    for (var run : runs) {
+      var executorId = run.snapshot().executorId();
+      if (executorId != null && !executorId.isBlank()) ids.add(executorId);
+    }
+    var names = ids.isEmpty() ? Map.<String, String>of() : principalNames.apply(ids);
+    var result = object("rows", runs.stream().map(run -> row(run.wire(member), false, names)).toList());
     if (nextCursor != null) result.put("nextCursor", nextCursor);
     return answer(result, runs.stream().anyMatch(TriggerRunRecords::running));
   }
 
   Object detail(TaskStore.Run run, String member, TaskStore.Failure pause) {
-    var result = row(run.wire(member), true);
+    var executorId = run.snapshot().executorId();
+    var names = executorId == null || executorId.isBlank()
+        ? Map.<String, String>of()
+        : principalNames.apply(Set.of(executorId));
+    var result = row(run.wire(member), true, names);
     addPause((ObjectNode) result.get("fields"), pause);
     return answer(result, running(run));
   }
@@ -63,7 +79,7 @@ final class TriggerRunRecords {
     return labels.apply(PREFIX + key);
   }
 
-  private ObjectNode row(JsonNode run, boolean focused) {
+  private ObjectNode row(JsonNode run, boolean focused, Map<String, String> names) {
     var snapshot = run.get("snapshot");
     var status = run.get("status").asText();
     var statusLabel = text("runStatus." + status);
@@ -77,8 +93,12 @@ final class TriggerRunRecords {
     fieldLabels.put("resultLink", text("runFields.resultPath"));
     var viewResult = text("card.viewResult");
     fieldLabels.put("resultObject", viewResult);
+    var executorNode = snapshot.get("executorId");
+    var executor = executorNode.isTextual() && !executorNode.asText().isBlank()
+        ? TriggerPanelReads.resolvePrincipalName(executorNode.asText(), names)
+        : text("runFields.unknownExecutor");
     var fields = object("status", statusLabel,
-        "executorId", snapshot.get("executorId").asText(text("runFields.unknownExecutor")),
+        "executorId", executor,
         "version", snapshot.get("version"), "timeZone", snapshot.get("timeZone"),
         "trigger", triggerLabel, "startedAt", run.get("startedAt"), "hasResultLink", !resultLink.isNull());
     if (execution.path("workflowRunId").isTextual()) fields.set("workflowRunId", execution.get("workflowRunId"));

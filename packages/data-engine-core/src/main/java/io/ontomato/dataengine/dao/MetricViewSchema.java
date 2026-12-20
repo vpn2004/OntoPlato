@@ -52,6 +52,7 @@ class MetricViewSchema {
 						+ "origin_check_result TEXT, "
 						+ "origin_question TEXT, "
 						+ "created_by VARCHAR(64), "
+						+ "coauthor_ids TEXT, "
 						+ "reviewed_by VARCHAR(64), "
 						+ "adopted BOOLEAN NOT NULL DEFAULT FALSE, "
 						+ "workflow_source JSONB, "
@@ -63,6 +64,7 @@ class MetricViewSchema {
             jdbcTemplate.execute("ALTER TABLE " + TABLE_NAME + " ADD COLUMN IF NOT EXISTS previously_published BOOLEAN NOT NULL DEFAULT FALSE");
         }
         jdbcTemplate.execute("ALTER TABLE " + TABLE_NAME + " ADD COLUMN IF NOT EXISTS created_by VARCHAR(64)");
+        jdbcTemplate.execute("ALTER TABLE " + TABLE_NAME + " ADD COLUMN IF NOT EXISTS coauthor_ids TEXT");
         jdbcTemplate.execute("ALTER TABLE " + TABLE_NAME + " ADD COLUMN IF NOT EXISTS reviewed_by VARCHAR(64)");
         jdbcTemplate.execute("ALTER TABLE " + TABLE_NAME + " ADD COLUMN IF NOT EXISTS adopted BOOLEAN NOT NULL DEFAULT FALSE");
         jdbcTemplate.execute("""

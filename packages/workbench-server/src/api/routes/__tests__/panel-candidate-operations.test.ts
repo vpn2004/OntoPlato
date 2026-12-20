@@ -15,6 +15,17 @@ import type { AgentRow, SessionRow } from "../../../services/assistant/store";
 import { clearProductStorageCache } from "../../../infrastructure/product-storage-client";
 import { serializeApplicationSource } from "../../../services/app-builder/source-codec";
 
+vi.mock("../../../services/app-builder/sdk", async original => ({
+  ...await original<typeof import("../../../services/app-builder/sdk")>(),
+  readCurrentAppSdkComponents: async () => ({
+    version: "1.0.0", digest: "a".repeat(64),
+    catalogue: { version: "1.0.0", components: [{
+      componentId: "AgentChat", module: "@ontomato/sdk/chat", exportName: "AgentChat",
+      role: "control", meaning: "Conversation", data: {}, ports: { props: [], events: [], slots: [] },
+    }] },
+  }),
+}));
+
 const database = vi.hoisted(() => vi.fn());
 vi.mock("../../../infrastructure/postgres", async original => ({
   ...await original<typeof import("../../../infrastructure/postgres")>(),
@@ -225,6 +236,19 @@ async function transport(input: Parameters<typeof fetch>[0], init?: globalThis.R
     return request(assistantRouter, path.replace("/api/assistant", ""), init);
   }
   if (url.hostname === "java.test") {
+    if (path === "/internal/product-storage/list") {
+      expect(headers.get("x-ontomato-query-service-token")).toBe("query-fixture");
+      expect(body).toMatchObject({ domainId: owner.domainId, kind: "COMPONENT", allDomains: false });
+      return Response.json({ items: [], total: 0 });
+    }
+    if (path === "/internal/product-storage/platform-component-packages/list") {
+      expect(headers.get("x-ontomato-query-service-token")).toBe("query-fixture");
+      return Response.json({ releases: [] });
+    }
+    if (path === "/internal/product-storage/platform-component-packages/get") {
+      expect(headers.get("x-ontomato-query-service-token")).toBe("query-fixture");
+      return Response.json({ release: null });
+    }
     if (path === "/internal/product-storage/get") {
       expect(headers.get("x-ontomato-query-service-token")).toBe("query-fixture");
       const { domainId, kind, ids } = body as { domainId: string; kind: "PANEL" | "PROJECTION" | "AGENT"; ids: string[] };
@@ -254,7 +278,7 @@ async function transport(input: Parameters<typeof fetch>[0], init?: globalThis.R
               modelSelection: agent.model_selection, skills: agent.skills, classNames: agent.class_names,
               enabledMcpServiceIds: agent.enabled_mcp_service_ids, delegationTargets: null,
               sortOrder: agent.sort_order, applicationId: agent.application_id,
-              executionUserId: agent.execution_user_id, modelReferenceMigrated: true,
+              executionUserId: agent.execution_user_id,
             },
           });
         }
@@ -268,6 +292,11 @@ async function transport(input: Parameters<typeof fetch>[0], init?: globalThis.R
         id: "app-builder", kind: "native", ...metadata, rail: "apps", category: "build", sort: 0,
         entry: { path: "/app-builder" }, scheduleAdapter: null, releaseId: null,
       }] : [] });
+    }
+    if (path === "/authorization/objects/read-ranges") {
+      expect(headers.get("x-ontomato-query-service-token")).toBe("query-fixture");
+      expect(body).toEqual({ kind: "COMPONENT", verbs: ["USE"] });
+      return Response.json({ ranges: { USE: { authorId: null, objectIds: ["@ontomato/sdk:AgentChat"], all: false } } });
     }
     if (path === "/authorization/objects/decide-batch") {
       expect(headers.get("x-ontomato-query-service-token")).toBe("query-fixture");

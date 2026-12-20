@@ -61,6 +61,13 @@
           "type": "string"
         }
       },
+      "reportSkill": {
+        "type": {
+          "kind": "scalar",
+          "type": "boolean"
+        },
+        "default": false
+      },
       "diagnosisPath": {
         "type": {
           "kind": "scalar",
@@ -81,7 +88,8 @@
           "type": "string"
         },
         "external": true
-      }
+      },
+      "sendError": { "type": { "kind": "json" } }
     },
     "members": {
       "agentPicker": {

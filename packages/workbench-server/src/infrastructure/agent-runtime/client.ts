@@ -7,6 +7,7 @@ import { correlationId as normalizeCorrelationId, getServiceLogContext, logHeade
 import { createLogger } from "../../logging/logger";
 const logger = createLogger("runtime-client");
 import {
+  runtimeEngineCatalogSchema,
   runtimeRunSnapshotSchema,
   runtimeRunStatusResponseSchema,
   runtimeSessionSnapshotSchema,
@@ -31,6 +32,13 @@ import {
   mcpServiceOptionsSchema, mcpServiceListSchema, mcpServiceResponseSchema, mcpServiceToolsSchema,
   type McpServiceWrite,
 } from "@ontomato/contracts/agent-runtime-mcp";
+import {
+  egressPolicySnapshotSchema,
+  egressRecordPageSchema,
+  egressRecordSchema,
+  type DomainEgressPolicy,
+  type EgressRecordQuery,
+} from "@ontomato/contracts/sandbox-egress";
 
 const channelStreamFailureSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 
@@ -73,7 +81,7 @@ export class RuntimeClient {
     // Only idempotent admission requests are retried after a lost transport response.
     for (let attempt = 0; ; attempt++) {
       const started = performance.now();
-      let outcome = "success";
+      let outcome: "success" | "failure" | "cancelled" = "success";
       try {
         const response = await fetch(
           environment.agentRuntime().url.replace(/\/$/, "") + path,
@@ -108,7 +116,7 @@ export class RuntimeClient {
         throw error;
       } finally {
         if (!path.startsWith("/v1/logs")) withServiceLogContext({ correlationId: this.correlationId, domainId: this.domainId, userId: this.userId }, () =>
-          logger.info("runtime call completed", { kind: "downstream", target: "agent-runtime", durationMs: Math.floor(performance.now() - started), outcome }));
+          logger.downstream({ message: "runtime call completed", target: "agent-runtime", durationMs: Math.floor(performance.now() - started), outcome }));
       }
     }
   }
@@ -166,6 +174,33 @@ export class RuntimeClient {
   }
   async modelOptions() {
     return modelOptionsSchema.parse(await this.request("/v1/models/options"));
+  }
+  async engines() {
+    return runtimeEngineCatalogSchema.parse(await this.request("/v1/engines"));
+  }
+  async egressPolicy() {
+    return egressPolicySnapshotSchema.parse(await this.request("/v1/egress/policy"));
+  }
+  async saveEgressPolicy(policy: DomainEgressPolicy) {
+    return egressPolicySnapshotSchema.parse(await this.request("/v1/egress/policy", "PUT", policy));
+  }
+  async egressRecords(query: Partial<EgressRecordQuery> = {}) {
+    const params = new URLSearchParams();
+    if (query.decision) params.set("decision", query.decision);
+    if (query.sourceKind) params.set("sourceKind", query.sourceKind);
+    if (query.method) params.set("method", query.method);
+    if (query.host) params.set("host", query.host);
+    if (query.page !== undefined) params.set("page", String(query.page));
+    if (query.pageSize !== undefined) params.set("pageSize", String(query.pageSize));
+    const qs = params.toString();
+    return egressRecordPageSchema.parse(
+      await this.request(`/v1/egress/records${qs ? `?${qs}` : ""}`),
+    );
+  }
+  async egressRecord(id: string) {
+    return egressRecordSchema.parse(
+      await this.request(`/v1/egress/records/${encodeURIComponent(id)}`),
+    );
   }
   async createSession(id: string, workspaceId?: string) {
     return runtimeCreateSessionResponseSchema.parse(

@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.ontomato.dataengine.service.authorization.DomainCoauthorValidator;
 import io.ontomato.dataengine.bean.trigger.Trigger;
 import io.ontomato.dataengine.panelreads.WorkbenchPanelRead.ValueResult;
 import io.ontomato.dataengine.service.sys.impl.MemberPrincipalDirectory;
@@ -39,7 +40,7 @@ class TriggerPanelReadsTest {
   private final TriggerCapabilities capabilities = mock(TriggerCapabilities.class);
   private final MemberPrincipalDirectory principalNames = mock(MemberPrincipalDirectory.class);
   private final TriggerPanelReads reads = new TriggerPanelReads(
-      new PlatformTasks(store, identity, null, credentials, null, capabilities, definitions, null));
+      new PlatformTasks(store, identity, null, credentials, null, capabilities, definitions, null, mock(DomainCoauthorValidator.class)));
   private final SubjectContext subject = new SubjectContext(
       new VerifiedIdentity("tenant", "system", CredentialLimit.UNRESTRICTED),
       new RoleResolution(Set.of(), Set.of(), List.of(), Set.of(), Map.of(), false),
@@ -74,6 +75,8 @@ class TriggerPanelReadsTest {
       when(task.executor()).thenReturn("admin");
       when(task.updatedAt()).thenReturn(Instant.EPOCH);
     }
+    when(paused.coauthors()).thenReturn(List.of("10002", "10003"));
+    when(paused.reviewer()).thenReturn("10004");
     when(recent.executor()).thenReturn("member-no-name");
     var frequency = object("kind", "daily", "time", "09:00");
     when(paused.definition()).thenReturn(new TaskDefinition("paused", null,
@@ -98,18 +101,26 @@ class TriggerPanelReadsTest {
         new TaskStore.RunViews("paused", activeId, null, null, null),
         new TaskStore.RunViews("recent", null, null, null, completed)));
     when(capabilities.names("tenant", List.of(paused, recent))).thenReturn(new TriggerCapabilities.Names(Map.of(), Map.of()));
-    when(principalNames.principalNames("tenant", Set.of("admin", "member-no-name"))).thenReturn(Map.of("admin", "Administrator"));
+    when(principalNames.principalNames(eq("tenant"), argThat(ids ->
+        Set.copyOf(ids).equals(Set.of("admin", "10002", "10003", "10004", "member-no-name")))))
+        .thenReturn(Map.of("admin", "Administrator", "10002", "Alice", "10004", "Reviewer Bob"));
 
     var catalogue = reads.triggerPanelCatalogue(principalNames).handler();
     var rows = JSON.valueToTree(catalogue.read(subject, Map.of("status", Trigger.PUBLISHED)));
     assertEquals("paused", rows.at("/0/task/id").asText());
     assertEquals(object("isRunning", true, "needsIntervention", true, "attentionGroup", "issues"), rows.at("/0/attention"));
+    assertEquals("Administrator", rows.at("/0/task/creatorName").asText());
     assertEquals("Administrator", rows.at("/0/task/executorName").asText());
+    assertEquals(array().add("Alice").add("10003"), rows.at("/0/task/coauthorNames"));
+    assertEquals("Reviewer Bob", rows.at("/0/task/reviewedByName").asText());
     assertEquals("schedule", rows.at("/0/task/triggerSource/kind").asText());
     assertEquals("workflow", rows.at("/0/task/triggerActivation/kind").asText());
     assertEquals("wf", rows.at("/0/task/triggerActivation/id").asText());
     assertEquals(object(), rows.at("/0/task/content/inputs"));
+    assertEquals("Administrator", rows.at("/1/task/creatorName").asText());
     assertEquals("member-no-name", rows.at("/1/task/executorName").asText());
+    assertEquals(array(), rows.at("/1/task/coauthorNames"));
+    assertTrue(rows.at("/1/task/reviewedByName").isNull());
     assertEquals("results", rows.at("/1/attention/attentionGroup").asText());
     when(store.runViews(List.of("recent"), "admin"))
         .thenReturn(List.of(new TaskStore.RunViews("recent", null, null, null, completed)));
@@ -133,10 +144,57 @@ class TriggerPanelReadsTest {
         .add(object("key", "running", "label", "platformSchedules.attention.running", "count", 0L)),
         counts.read(subject, Map.of("by", "attention")));
     var kinds = (JsonNode) counts.read(subject, Map.of());
+    assertEquals(5, kinds.size());
+    assertEquals("", kinds.at("/0/key").asText());
     assertEquals(2, kinds.at("/0/count").asInt());
+    assertEquals("agent", kinds.at("/1/key").asText());
+    assertEquals("platformSchedules.targetKind.agent", kinds.at("/1/label").asText());
     assertEquals(1, kinds.at("/1/count").asInt());
+    assertEquals("application", kinds.at("/2/key").asText());
     assertEquals(0, kinds.at("/2/count").asInt());
-    assertEquals(1, kinds.at("/3/count").asInt());
+    assertEquals("action", kinds.at("/3/key").asText());
+    assertEquals(0, kinds.at("/3/count").asInt());
+    assertEquals("workflow", kinds.at("/4/key").asText());
+    assertEquals(1, kinds.at("/4/count").asInt());
+    for (var entry : kinds) {
+      assertNotEquals("agentMailbox", entry.path("key").asText());
+    }
+    var byAgentScope = JSON.valueToTree(catalogue.read(subject, Map.of("scope", "agent")));
+    assertEquals(1, byAgentScope.size());
+    assertEquals("recent", byAgentScope.at("/0/task/id").asText());
+    var byApplicationScope = JSON.valueToTree(catalogue.read(subject, Map.of("scope", "application")));
+    assertEquals(0, byApplicationScope.size());
+  }
+
+  @Test
+  void targetKindLabelsAreLocalizedAcrossAllEightLanguagePacksWithoutAgentMailbox() throws Exception {
+    var expectedAgent = Map.of(
+        "en", "Agent",
+        "zh-CN", "智能体",
+        "zh-TW", "智慧體",
+        "ja", "エージェント",
+        "ar", "وكيل",
+        "fr", "Agent",
+        "de", "Agent",
+        "it", "Agente");
+    for (var locale : expectedAgent.keySet()) {
+      var entries = com.alibaba.fastjson2.JSON.parseArray(
+          java.nio.file.Files.readString(java.nio.file.Path.of("conf-defaults/lang/" + locale + ".json")));
+      var pack = new java.util.HashMap<String, String>();
+      for (var item : entries) {
+        var entry = (com.alibaba.fastjson2.JSONObject) item;
+        pack.put(entry.getString("key"), entry.getString("value"));
+      }
+      var labels = PlatformTasks.targetKindLabels(key -> {
+        var value = pack.get(key);
+        assertNotNull(value, locale + " missing key " + key);
+        assertFalse(value.isBlank(), locale + " blank key " + key);
+        return value;
+      });
+      assertEquals(List.of("agent", "application", "action", "workflow"),
+          labels.stream().map(PlatformTasks.TargetKindLabel::key).toList(), locale);
+      assertEquals(expectedAgent.get(locale), labels.get(0).label(), locale);
+    }
   }
 
   @Test
@@ -194,18 +252,27 @@ class TriggerPanelReadsTest {
     assertEquals(1, every.path("minimum").intValue());
     assertEquals(1000, every.path("maximum").intValue());
     for (int accepted : List.of(every.path("minimum").intValue(), every.path("maximum").intValue())) {
-      var form = (JsonNode) formReader.read(subject, Map.of("frequency",
-          Map.of("kind", "interval", "every", accepted, "unit", "hour")));
-      assertTrue(form.path("frequencyErrors").isEmpty());
+      var form = (JsonNode) formReader.read(subject, Map.of(
+          "values", Map.of("task", Map.of("frequency", Map.of("kind", "interval", "every", accepted, "unit", "hour"))),
+          "changedField", "/task/frequency"));
+      assertTrue(form.path("draftErrors").isEmpty());
       TaskDefinition.input(intervalDraft(accepted), "UTC", false);
     }
     for (var violation : List.of(
         new FrequencyCase(1001, Locale.ENGLISH, "Number must be less than or equal to 1000"),
         new FrequencyCase(1e21, Locale.ENGLISH, "Number must be less than or equal to 1000"),
         new FrequencyCase(0, Locale.SIMPLIFIED_CHINESE, "数字必须大于或等于 1"))) {
-      var form = (JsonNode) formReader.read(subject, Map.of("frequency",
-          Map.of("kind", "interval", "every", violation.every(), "unit", "hour")));
-      assertEquals("every", form.at("/frequencyErrors/0").asText());
+      LocaleContextHolder.setLocale(violation.locale());
+      try {
+        var form = (JsonNode) formReader.read(subject, Map.of(
+            "values", Map.of("task", Map.of("frequency", Map.of("kind", "interval", "every", violation.every(), "unit", "hour"))),
+            "changedField", "/task/frequency"));
+        assertEquals("/task/frequency/every", form.at("/draftErrors/0/field").asText());
+        assertEquals("invalid_format", form.at("/draftErrors/0/code").asText());
+        assertEquals(violation.message(), form.at("/draftErrors/0/message").asText());
+      } finally {
+        LocaleContextHolder.resetLocaleContext();
+      }
       http.perform(post("/platform/triggers").locale(violation.locale()).header("Idempotency-Key", UUID.randomUUID())
               .contentType(MediaType.APPLICATION_JSON).content(intervalDraft(violation.every()).toString()))
           .andExpect(status().isBadRequest())
@@ -241,10 +308,44 @@ class TriggerPanelReadsTest {
     when(snapshot.domainId()).thenReturn("tenant");
     when(snapshot.executorId()).thenReturn("someone-else");
 
-    var failure = assertThrows(ScheduleException.class, () -> reads.triggerPanelRunRecord((language, key) -> key)
+    var failure = assertThrows(ScheduleException.class, () -> reads.triggerPanelRunRecord((language, key) -> key, principalNames)
         .handler().read(subject, Map.of("primaryKey", "readable", "runId", id.toString())));
     assertEquals("TASK_NOT_FOUND", failure.code);
     verifyNoInteractions(identity);
+  }
+
+  @Test
+  void resolvesAllPersonnelFieldsConsistentlyAcrossListRecordAndPanelRecord() {
+    var task = trigger("reviewed-task");
+    when(task.creator()).thenReturn("10001");
+    when(task.executor()).thenReturn("10002");
+    when(task.coauthors()).thenReturn(List.of("10003", "10004"));
+    when(task.reviewer()).thenReturn("10005");
+    when(task.summary()).thenReturn(array());
+    when(task.updatedAt()).thenReturn(Instant.EPOCH);
+    when(task.definition()).thenReturn(runDefinition());
+    when(store.candidates("tenant", null, null, null)).thenReturn(List.of(task));
+    when(store.get("reviewed-task", false)).thenReturn(task);
+    when(definitions.canRead(any(), any())).thenReturn(true);
+    when(store.runViews(List.of("reviewed-task"), "admin"))
+        .thenReturn(List.of(new TaskStore.RunViews("reviewed-task", null, null, null, null)));
+    when(capabilities.names("tenant", List.of(task))).thenReturn(new TriggerCapabilities.Names(Map.of(), Map.of()));
+    when(principalNames.principalNames(eq("tenant"), argThat(ids ->
+        Set.copyOf(ids).equals(Set.of("10001", "10002", "10003", "10004", "10005")))))
+        .thenReturn(Map.of("10001", "Alice", "10002", "Bob", "10003", "Carol", "10004", "Dave", "10005", "Eve"));
+
+    var listTask = JSON.valueToTree(reads.triggerPanelList(principalNames).handler().read(subject, Map.of())).at("/0/task");
+    var recordTask = (JsonNode) reads.triggerPanelRecord(principalNames).handler()
+        .read(subject, Map.of("primaryKey", "reviewed-task"));
+    var panelRecordTask = JSON.valueToTree(reads.triggerPanelRecordFacts(principalNames).handler()
+        .read(subject, Map.of("primaryKey", "reviewed-task"))).path("task");
+
+    for (var actual : List.of(listTask, recordTask, panelRecordTask)) {
+      assertEquals("Alice", actual.path("creatorName").asText());
+      assertEquals("Bob", actual.path("executorName").asText());
+      assertEquals(array().add("Carol").add("Dave"), actual.path("coauthorNames"));
+      assertEquals("Eve", actual.path("reviewedByName").asText());
+    }
   }
 
   @Test
@@ -261,7 +362,9 @@ class TriggerPanelReadsTest {
     when(store.history(task, "admin", null, null, 21)).thenReturn(firstPage);
     when(store.run(last.id())).thenReturn(last);
     when(store.history(task, "admin", last.startedAt(), last.id(), 21)).thenReturn(List.of(earlier.getLast()));
-    var history = reads.triggerPanelRunRecords((language, key) -> key).handler();
+    when(principalNames.principalNames(eq("tenant"), argThat(ids -> Set.copyOf(ids).equals(Set.of("admin")))))
+        .thenReturn(Map.of("admin", "Administrator"));
+    var history = reads.triggerPanelRunRecords((language, key) -> key, principalNames).handler();
 
     var active = assertInstanceOf(ValueResult.class, history.read(subject, Map.of("primaryKey", task.id())));
     assertEquals(5000, active.rereadAfterMs());
@@ -270,9 +373,11 @@ class TriggerPanelReadsTest {
     assertEquals(20, page.get("rows").size());
     assertEquals(last.id().toString(), page.get("nextCursor").asText());
     assertEquals("running", page.at("/rows/0/outputs/status").asText());
+    assertEquals("Administrator", page.at("/rows/0/fields/executorId").asText());
     var older = assertInstanceOf(JsonNode.class, history.read(subject,
         Map.of("primaryKey", task.id(), "cursor", last.id().toString())));
     assertEquals(earlier.getLast().id().toString(), older.at("/rows/0/primaryKey").asText());
+    assertEquals("Administrator", older.at("/rows/0/fields/executorId").asText());
     assertFalse(older.has("nextCursor"));
   }
 
@@ -288,15 +393,19 @@ class TriggerPanelReadsTest {
     var completed = run(task, "completed", "admin");
     when(store.history(task, "admin", null, null, 2)).thenReturn(List.of(active), List.of());
     when(store.run(completed.id())).thenReturn(completed);
-    var record = reads.triggerPanelRunRecord((language, key) -> key).handler();
+    when(principalNames.principalNames(eq("tenant"), argThat(ids -> Set.copyOf(ids).equals(Set.of("admin")))))
+        .thenReturn(Map.of("admin", "Administrator"));
+    var record = reads.triggerPanelRunRecord((language, key) -> key, principalNames).handler();
 
     var current = assertInstanceOf(ValueResult.class, record.read(subject, Map.of("primaryKey", task.id())));
     assertEquals(5000, current.rereadAfterMs());
     assertEquals("The trigger is paused", ((JsonNode) current.payload()).at("/fields/pauseMessage").asText());
+    assertEquals("Administrator", ((JsonNode) current.payload()).at("/fields/executorId").asText());
     var focused = assertInstanceOf(JsonNode.class, record.read(subject,
         Map.of("primaryKey", task.id(), "runId", completed.id().toString())));
     assertEquals(completed.id().toString(), focused.get("primaryKey").asText());
     assertEquals("platformSchedules.runStatus.completed", focused.at("/fields/status").asText());
+    assertEquals("Administrator", focused.at("/fields/executorId").asText());
     assertEquals("Earlier result\n\nSecond paragraph", focused.at("/fields/result").asText());
     assertEquals("/agents/chat?sessionId=old", focused.at("/outputs/resultPath").asText());
     assertEquals(object("kind", "json", "value", completed.resultLink()), focused.at("/fields/resultLink"));

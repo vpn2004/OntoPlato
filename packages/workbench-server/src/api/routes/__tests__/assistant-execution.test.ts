@@ -8,7 +8,7 @@ vi.mock('../../../services/assistant/store',()=>({
  assistantStore:{session:mocks.session,agent:mocks.agent},
 }));
 vi.mock('../../../services/assistant/authoring',()=>({executeAuthoring:mocks.authoring,adoptAppBuilderDefinition:mocks.adopt}));
-vi.mock('../../../core/skills/registry/manager',()=>({skillRegistryManager:{}}));
+vi.mock('../../../services/skills/registry-manager',()=>({skillRegistryManager:{}}));
 vi.mock('../../../services/assistant/execution',()=>({credentialsForRun:mocks.restore,runForOwner:mocks.run,ownedRun:mocks.ownedRun}));
 vi.mock('../../../infrastructure/agent-runtime/client',()=>({RuntimeClient:class {run=mocks.runtimeRun;}}));
 vi.mock('../../../config/environment',()=>({environment:{agentRuntime:()=>({token:'test-callback-secret',callbackUrl:'http://workbench.test',queryServiceToken:'host-service'}),queryBase:()=>'http://ontology.test',queryTimeout:()=>30000,queryKey:()=>''}}));
@@ -391,7 +391,7 @@ it.each([
   ["PUT", "ontology/platform/applications/app-1/identity", "http://ontology.test/platform/applications/app-1/identity"],
   ["DELETE", "ontology/platform/applications/app-1", "http://ontology.test/platform/applications/app-1"],
   ["GET", "ontology/user/getCur", "http://ontology.test/user/getCur"],
-  ["POST", "ontology/workflow/subjects", "http://ontology.test/workflow/subjects"],
+  ["POST", "ontology/platform/governance/members", "http://ontology.test/platform/governance/members"],
   ["POST", "ontology/workflow/grants", "http://ontology.test/workflow/grants"],
 ])("forwards owner callback %s %s to %s", async (method, path, expectedUrl) => {
   const upstream = vi.fn(async () => method === "DELETE" ? new Response(null, { status: 204 }) : Response.json({ ok: true }));
@@ -548,11 +548,30 @@ it("carries the verified execution marker to the credential owner and returns it
 });
 
 it("discovers knowledge tools using the active run's scoped execution identity", async () => {
+ const upstream = vi.fn(async (_url: string, _init?: Parameters<typeof fetch>[1]) => Response.json({ spaceIds: ["space-1"] }));
+ vi.stubGlobal("fetch", upstream);
  mocks.knowledge.mockResolvedValue([]);
  const response=await nativeFetch(base+`/api/assistant/executions/${run}/knowledge`,{method:'POST',headers:{'content-type':'application/json',accept:'application/json, text/event-stream','X-Ontomato-Callback-Credential':credential('knowledge'),'X-Ontomato-Run-Id':run},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list',params:{}})});
  expect(response.status).toBe(200);
  expect(await response.text()).toContain('"tools":[]');
- expect(mocks.knowledge).toHaveBeenCalledWith({domainId:'domain',userId:'V',credentials:{apiKey:'selected-user-key',locale:'en',headers:{'X-Ontomato-Retrieval-Caller-Id':run}}});
+ expect(upstream.mock.calls[0]?.[0]).toBe(`http://ontology.test/ontology/retrieval-callers/${run}/knowledge-scope`);
+ expect(upstream.mock.calls[0]?.[1]?.method).toBe("GET");
+ const scopeHeaders = new Headers(upstream.mock.calls[0]?.[1]?.headers);
+ expect(scopeHeaders.get("X-Ontomato-Query-Service-Token")).toBe("host-service");
+ expect(scopeHeaders.get("X-Domain-Id")).toBe("domain");
+ expect(scopeHeaders.get("X-Ontomato-Retrieval-Caller-Id")).toBe(run);
+ expect(mocks.knowledge).toHaveBeenCalledWith({domainId:'domain',userId:'V',credentials:{apiKey:'selected-user-key',locale:'en',headers:{'X-Ontomato-Retrieval-Caller-Id':run}}}, ["space-1"]);
+});
+it("surfaces an upstream knowledge-scope failure instead of swallowing it", async () => {
+ const upstream = vi.fn(async () => new Response("upstream failure", { status: 502 }));
+ vi.stubGlobal("fetch", upstream);
+ const response = await nativeFetch(base + `/api/assistant/executions/${run}/knowledge`, {
+   method: "POST",
+   headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "X-Ontomato-Callback-Credential": credential("knowledge"), "X-Ontomato-Run-Id": run },
+   body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+ });
+ expect(response.status).toBe(502);
+ expect(mocks.knowledge).not.toHaveBeenCalled();
 });
 it("rejects a completed run before knowledge discovery", async () => {
  mocks.runtimeRun.mockResolvedValue({run:{id:run,status:'stopped'}});

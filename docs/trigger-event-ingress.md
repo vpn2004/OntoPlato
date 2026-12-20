@@ -66,9 +66,15 @@ The body is the canonical CloudEvent above. `Idempotency-Key` is optional becaus
 when the header is present it must equal the CloudEvent `id`. A successful request returns the admitted Trigger Run.
 Authentication and Trigger permissions are the platform's existing data-query rules.
 
+An HTTP ingress with `"access": "public"` admits events without a credential. It runs them as the Trigger executor,
+answers only `{"id": "<run id = CloudEvent id>", "status": "<run status>"}`, admits at most `maxPerMinute` new events
+per minute (`429 RATE_LIMITED` beyond that; replays of an admitted `id` do not count) and rejects larger HTTP bodies
+before JSON parsing (`413 EVENT_TOO_LARGE`). The optional `ingress.maxEventKiB` applies only to public HTTP ingress.
+It accepts integer values from 1 to 65536 and defaults to 64 KiB. Count the whole UTF-8 envelope, including encoded files. Publishing such a Trigger requires the `trigger.lifecycle.change` management operation.
+
 ## Trigger Source
 
-HTTP:
+HTTP (`access` defaults to `member`; `maxPerMinute` is required for, and only for, `"access": "public"`):
 
 ```json
 {

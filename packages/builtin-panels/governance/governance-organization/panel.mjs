@@ -1,5 +1,12 @@
 import { computed, watch } from "vue";
-import { mountPanel, panelAddress, usePanelBack, usePanelContext, usePanelFormDraft } from "@ontomato/sdk/panel";
+import {
+  mountPanel,
+  panelAddress,
+  useCanOpenEntry,
+  usePanelBack,
+  usePanelContext,
+  usePanelFormDraft,
+} from "@ontomato/sdk/panel";
 
 const ORG_UNIT = "platform:OrgUnit";
 const ORG_POSITION = "platform:OrgPosition";
@@ -18,6 +25,19 @@ await mountPanel({
     const { instance } = ctx;
     const { state } = instance;
     const t = ctx.t ?? ((key) => key);
+    const canOpenEntry = useCanOpenEntry();
+
+    const memberRowActions = computed(() => {
+      const items = [
+        ...(canOpenEntry(state.values.value.memberDetailPath)
+          ? [{ kind: "local", id: "viewPermissions", labelKey: "members.viewPermissions" }]
+          : []),
+        { kind: "operation", operation: "lockMember", labelKey: "members.lock", when: { field: "locked", equals: false } },
+        { kind: "operation", operation: "unlockMember", labelKey: "members.unlock", when: { field: "locked", equals: true } },
+        { kind: "operation", operation: "removeMember", labelKey: "members.remove", tone: "danger", when: { field: "locked", equals: false } },
+      ];
+      return { labelKey: "common.operation", minWidth: 220, maxVisible: 3, items };
+    });
 
     const selectedOrg = computed(() => state.values.value.selectedOrg ?? null);
     const unitDialog = computed(() => {
@@ -144,7 +164,7 @@ await mountPanel({
       if (await grantDialogBack.back()) done();
     }
 
-    // When switching organizations, close org-scoped dialogs unless explicitly patched in the same state update.
+    // Close org-scoped dialogs when switching selectedOrg unless explicitly patched together.
     watch(
       () => selectedOrg.value?.primaryKey ?? null,
       (nextId, prevId) => {
@@ -341,6 +361,7 @@ await mountPanel({
       onGrantSaved,
       onMemberNavigate,
       onMemberRowAction,
+      memberRowActions,
       onGrantRowAction,
       onPositionRowAction,
     };

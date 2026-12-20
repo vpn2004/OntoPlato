@@ -2,12 +2,16 @@
 import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import type { AgentHostAgent } from "@ontomato/contracts/agent-host";
 import type { PageSkillContext } from "@ontomato/contracts/page-context";
+import { ErrorDisplay } from "@ontomato/foundation-ui/data-state";
 import type { ShellLabels } from "../types";
 import { usePageCounter } from "../page-counter";
 import { entryAgent, servePageComposerKey, type ComposerEntry, type PageComposerExpand, type PageComposerRequest } from "../page-composer-entry";
+import { composerCandidatesForbidden, composerInitialAgent, readPageComposerCandidates } from "../page-composer-candidates";
 import AgentPicker from "./AgentPicker.vue";
 import ShellComposer from "./ShellComposer.vue";
 import { createAttachmentTray } from "../composer-attachments";
+import { conversationSendErrorDisplayLabels } from "../conversation-send-error";
+import { usePageEntrySender } from "../page-entry-sender";
 
 /**
  * The composer at the foot of a page at its own address: the conversation's own composer, with the agent the counter
@@ -21,7 +25,7 @@ import { createAttachmentTray } from "../composer-attachments";
 const props = defineProps<{
   /** The page's address, as the counter opens it beside the message. */
   page: string;
-  labels: Pick<ShellLabels, "placeholder" | "send" | "stop" | "agent" | "pageAgentUnavailable" | "collapseComposer" | "expandComposer" | "attachments" | "shortcuts">;
+  labels: Pick<ShellLabels, "placeholder" | "send" | "stop" | "agent" | "pageAgentUnavailable" | "collapseComposer" | "expandComposer" | "attachments" | "sendFailed" | "sendOutcomeUnknown" | "sendNetworkUnreachable" | "errorDetails">;
   /** The page's own skill declaration, when it has one; it is the one the page hands its conversation too. */
   pageSkill?: PageSkillContext;
 }>();
@@ -46,9 +50,23 @@ const candidatesState = ref<"loading" | "ready" | "error">("loading");
 const candidatesError = ref<string | null>(null);
 let waiting: PageComposerRequest | null = null;
 let load = 0;
-let newSession = false;
-/** The entry being written is a preview's: it goes to a new conversation opened as the preview's. */
-let preview = false;
+
+/** The agent the message goes to: the one chosen here, else the one selected when the page opened. */
+const agentId = computed(() => chosen.value ?? agents.value[0]?.id ?? null);
+const selectedAgent = computed(() => agents.value.find((agent) => agent.id === agentId.value) ?? null);
+/** The files the message carries, as that agent can use them; another agent starts without them. */
+const tray = createAttachmentTray(() => selectedAgent.value?.attachments ?? null);
+watch(agentId, () => tray.clear());
+const sender = usePageEntrySender({
+  counter: () => counter,
+  agentId,
+  page: () => props.page,
+  pageSkill: () => props.pageSkill,
+});
+const { asking, draft, sendError } = sender;
+const sendErrorLabels = computed(() => sendError.value
+  ? conversationSendErrorDisplayLabels(sendError.value, props.labels)
+  : props.labels.errorDetails ?? {});
 
 watch(
   () => (props.pageSkill ? JSON.stringify(props.pageSkill) : null),
@@ -60,24 +78,17 @@ watch(
     pageDefault.value = null;
     presets.value = undefined;
     waiting = null;
-    newSession = false;
-    preview = false;
+    sender.reset();
     candidatesError.value = null;
     candidatesState.value = "loading";
-    const candidates = skill
-      ? counter.pageAgents(skill)
-      : counter.agents().then((list) => ({ agents: list, defaultAgentId: undefined as string | undefined, presetAgentIds: undefined }));
-    void candidates
-      .then(({ agents: list, defaultAgentId, presetAgentIds }) => {
+    void readPageComposerCandidates(counter, skill)
+      .then((candidates) => {
         if (seq !== load) return;
-        agents.value = list.filter((agent) => agent.enabled);
-        const offered = (id: string | null | undefined) => agents.value.some((agent) => agent.id === id);
-        const remembered = skill ? null : counter.preferredAgentId.value;
+        agents.value = candidates.agents;
         // The page's registered default (the platform's own agent when it registered none), else the remembered one, else the first.
-        const initial = offered(defaultAgentId) ? defaultAgentId : offered(remembered) ? remembered : agents.value[0]?.id;
-        chosen.value = initial ?? null;
-        pageDefault.value = defaultAgentId ?? null;
-        presets.value = presetAgentIds;
+        chosen.value = composerInitialAgent(candidates, counter.preferredAgentId.value);
+        pageDefault.value = candidates.defaultAgentId;
+        presets.value = candidates.presetAgentIds;
         candidatesState.value = "ready";
         const asked = waiting;
         waiting = null;
@@ -88,7 +99,7 @@ watch(
       .catch((reason: unknown) => {
         if (seq !== load) return;
         waiting = null;
-        if (isForbiddenError(reason)) {
+        if (composerCandidatesForbidden(reason)) {
           candidatesState.value = "ready";
           return;
         }
@@ -99,20 +110,6 @@ watch(
   },
   { immediate: true },
 );
-/** The agent the message goes to: the one chosen here, else the one selected when the page opened. */
-const agentId = computed(() => chosen.value ?? agents.value[0]?.id ?? null);
-const selectedAgent = computed(() => agents.value.find((agent) => agent.id === agentId.value) ?? null);
-/** The files the message carries, as that agent can use them; another agent starts without them. */
-const tray = createAttachmentTray(() => selectedAgent.value?.attachments ?? null);
-watch(agentId, () => tray.clear());
-/** A message carrying files is on its way while they upload; the box holds the next one back. */
-const asking = ref(false);
-
-/** Whether a candidate read refusal is a permission denial (403 / FORBIDDEN) rather than a load or config failure. */
-function isForbiddenError(reason: unknown): boolean {
-  const error = reason as { code?: unknown; status?: unknown } | null;
-  return error?.status === 403 || error?.code === "FORBIDDEN";
-}
 
 /**
  * Why the page offered no agent. A page whose mapping or registered default is gone is the page's configuration — the
@@ -126,20 +123,7 @@ function candidatesFailureReason(reason: unknown, own: string): string {
 }
 
 async function ask(text: string) {
-  if (!agentId.value) return;
-  const attachments = tray.items.length ? tray : undefined;
-  asking.value = true;
-  try {
-    if (preview) await counter.ask(agentId.value, text, props.page, { submit: true, newSession: true, pageSkill: props.pageSkill, preview: true }, attachments);
-    else if (newSession) await counter.ask(agentId.value, text, props.page, { submit: true, newSession: true, pageSkill: props.pageSkill }, attachments);
-    else await counter.ask(agentId.value, text, props.page, undefined, attachments);
-    newSession = false;
-    preview = false;
-  } catch (reason) {
-    emit("error", reason instanceof Error ? reason.message : String(reason));
-  } finally {
-    asking.value = false;
-  }
+  await sender.submit(text, { tray });
 }
 
 /**
@@ -159,19 +143,11 @@ const expand: PageComposerExpand = async (request) => {
     return;
   }
   const named = resolved.agentId;
-  newSession = request.newSession === true;
-  preview = request.preview === true;
   chosen.value = named;
+  sender.bindEntry(request, named);
   const text = request.prefill?.trim();
   if (request.submit && text) {
-    try {
-      await counter.ask(named, text, props.page, {
-        submit: true, newSession: request.newSession || preview, pageSkill: props.pageSkill, ...(preview && { preview: true as const }),
-      });
-      preview = false;
-    } catch (reason) {
-      emit("error", reason instanceof Error ? reason.message : String(reason));
-    }
+    await sender.submit(text, { entryAutoSubmit: true });
     return;
   }
   entry.value = { text: request.prefill ?? null, seq: (entry.value?.seq ?? 0) + 1 };
@@ -193,11 +169,12 @@ onBeforeUnmount(() => withdraw?.());
 <template>
   <div v-if="agents.length || candidatesError !== null" class="page-ask">
     <p v-if="candidatesError" class="page-ask-error" role="alert">{{ candidatesError }}</p>
-    <ShellComposer floating :busy="false" :sending="asking" :disabled="!agentId" :labels="labels" :tray="tray" :shortcuts="selectedAgent?.shortcuts" :entry="entry" @send="ask">
+    <ShellComposer v-model:draft="draft" floating :busy="false" :sending="asking" :disabled="!agentId" :labels="labels" :tray="tray" :entry="entry" @send="ask">
       <template v-if="agents.length" #agent>
         <AgentPicker variant="pill" :agents="agents" :agent-id="agentId" :label="labels.agent" @select="chosen = $event" />
       </template>
     </ShellComposer>
+    <ErrorDisplay v-if="sendError" class="page-ask-send-error" :error="sendError" :labels="sendErrorLabels" />
   </div>
 </template>
 
@@ -217,10 +194,17 @@ onBeforeUnmount(() => withdraw?.());
   box-sizing: border-box;
   pointer-events: none;
 }
-.page-ask-error {
+.page-ask-error,
+.page-ask-send-error {
   pointer-events: auto;
   width: min(760px, 100%);
   margin: 0 auto var(--spacing-xs);
+}
+.page-ask-send-error {
+  margin-top: var(--spacing-xs);
+  margin-bottom: 0;
+}
+.page-ask-error {
   padding: var(--spacing-xs) var(--spacing-md);
   box-sizing: border-box;
   border: 1px solid var(--el-color-danger-light-5, var(--el-color-danger));

@@ -3,7 +3,7 @@ import {runtimeJsonObjectSchema,runtimeIdSchema as id} from "./agent-runtime-val
 import {retrievalCallerInputSchema} from "./data-retrieval";
 
 /** Execution selection belongs to the trusted host envelope, not dataset contents. */
-export const assistantRetrievalCallerInputSchema=retrievalCallerInputSchema.extend({executionUserId:z.string().min(1).nullable().optional()});
+export const assistantRetrievalCallerInputSchema=retrievalCallerInputSchema.extend({executionUserId:z.string().min(1).nullable().optional(),knowledgeSpaceIds:z.array(z.string().min(1)).max(50).optional()});
 export type AssistantRetrievalCallerInput=z.infer<typeof assistantRetrievalCallerInputSchema>;
 
 /** Host retrieval operations name business inputs, never an upstream path or authentication. */

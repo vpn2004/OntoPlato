@@ -300,6 +300,40 @@ it("shows application identity, schedule, executor display name and recent run, 
   expect(instance.state.values.value.selected).toEqual({ className: SCHEDULED_TASK, primaryKey: task.primaryKey });
 });
 
+it("localizes queued run status on cards and evaluates rowActions against raw lastRunStatus", () => {
+  const queuedTask = {
+    primaryKey: "task-queued",
+    label: "Queued sync",
+    fields: { applicationName: "Operations", enabled: true, revision: 1, lastRun: "Queued", lastRunStatus: "queued" },
+  };
+  const failedTask = {
+    primaryKey: "task-failed",
+    label: "Failed sync",
+    fields: { applicationName: "Operations", enabled: true, revision: 1, lastRun: "Failed", lastRunStatus: "failed" },
+  };
+  const { provide } = panelFixture({
+    data: { status: "ready", value: { rows: [queuedTask, failedTask], total: 2 } },
+    config: {
+      presentation: "cards",
+      rowActions: {
+        maxVisible: 2,
+        items: [
+          { kind: "local", id: "recordsQuick", label: "Quick records", tone: "primary", when: { field: "lastRunStatus", in: ["failed", "skipped"] } },
+          { kind: "local", id: "records", label: "Records", when: { field: "lastRunStatus", notIn: ["failed", "skipped"] } },
+        ],
+      },
+    },
+  });
+  const view = draw(ScheduledTaskSummaryList, () => ({}), provide);
+  const cards = [...view.querySelectorAll<HTMLElement>("article")];
+  expect(cards[0]!.textContent).toContain("Queued");
+  expect(cards[0]!.textContent).not.toContain("queued");
+  expect(cards[0]!.querySelector('[data-local-action="records"]')).not.toBeNull();
+  expect(cards[0]!.querySelector('[data-local-action="recordsQuick"]')).toBeNull();
+  expect(cards[1]!.querySelector('[data-local-action="recordsQuick"]')).not.toBeNull();
+  expect(cards[1]!.querySelector('[data-local-action="records"]')).toBeNull();
+});
+
 it("sends an enable change through platform preparation and confirmation with row concurrency and permissions", async () => {
   const prepare = vi.fn(async (operationId: string) => ({
     intentId: "enable-change", operationId, label: "Switch task", confirmation: { kind: "none" as const },
@@ -408,7 +442,7 @@ it("keeps previous cards during a retry, shows the new answer, and clears cards 
   await nextTick();
   const originalCard = child(view, "article");
   const retry = () => { data.value = { status: "loading", previous }; };
-  data.value = { status: "error", message: "Owner reread failed", previous, retry };
+  data.value = { status: "error", error: { code: "PANEL_READ_FAILED", message: "Owner reread failed" }, previous, retry };
   await nextTick();
   expect(child(view, "article")).toBe(originalCard);
   expect(child(view, '[role="alert"]').textContent).toBe("Owner reread failed");
