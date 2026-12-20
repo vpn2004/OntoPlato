@@ -252,6 +252,8 @@ public final class OnnSqlDialect {
         }
 
         String sql = expandedSql.toString();
+        // Rewrite PostgreSQL C/POSIX collation to SQLite BINARY collation
+        sql = sql.replaceAll("(?i)\\bCOLLATE\\s+(?:\"C\"|'C'|\"POSIX\"|'POSIX'|C|POSIX)(?=\\s|$|,|\\))", "COLLATE BINARY");
         // Rewrite PostgreSQL JSON path extraction `col#>>'{a,b}'` into SQLite `json_extract(col, '$.a.b')`
         sql = rewriteJsonPathExtract(sql);
         // Rewrite PostgreSQL JSONB object merge (`col || '{...}'::jsonb` or `col || ?::jsonb`) into SQLite json_patch()

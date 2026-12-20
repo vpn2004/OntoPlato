@@ -101,6 +101,20 @@ pnpm build:skills && pnpm check:skills
 
 ## 七、后续追加记录
 
+### [2026-12-20] 合并上游 `v5.0.0-rc.32`（`976fe1f3d`）新增 SQLite 适配记录（归类：SQL / APP / ENV）
+- **现象**：
+  1. `workbench` 启动报 `no such collation sequence: C (257)`（来自 `COLLATE "C"`）与 `near "exists": syntax error`（`to_regclass` 改写产生未加引号的 `AS exists`）。
+  2. `datarag` 启动迁移 `RetireDanglingCapabilityGrantsMigration` 报 `near "g": syntax error`（SQLite 不支持 `DELETE FROM tbl g` 表别名）。
+  3. 开物 `#/app-builder` 列表报 503 `near "?": syntax error`（`project-store.ts` 使用了 PG JSONB `?` 运算符 `coauthor_ids ? $2`）。
+  4. `rc.32` 新增了 `dist/builtin-panels/` 产物目录，若未运行 `build:sdk` + `node scripts/dev-panels.mjs .` 会导致全部内置面板 404。
+  5. `rc.17+`（`7a98d20ea`）正式退役 `<metric-view-data>`，旧应用如仍使用该标签需迁移为 `<projection>` + `MetricCard`/`MetricChart`/`MetricTable`。
+- **修复**：
+  - `sql-dialect.ts` & `OnnSqlDialect.java`：新增 `COLLATE "C"/"POSIX" -> COLLATE BINARY`、`starts_with(a,b)` 翻译与 `to_regclass` 别名加双引号 `AS "${alias}"`。
+  - Java 侧适配 `ApplicationCatalog`、`ApplicationCatalogUpgrade`、`VectorResourceDao`、`EpistemeDocumentLifecycle`、`GovernedProductStore`、`MarketInstallationStore`、`DomainDefaultPolicies`、`RetireDanglingCapabilityGrantsMigration`、`MemberPermissionPolicyDirectory`。
+  - TS 侧适配 `project-store.ts`（`coauthor_ids @>` / `coauthor_ids ? $2`）、`owner-app-migration.ts`（`USING unnest(...)`）、`agent-runtime/src/store.ts`（`egress_*` 3 张新表）。
+  - 扩展 `sqlite-compat-guard.test.ts` 覆盖 `USING unnest(...)`。
+- **防回归守卫**：`pnpm --filter @ontomato/onn-core-adapter test`（12/12）+ `OnnSqlDialectTest`/`OnnCoreSqliteDataSourceTest`/`ErrorTextTest`（14/14）+ `publish-form.test.ts`（12/12）+ `pnpm check:skills`（26 skills / 102 pairs）。
+
 > 后续遇到新问题时，按以下模板追加，并视情况补充到 `packages/onn-core-adapter/test/sqlite-compat-guard.test.ts` 或对应单测中：
 >
 > ```markdown

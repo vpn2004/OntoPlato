@@ -197,7 +197,7 @@ export function translatePgSqlToSqlite(
     const bareTable = stripTableQuotesAndSchema(rawTable);
     return {
       kind: "sql",
-      sql: `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name = ?1) AS ${alias}`,
+      sql: `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name = ?1) AS "${alias}"`,
       params: [bareTable],
       returnsRows: true,
     };
@@ -213,6 +213,12 @@ export function translatePgSqlToSqlite(
     sql = sql.replace(new RegExp(`\\b${escaped}\\.`, "g"), "");
   }
   sql = sql.replace(/"public"\./g, "");
+  // 5b. Rewrite PostgreSQL C/POSIX collation and starts_with() to SQLite equivalents
+  sql = sql.replace(/\bCOLLATE\s+(?:"C"|'C'|C|"POSIX"|'POSIX'|POSIX)(?=\s|$|,|\))/gi, "COLLATE BINARY");
+  sql = sql.replace(
+    /\bstarts_with\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)/gi,
+    "(substr($1, 1, length($2)) = $2)",
+  );
 
   // 6. Expand `= ANY($n[::type[]])` into SQLite `IN (?a, ?b, ...)` (or `1 = 0` when empty).
   // Supports both plain identifiers (`s.id`) and JSON path chains (`a.intent->'channel'->'session'`).

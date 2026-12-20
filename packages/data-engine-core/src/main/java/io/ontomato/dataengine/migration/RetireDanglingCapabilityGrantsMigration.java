@@ -26,19 +26,19 @@ public record RetireDanglingCapabilityGrantsMigration(JdbcTemplate jdbc) impleme
         // Application entry grants are owned and retired by the application catalogue.
         int removed = 0;
         removed += retireMissing("ACTION", "action",
-                "SELECT 1 FROM action a WHERE a.domain_id = g.domain_id AND a.id = g.target_key");
+                "SELECT 1 FROM action a WHERE a.domain_id = object_policy_grant.domain_id AND a.id = object_policy_grant.target_key");
         removed += retireMissing("METRIC", "metric_view",
-                "SELECT 1 FROM metric_view m WHERE m.domain_id = g.domain_id AND m.id = g.target_key");
+                "SELECT 1 FROM metric_view m WHERE m.domain_id = object_policy_grant.domain_id AND m.id = object_policy_grant.target_key");
         removed += retireMissing("READ_FUNCTION", "function",
-                "SELECT 1 FROM function f WHERE f.domain_id = g.domain_id AND f.id = g.target_key AND f.operation = '"
+                "SELECT 1 FROM function f WHERE f.domain_id = object_policy_grant.domain_id AND f.id = object_policy_grant.target_key AND f.operation = '"
                         + Function.OPERATION_READ + "'");
         removed += retireMissing("WRITE_FUNCTION", "function",
-                "SELECT 1 FROM function f WHERE f.domain_id = g.domain_id AND f.id = g.target_key AND f.operation = '"
+                "SELECT 1 FROM function f WHERE f.domain_id = object_policy_grant.domain_id AND f.id = object_policy_grant.target_key AND f.operation = '"
                         + Function.OPERATION_WRITE + "'");
         removed += retireMissing("WORKFLOW", "workflow",
-                "SELECT 1 FROM workflow w WHERE w.domain_id = g.domain_id AND w.id = g.target_key");
+                "SELECT 1 FROM workflow w WHERE w.domain_id = object_policy_grant.domain_id AND w.id = object_policy_grant.target_key");
         removed += retireMissing("TRIGGER", "trigger_def",
-                "SELECT 1 FROM trigger_def t WHERE t.domain_id = g.domain_id AND t.id = g.target_key");
+                "SELECT 1 FROM trigger_def t WHERE t.domain_id = object_policy_grant.domain_id AND t.id = object_policy_grant.target_key");
 
         if (removed > 0) {
             log.info("Retired {} dangling capability grant(s) from object_policy_grant", removed);
@@ -48,9 +48,9 @@ public record RetireDanglingCapabilityGrantsMigration(JdbcTemplate jdbc) impleme
     private int retireMissing(String targetKind, String sourceTable, String existsQuery) {
         if (!hasTable(sourceTable)) return 0;
         int count = jdbc.update("""
-                DELETE FROM object_policy_grant g
-                WHERE g.target_kind = ?
-                  AND g.target_key <> '' AND g.target_key <> '*'
+                DELETE FROM object_policy_grant
+                WHERE target_kind = ?
+                  AND target_key <> '' AND target_key <> '*'
                   AND NOT EXISTS (%s)
                 """.formatted(existsQuery), targetKind);
         if (count > 0) {

@@ -140,10 +140,13 @@ export const appBuilderProjectStore = {
 
   /** Lists unpublished drafts where the user is either the creator or a draft coauthor. */
   async listDraftsForAuthor(domainId: string, userId: string, client?: PoolClient): Promise<AppBuilderProjectRow[]> {
+    const coauthorCheck = db() instanceof OnnPgPool
+      ? "EXISTS (SELECT 1 FROM json_each(COALESCE(coauthor_ids, '[]')) WHERE value = $2)"
+      : "coauthor_ids ? $2";
     const { rows } = await queryable(client).query<RawProjectRow>(
       `SELECT ${PROJECT_COLUMNS}
        FROM ${t("app_builder_projects")}
-       WHERE domain_id = $1 AND (created_by = $2 OR coauthor_ids ? $2) AND draft_meta IS NOT NULL
+       WHERE domain_id = $1 AND (created_by = $2 OR ${coauthorCheck}) AND draft_meta IS NOT NULL
        ORDER BY updated_at DESC`,
       [domainId, userId],
     );
