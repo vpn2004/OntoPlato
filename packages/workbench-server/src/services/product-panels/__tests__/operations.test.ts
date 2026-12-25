@@ -529,6 +529,13 @@ it("session settings compare the authenticated owner even when a session is read
  await expect(ownPanelSettings(owner,root)).rejects.toMatchObject({code:"FORBIDDEN"});
  expect((await panelOperationStore.settings(owner,root)).confirmBeforeExecute).toBe(true);
 });
+it("normalizes platform membership metadata before comparing session ownership",async()=>{
+ mocks.sessionActor.mockResolvedValue({id:uuid(4),domainId:"d"});
+ mocks.restore.mockResolvedValue({owner:{domainId:"d",userId:"U"}});
+ await expect(ownPanelSettings({...owner,membershipId:"M1",membershipSeq:1} as typeof owner,root)).resolves.toBeUndefined();
+ mocks.restore.mockResolvedValue({owner:{domainId:"other",userId:"U"}});
+ await expect(ownPanelSettings({...owner,membershipId:"M1",membershipSeq:1} as typeof owner,root)).rejects.toMatchObject({code:"FORBIDDEN"});
+});
 it("requires the human root and confirmation for preview page operations",async()=>{
  current.channel!.authority.executionKind="preview";
  await expect(prepareLiveAction(action())).rejects.toMatchObject({code:"PREVIEW_WRITE_FORBIDDEN"});
@@ -780,6 +787,28 @@ describe("external MCP operation entry points", () => {
       mocks.saveMcpService, mocks.mcpTools, mocks.deleteMcpService,
     ]) expect(boundary).not.toHaveBeenCalled();
     expect(intents.size).toBe(0);
+  });
+
+  it("keeps the management problem when permission to save is revoked after preparation", async () => {
+    mocks.projection.mockResolvedValue({ id: "run", name: "Save", componentId: "run",
+      binding: { kind: "PlatformObjectType", id: EXTERNAL_MCP_SERVICE },
+      inputs: { service: { kind: "object", objectType: EXTERNAL_MCP_SERVICE } } });
+    const { intentId } = await prepareHumanPanelOperation(owner, credentials, {
+      ...request, operationId: "run.save", call: { target, input: { values: { name: service.name } } },
+    });
+    const problem = {
+      code: "MANAGEMENT_FORBIDDEN",
+      message: "请向域管理员申请权限",
+      params: { operation: workbenchManagement.mcpServicesChange.id, operationLabel: "保存 MCP 服务" },
+      correlationId: "mcp-save-fixture",
+      detail: "Missing management grant",
+    };
+    mocks.assertPermission.mockRejectedValueOnce(new HttpError(403, problem.message, problem.code, undefined, { problem }));
+
+    await expect(dispatchHumanPanelOperation(owner, credentials, intentId)).resolves.toMatchObject({
+      outcome: { kind: "refusal", code: problem.code, error: problem },
+    });
+    expect(mocks.saveMcpService).not.toHaveBeenCalled();
   });
 
   it("offers the basic confirmation and deletes after consent when no visible agent references the service", async () => {

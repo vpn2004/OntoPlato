@@ -454,6 +454,8 @@ test("the built SDK's components.json is the catalogue its contract declares", (
     const ontologyNode = { kind: "object-union", layers: ["fact", "capability", "governance", "product"], objectTypes: ["platform:OntologyType"] };
     assert.deepEqual(declared.get("ObjectRefCard").outputs, { navigate: ontologyNode });
     assert.ok(declared.get("ObjectForm").bindsElement.includes("ObjectType:*"), "ObjectForm applies to customer object types");
+    assert.ok(declared.get("ObjectList").bindsElement.includes("Interface:*"), "ObjectList can read Interface queries");
+    assert.ok(!declared.get("MetricTable").bindsElement.includes("InterfaceMethod:*"), "MetricTable binds MetricViews directly");
     // A placement hands a graph its running inputs from the panel's state, which an inline member binds by these names.
     const stringList = { kind: "list", items: { kind: "scalar", type: "string" } };
     const anyObject = { kind: "object", objectType: "@any" };
@@ -692,7 +694,8 @@ test("the built SDK's components.json is the catalogue its contract declares", (
     const componentsDoc = readFileSync(join(out, version, "docs/components.md"), "utf8");
     const componentsDocBytes = Buffer.byteLength(componentsDoc, "utf8");
     assert.ok(
-      componentsDocBytes < 16_000,
+      // The native GeWu workbench components are part of the public catalogue too.
+      componentsDocBytes < 17_000,
       `docs/components.md overview must stay compact (got ${componentsDocBytes} bytes)`,
     );
     assert.doesNotMatch(componentsDoc, /^Binds:/mu, "docs/components.md must not emit misleading bare 'Binds:' lines");

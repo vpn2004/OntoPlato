@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DELETE_AGENT } from "@ontomato/contracts/panel-client-requests";
+import { AGENT_DEFINITION, DELETE_AGENT } from "@ontomato/contracts/panel-client-requests";
 import { PRODUCT_PROJECTION } from "@ontomato/contracts/platform-object-identifiers";
 import type {
   ProductStorageDeleteRequest,
@@ -199,6 +199,7 @@ describe("agent definitions via thin product-storage-client stubs", () => {
     const created = await createAgentDefinition(id, input, owner, credentials);
     expect(created.id).toBe(id);
     expect(created.name).toBe("Ops Helper");
+    expect(created.showInAgentPicker).toBe(true);
     expect(mocks.upsertStoredProduct).toHaveBeenCalledWith(expect.objectContaining({
       domainId: owner.domainId,
       kind: "AGENT",
@@ -223,6 +224,38 @@ describe("agent definitions via thin product-storage-client stubs", () => {
     expect(stored.get(id)).toMatchObject({ revision: 2, status: "DISABLED", references: [] });
   });
 
+  it("keeps the storage owner permission on an agent definition save receipt", async () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    stored.set(id, agentRecord(id, "Stored agent"));
+    const permission = { objectKind: "AGENT", objectKindLabel: "Agent", verb: "EDIT", verbLabel: "Edit" };
+    const problem = { code: "OBJECT_FORBIDDEN", message: "Agent edit permission required", params: permission };
+    const storage = await vi.importActual<typeof import("../../../infrastructure/product-storage-client")>(
+      "../../../infrastructure/product-storage-client",
+    );
+    mocks.upsertStoredProduct.mockImplementationOnce(storage.upsertStoredProduct);
+    vi.stubEnv("ONTOMATO_QUERY_SERVICE_TOKEN", "test-service-token");
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      expect(url).toContain("/internal/product-storage/upsert");
+      return Response.json({ ...problem, detail: "<html>Private agent storage diagnostic</html>" }, {
+        status: 403, headers: { "x-correlation-id": "corr-agent-save" },
+      });
+    }));
+    const save = agentDefinitionOperations.find(op => op.handlerRef === `${AGENT_DEFINITION}.save`)!;
+    if (save.kind !== "form.save") throw new Error("Expected an agent save");
+    const actor = { owner, credentials };
+    try {
+      await expect(save.execute({ initiator: actor, executor: actor, request: vi.fn(), requestWorkbench: vi.fn() },
+        { kind: "object", objectType: AGENT_DEFINITION, primaryKey: id },
+        { values: { name: "Renamed agent" }, submittedFields: ["/name"] }, "agent-save-intent")).resolves.toEqual({
+        kind: "refusal", code: problem.code, message: problem.message,
+        error: { ...problem, correlationId: "corr-agent-save" },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("rejects unreadable knowledge scopes before persisting an agent update", async () => {
     const id = "11111111-1111-4111-8111-111111111111";
     stored.set(id, agentRecord(id, "Scoped helper"));
@@ -245,6 +278,26 @@ describe("agent definitions via thin product-storage-client stubs", () => {
 
     const saved = await saveAgentDefinitionSnapshot(id, { values: { name: "Renamed helper" }, submittedFields: ["/name"] }, owner, credentials);
     expect(saved.definition.knowledgeSpaceIds).toEqual(["selected"]);
+  });
+
+  it("saves picker visibility without changing availability and preserves it when omitted", async () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    stored.set(id, agentRecord(id, "Sales assistant"));
+    const hidden = await saveAgentDefinitionSnapshot(id, {
+      values: { showInAgentPicker: false }, submittedFields: ["/showInAgentPicker"],
+    }, owner, credentials);
+    expect(hidden.definition).toMatchObject({ showInAgentPicker: false, enabled: true });
+    expect(stored.get(id)).toMatchObject({ status: "ACTIVE", definition: { showInAgentPicker: false } });
+
+    const renamed = await saveAgentDefinitionSnapshot(id, {
+      values: { name: "Renamed assistant" }, submittedFields: ["/name"],
+    }, owner, credentials);
+    expect(renamed.definition).toMatchObject({ showInAgentPicker: false, enabled: true });
+
+    const shown = await saveAgentDefinitionSnapshot(id, {
+      values: { showInAgentPicker: true }, submittedFields: ["/showInAgentPicker"],
+    }, owner, credentials);
+    expect(shown.definition).toMatchObject({ showInAgentPicker: true, enabled: true });
   });
 
   it("persists, preserves on omitted update, clears, and rejects blank starterPrompts items", async () => {

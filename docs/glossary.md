@@ -20,6 +20,7 @@ This glossary is the canonical Chinese ↔ English terminology reference for `do
 
 | 中文 | English (canonical) | Source | Usage notes |
 | --- | --- | --- | --- |
+| 运行耗时 | Performance | `platform-core` (`base/en.ts`, `base/zh-CN.ts`, `assistant.detailPerformance`) | Persisted runtime timing entry in the conversation process. |
 | 个人工作台 | Personal workspace | `workbench-server` (`builtins.ts`), `builtin-panels` (`workspace/personal-workspace/panel.json`) | Default landing page (`/home`). |
 | 应用广场 | Application gallery | `builtin-panels` (`workspace/application-gallery/panel.json`) | Sentence case in UI (`gallery`, not `Gallery`). |
 | 稷下 | Stoa | `apps/workbench/web/src/edition/ProductApplicationIdentity.vue` | Product identity of the Agent platform; distinct from the Data Agent named 探微. |
@@ -28,6 +29,7 @@ This glossary is the canonical Chinese ↔ English terminology reference for `do
 | 任务触发 | Task triggers | `applications/ontology.json`, `platform-core` (`base/platform-schedules-en.ts`, `base/en.ts`) | Unified replacement for legacy schedules and write tasks. |
 | 对象浏览器 | Object browser | `applications/browser.json`, `platform-core` (`base/en.ts`) | Entry `/browser/data`. |
 | 智能体构建 | Agent Builder | `platform-core` (`base/en.ts`: `agentBuilder`) | Sidebar entry for configuring agents. |
+| 在智能体下拉框中显示 | Show in agent selector | `workbench-server` (`en.ts`, `zh-CN.ts`: `panels.agentForm.showInAgentPicker`) | Agent definition setting for the Agent platform selector. |
 | 应用构建 | App builder | `workbench-server` (`builtins.ts`), `platform-core` (`base/en.ts`: `appBuilder.title`) | Sentence case in UI. |
 | 本体管理器 | Ontology manager | `applications/ontology.json`, `platform-core` (`base/en.ts`) | Four-layer semantic & governance console. |
 | 模型分层 | Model layer | `builtin-panels` (`ontology/ontology-graph/panel.json`) | Model browsing scope; independent of permissions. |

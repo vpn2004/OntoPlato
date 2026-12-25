@@ -57,6 +57,8 @@ export const codeExecutionCallbacksSchema = z
   .object({
     ontology: z.string().url().optional(),
     praxis: z.string().url().optional(),
+    knowledge: z.string().url().optional(),
+    knowledgeTrial: z.boolean().optional(),
   })
   .strict();
 

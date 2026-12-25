@@ -30,6 +30,7 @@ export const USER = "platform:User";
 export const OBJECT_TYPE = "platform:ObjectType";
 export const ATTRIBUTE = "platform:Attribute";
 export const RELATIONSHIP = "platform:Relationship";
+export const INTERFACE = "platform:Interface";
 export const METRIC_VIEW = "platform:MetricView";
 export const FUNCTION = "platform:Function";
 
@@ -164,6 +165,15 @@ export const DELETE_DASHBOARD_CARD = "dashboardCards.delete";
 export const DELETE_OBJECT_TYPE = "objectTypes.delete";
 export const DELETE_ATTRIBUTE = "attributes.delete";
 export const DELETE_RELATIONSHIP = "relationships.delete";
+export const DELETE_INTERFACE = "interfaces.delete";
+export const SAVE_INTERFACE_ATTRIBUTE = "interfaceAttributes.save";
+export const DELETE_INTERFACE_ATTRIBUTE = "interfaceAttributes.delete";
+export const SAVE_INTERFACE_RELATIONSHIP = "interfaceRelationships.save";
+export const DELETE_INTERFACE_RELATIONSHIP = "interfaceRelationships.delete";
+export const SAVE_INTERFACE_ACTION = "interfaceActions.save";
+export const DELETE_INTERFACE_ACTION = "interfaceActions.delete";
+export const SAVE_INTERFACE_IMPLEMENTATION = "interfaceImplementations.save";
+export const DELETE_INTERFACE_IMPLEMENTATION = "interfaceImplementations.delete";
 export const SET_PRIMARY_KEY = "attributes.setPrimaryKey";
 export const REMOVE_USER = "users.remove";
 export const RESET_USER_PASSWORD = "users.resetPassword";
@@ -190,3 +200,12 @@ export const REMOVE_ORG_MEMBERSHIP = "orgMemberships.remove";
 export const DELETE_ORG_POSITION = "orgPositions.delete";
 export const DELETE_ORG_GRANT = "orgGrants.delete";
 export const DELETE_PERMISSION_ATTRIBUTE = "permissionAttributes.delete";
+
+/** Data-governance synchronization: batches observed from the sync engine and their publish targets. */
+export const SYNC_BATCH = "platform:SyncBatch";
+export const SYNC_TARGET = "platform:SyncTarget";
+export const DELETE_SYNC_BATCH = "sync.batches.deleteRecord";
+export const SYNC_MODEL = "platform:SyncModel";
+export const CREATE_SYNC_RELEASE = "sync.releases.create";
+export const CANCEL_SYNC_RELEASE = "sync.releases.cancel";
+export const PREPARE_SYNC_REBUILD_TARGET = "sync.releases.prepareRebuildTarget";

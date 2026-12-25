@@ -3,25 +3,23 @@ import { z } from "zod";
 import { agentHostSessionPageQuerySchema, agentHostCreateSessionSchema, agentHostSendRequestSchema, agentHostRenameSessionSchema, agentHostSessionStatusRequestSchema, agentHostSessionRunSnapshotSchema, agentHostSessionRunEventsQuerySchema } from "@ontomato/contracts/agent-host";
 import { presentationCallRequestSchema, presentationReceiptSchema } from "@ontomato/contracts/agent-presentation";
 import { runtimeRelativePathSchema } from "@ontomato/contracts/agent-runtime-values";
-import { USER_ATTACHMENT_MAX_BYTES, userAttachmentSchema } from "@ontomato/contracts/user-attachments";
+import { userAttachmentSchema } from "@ontomato/contracts/user-attachments";
 import { RuntimeClient } from "../../infrastructure/agent-runtime/client";
 import { publicSnapshot, runStatusView } from "../../platform/agent-runtime/projection";
 import { buildAttachmentContentDisposition } from "../utils/http";
 import { context, id, wrap } from "../utils/agent-host";
 import type { AgentHostService } from "../../services/agent-host/types";
-import { openPresentationView, PRESENTATION_CALL_PATH, receivePresentation, requestPresentation } from "../../services/agent-host/presentation";
+import { openPresentationView, PRESENTATION_CALL_PATH, receivePresentation, requestPresentation, resumePresentationView } from "../../services/agent-host/presentation";
 import type { RuntimeCallback } from "../../services/agent-runtime/callback-credential";
 import { HttpError } from "../../utils/errors";
 import { refuseAgentExecution } from "../../utils/request-identity";
 import { publishBrowserEvents } from "./browser-events";
 import type { AssistantCredentials } from "../../platform/agent-runtime/runtime";
-const attachmentBody = express.raw({ type: "application/octet-stream", limit: USER_ATTACHMENT_MAX_BYTES });
-/** The uploaded file's bytes; the size limit is enforced here as well as in the browser. */
+const attachmentBody = express.raw({ type: "application/octet-stream", limit: Number.POSITIVE_INFINITY });
+/** The uploaded file's bytes; no application-level size limit is applied. */
 const readAttachment = (req: express.Request, res: express.Response) => new Promise<Buffer>((resolve, reject) =>
   attachmentBody(req, res, (error?: { type?: string }) => {
-    if (error?.type === "entity.too.large")
-      reject(new HttpError(413, "The file exceeds the attachment size limit", "USER_ATTACHMENT_TOO_LARGE"));
-    else if (error) reject(error);
+    if (error) reject(error);
     else if (!Buffer.isBuffer(req.body)) reject(new HttpError(400, "Expected the file as application/octet-stream", "INVALID_REQUEST"));
     else resolve(req.body);
   }));
@@ -86,6 +84,12 @@ router.post(
   }),
 );
 if (host) {
+  router.post("/sessions/:sessionId/presentation-view", wrap(async (req, res) => {
+    refuseAgentExecution(req);
+    const { viewId } = z.object({ viewId: uuid }).strict().parse(req.body);
+    await resumePresentationView(service, host, context(req).owner, id(req, "sessionId"), viewId);
+    res.sendStatus(204);
+  }));
   router.post(PRESENTATION_CALL_PATH, wrap(async (req, res) => {
     const runId = id(req, "runId");
     const callback = res.locals.runtimeCallback as RuntimeCallback | undefined;

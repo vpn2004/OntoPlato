@@ -103,6 +103,7 @@ async function mountConsumer(query: LocationQueryRaw = {}, layout?: Component, o
   pickerRowsWait?: Promise<void>;
   pickerRead?: () => "ready" | "forbidden" | "without-selected" | Promise<"ready" | "forbidden" | "without-selected">;
   emptyChatCandidates?: () => boolean;
+  hiddenAgentId?: string;
   pageCandidates?: (entryKey: string) => AssistantAgentList | Promise<AssistantAgentList>;
   activeRun?: boolean;
   reportSkill?: boolean;
@@ -208,6 +209,7 @@ async function mountConsumer(query: LocationQueryRaw = {}, layout?: Component, o
         return ready(rows.map(agent => ({
           className: AGENT_DEFINITION, primaryKey: agent.id, label: agent.name, subtitle: agent.description, fields: { icon: agent.icon ?? "" },
           outputs: { applicationId: agent.applicationId, attachmentFiles: true, attachmentImages: true, ...("kind" in agent && { kind: agent.kind }),
+            ...(agent.id === options.hiddenAgentId ? { showInAgentPicker: false } : {}),
             ...(options.reportSkill && agent.id === agentId ? { reportSkill: true } : {}) },
         })));
       }
@@ -448,6 +450,16 @@ it("shows the picker label until the selected agent's authorized row arrives", a
   } finally {
     release();
   }
+});
+
+it("opens an existing conversation with a hidden agent and excludes it only from the dropdown", async () => {
+  const suite = await mountConsumer({ sessionId: known }, undefined, { report: true, hiddenAgentId: agentId });
+  await vi.waitFor(() => expect(registeredState(suite)).toMatchObject({ sessionId: known, agentTarget: { primaryKey: agentId } }));
+  await vi.waitFor(() => expect(suite.input().element.disabled).toBe(false));
+  const picker = suite.app.get("[data-agent-picker-placement]");
+  await vi.waitFor(() => expect(picker.get(".switch-name").text()).toBe("Council adviser"));
+  await picker.get(".switch-trigger").trigger("click");
+  expect(picker.findAll("[role=option] .option-name").map(option => option.text())).toEqual(["Budget analyst"]);
 });
 
 it("uses the registered left picker and one selected conversation for the embedded entry", async () => {
@@ -835,6 +847,27 @@ it.each([
   expect(suite.dispatches("chat.createSession")).toEqual([]);
   expect(suite.dispatches("chat.send")).toEqual([]);
   expect(suite.router.currentRoute.value.query).toEqual({});
+});
+
+it("keeps the first submitted question visible until the accepted history arrives", async () => {
+  const suite = await mountConsumer();
+  await vi.waitFor(() => expect(suite.input().element.disabled).toBe(false));
+  let releaseHistory!: () => void;
+  suite.historyRead.set(created, new Promise<void>(resolve => { releaseHistory = resolve; }));
+  const question = "Keep this question visible during the first history read";
+  await suite.type(question);
+  await suite.submit();
+  await vi.waitFor(() => expect(suite.reads("history").some(read =>
+    (read.inputs?.sessionTarget as { primaryKey?: string } | undefined)?.primaryKey === created,
+  )).toBe(true));
+  await flushPromises();
+  expect(suite.center().text()).toContain(question);
+  releaseHistory();
+  await vi.waitFor(() => {
+    expect(suite.center().text()).toContain(question);
+    expect(suite.input().element.disabled).toBe(false);
+  });
+  expect(suite.center().findAll(".user-turn")).toHaveLength(1);
 });
 
 it("keeps a refused first session and refreshes its admitted title even after selecting another row", async () => {

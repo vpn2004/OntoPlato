@@ -2,9 +2,11 @@ package io.ontomato.dataengine.dao;
 
 import com.alibaba.fastjson2.JSON;
 import com.pgvector.PGvector;
+import io.ontomato.dataengine.service.KnowledgeService;
 import io.ontomato.dataengine.service.OwnerRefusal;
 import io.ontomato.dataengine.service.ai.EmbeddingService;
 import io.ontomato.dataengine.service.vector.VectorRetrievalGate;
+import io.ontomato.dataengine.dao.VectorRebuildStateDao;
 import io.ontomato.dataengine.vector.backend.VectorClassPaths;
 import io.ontomato.dataengine.vector.backend.VectorMatch;
 import io.ontomato.dataengine.vector.backend.VectorStoreBackend;
@@ -15,11 +17,15 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.sql.Timestamp;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.*;
 
 @Slf4j
 @Component("knowledgeDao")
 public class KnowledgeDao extends BaseDao {
+
+    private static final java.util.regex.Pattern PLATFORM_SEMANTIC_ID = java.util.regex.Pattern.compile("[A-Za-z0-9_-]{1,160}");
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -32,6 +38,9 @@ public class KnowledgeDao extends BaseDao {
 
     @Autowired(required = false)
     private VectorStoreBackend vectorBackend;
+
+    @Autowired
+    private VectorRebuildStateDao vectorRebuildStateDao;
 
     private static final String TABLE_NAME = "knowledgeindex";
     public static final int TITLE_MAX_LENGTH = 500;
@@ -279,6 +288,92 @@ public class KnowledgeDao extends BaseDao {
                         + "vector_dims = EXCLUDED.vector_dims WHERE " + TABLE_NAME + ".domain_id = EXCLUDED.domain_id",
                 knowledgeId, knowledgeTitle, knowledgeText, tagsJson, creatorType, status,
                 modifyTimestamp, domainId, vectorDims);
+    }
+
+    /** Replace one platform-owned namespace and leave every user-authored row untouched. */
+    public int replacePlatformSemantics(String domainId, String source, List<KnowledgeService.PlatformSemantic> assets) {
+        return retrievalGate.write(domainId, () -> {
+            jdbcTemplate.execute("SELECT pg_advisory_xact_lock(hashtextextended('" +
+                    (domainId + ":" + source).replace("'", "''") + "', 0))");
+            List<PreparedSemantic> prepared = new ArrayList<>();
+            Set<String> retained = new HashSet<>();
+            for (KnowledgeService.PlatformSemantic asset : assets) {
+                if (asset == null || asset.id() == null || !PLATFORM_SEMANTIC_ID.matcher(asset.id()).matches()
+                        || asset.type() == null || !Set.of("term", "rule").contains(asset.type())
+                        || asset.title() == null || asset.title().isBlank() || asset.text() == null || asset.text().isBlank()) {
+                    throw new IllegalArgumentException("Invalid platform semantic asset");
+                }
+                String id = platformSemanticId(domainId, source, asset.id());
+                retained.add(id);
+                String text = asset.text().trim();
+                prepared.add(new PreparedSemantic(id, asset.title().trim(), text, asset.type(),
+                        embeddingService.embedding(text, domainId)));
+            }
+            int written = 0;
+            boolean onn = isOnnCoreBackend();
+            for (PreparedSemantic item : prepared) {
+                List<String> tags = List.of("platform_semantic", "platform_semantic_owner:" + source, item.type(), source);
+                Timestamp ts = new Timestamp(System.currentTimeMillis());
+                if (onn) {
+                    int updated = writeKnowledgeMeta(item.id(), domainId, item.title(), item.text(),
+                            tags, 0, 1, ts, item.rawVector().length);
+                    if (updated > 0) {
+                        vectorBackend.upsertVector(domainId, VectorClassPaths.KNOWLEDGE,
+                                VectorClassPaths.KNOWLEDGE_ATTR, item.id(), item.rawVector());
+                    }
+                    written += updated;
+                } else {
+                    written += writeKnowledge(item.id(), domainId, item.title(), item.text(),
+                            tags, 0, 1, ts, new PGvector(item.rawVector()));
+                }
+            }
+            String ownerTag = "platform_semantic_owner:" + source;
+            if (retained.isEmpty()) {
+                if (onn) {
+                    List<String> staleIds = jdbcTemplate.queryForList(
+                            "SELECT knowledge_id FROM " + TABLE_NAME + " WHERE domain_id = ? AND knowledge_tags LIKE ?",
+                            String.class, domainId, "%\"" + ownerTag + "\"%");
+                    for (String staleId : staleIds) {
+                        vectorBackend.deleteVector(domainId, VectorClassPaths.KNOWLEDGE, staleId);
+                    }
+                }
+                jdbcTemplate.update("DELETE FROM " + TABLE_NAME + " WHERE domain_id = ? AND knowledge_tags LIKE ?", domainId, "%\"" + ownerTag + "\"%");
+            } else {
+                String placeholders = String.join(",", java.util.Collections.nCopies(retained.size(), "?"));
+                Object[] deleteParams = concat(new Object[]{domainId, "%\"" + ownerTag + "\"%"}, retained.toArray()).toArray();
+                if (onn) {
+                    List<String> staleIds = jdbcTemplate.queryForList(
+                            "SELECT knowledge_id FROM " + TABLE_NAME + " WHERE domain_id = ? AND knowledge_tags LIKE ? AND knowledge_id NOT IN (" + placeholders + ")",
+                            String.class, deleteParams);
+                    for (String staleId : staleIds) {
+                        vectorBackend.deleteVector(domainId, VectorClassPaths.KNOWLEDGE, staleId);
+                    }
+                }
+                jdbcTemplate.update("DELETE FROM " + TABLE_NAME + " WHERE domain_id = ? AND knowledge_tags LIKE ? AND knowledge_id NOT IN (" +
+                        placeholders + ")", deleteParams);
+            }
+            // Once the final owned row is gone, clear the project's vector capability record too.
+            if (retained.isEmpty()) vectorRebuildStateDao.deleteIfEmpty(domainId);
+            return written;
+        });
+    }
+
+    private static String platformSemanticId(String domainId, String source, String assetId) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(
+                    (domainId.length() + ":" + domainId + source.length() + ":" + source + assetId.length() + ":" + assetId)
+                            .getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder("ps_");
+            for (byte b : digest) hex.append(String.format("%02x", b));
+            return hex.substring(0, 64);
+        } catch (Exception e) { throw new IllegalStateException("Unable to derive semantic id", e); }
+    }
+
+    private record PreparedSemantic(String id, String title, String text, String type, float[] rawVector) {}
+
+    private static List<Object> concat(Object[] head, Object[] tail) {
+        List<Object> result = new ArrayList<>(head.length + tail.length);
+        result.addAll(Arrays.asList(head)); result.addAll(Arrays.asList(tail)); return result;
     }
 
     private int writeKnowledge(String knowledgeId, String domainId,

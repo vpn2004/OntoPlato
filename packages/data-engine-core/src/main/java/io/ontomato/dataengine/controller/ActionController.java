@@ -1,5 +1,7 @@
 package io.ontomato.dataengine.controller;
 
+import io.ontomato.dataengine.config.BaseControllerAdvice;
+import io.ontomato.dataengine.config.PlatformRefusalException;
 import io.ontomato.dataengine.service.authorization.ObjectSave;
 import io.ontomato.dataengine.service.authorization.ManagementEndpoint;
 import io.ontomato.dataengine.productstorage.CoreAssetProductReferences;
@@ -71,7 +73,6 @@ import io.ontomato.dataengine.service.PanelFormFields;
 import io.ontomato.dataengine.service.PreviewExecution;
 import io.ontomato.dataengine.service.SandboxPermissionPresentation;
 import io.ontomato.dataengine.service.sys.impl.MemberSubjectDirectory;
-import io.ontomato.dataengine.service.agent.OntologyAgentAccess;
 import io.ontomato.dataengine.service.BusinessConfigService;
 import io.ontomato.dataengine.service.sys.impl.MemberCapabilityGrantLookup.Admission;
 import io.ontomato.dataengine.service.identity.SaTokenIdentityService;
@@ -122,10 +123,9 @@ public class ActionController {
     @Autowired private ActionAuthorization authorization;
 
     @ExceptionHandler(ActionAuthorization.Denied.class)
-    public ResponseEntity<JSONObject> forbidden(ActionAuthorization.Denied denied) {
-        var body = new JSONObject();
-        denied.writeTo(body);
-        return ResponseEntity.status(403).body(body);
+    public ResponseEntity<Map<String, Object>> forbidden(ActionAuthorization.Denied denied) {
+        var refusal = new PlatformRefusalException(HttpStatus.FORBIDDEN, denied.code(), denied.getMessage(), denied.params());
+        return ResponseEntity.status(refusal.getStatusCode()).body(BaseControllerAdvice.platformRefusalBody(refusal));
     }
 
 	@Autowired
@@ -899,14 +899,13 @@ public class ActionController {
         JSONObject def = JSONObject.of("id", action.getId(), "name", action.getName(), "target", action.getTarget(),
                 "status", action.getStatus(), "description", action.getDescription(),
                 "codeHash", action.getCodeHash(), "approvalMode", action.getApprovalMode(),
-                "agentAvailable", !hasFileParam,
+                "agentAvailable", true,
                 "definition", JSONObject.of("affects", executionAffects(action)),
                 "function", function == null ? null : JSONObject.of("parameters", function.getParameters()));
         if (hasFileParam) {
             ActionFileLimits limits = ActionFileLimits.current();
             def.put("maxFileBytes", limits.maxFileBytes());
             def.put("maxTotalFileBytes", limits.maxTotalBytes());
-            def.put("agentUnavailableReason", ActionExecutionFiles.AGENT_UNAVAILABLE_REASON);
         }
         return def;
     }
@@ -1072,12 +1071,11 @@ public class ActionController {
 				actionDef.put("parameters", action.getFunction().getParameters());
 				actionDef.put("returnDef", action.getFunction().getReturnDef());
 				actionDef.put("definition", JSONObject.of("affects", executionAffects(action)));
-                actionDef.put("agentAvailable", !hasFileParam);
+                actionDef.put("agentAvailable", true);
                 if (hasFileParam) {
                     ActionFileLimits limits = ActionFileLimits.current();
                     actionDef.put("maxFileBytes", limits.maxFileBytes());
                     actionDef.put("maxTotalFileBytes", limits.maxTotalBytes());
-                    actionDef.put("agentUnavailableReason", ActionExecutionFiles.AGENT_UNAVAILABLE_REASON);
                 }
 				actionDefs.add(actionDef);
 			}
@@ -1240,7 +1238,9 @@ public class ActionController {
         if (!(parameters instanceof Map<?, ?>) && !(parameters instanceof String)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Action parameters must be an object or JSON object string");
         }
-        String serialized = parameters instanceof String text ? text : JSONObject.toJSONString(parameters, com.alibaba.fastjson2.JSONWriter.Feature.LargeObject);
+        String serialized = parameters instanceof String text ? text : JSONObject.toJSONString(parameters,
+                com.alibaba.fastjson2.JSONWriter.Feature.LargeObject,
+                com.alibaba.fastjson2.JSONWriter.Feature.WriteMapNullValue);
         try {
             if (!(com.alibaba.fastjson2.JSON.parse(serialized) instanceof JSONObject))
                 throw new IllegalArgumentException();
@@ -1329,12 +1329,6 @@ public class ActionController {
             if (path instanceof WorkflowStep && hasUploads)
                 throw new ActionAuthorization.Denied("WORKFLOW_STEP_FORBIDDEN", "Workflow steps do not accept uploaded files.");
 			Action action = ownedAction(id, user.getDomainId());
-			boolean agentExecution = executionRequest.getHeader(OntologyAgentAccess.AGENT_EXECUTION_HEADER) != null;
-			if (agentExecution && (hasUploads
-					|| (action != null && action.getFunction() != null
-							&& Parameter.hasFileParameter(action.getFunction().getParameters())))) {
-				throw new OwnerRefusal("AGENT_UPLOAD_UNSUPPORTED", ActionExecutionFiles.AGENT_UNAVAILABLE_REASON);
-			}
 			JSONObject p = paramJson == null || paramJson.isBlank() ? new JSONObject() : JSONObject.parseObject(paramJson);
 			List<ActionExecutionFiles.UploadedFile> uploadedFiles = List.of();
 			if (action != null && action.getFunction() != null) {

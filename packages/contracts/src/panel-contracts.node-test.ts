@@ -1404,6 +1404,29 @@ test("direct task reads use the registered source, parameters and result envelop
   assert.deepEqual(productPanelReadResponseSchema.parse({ status: "ready", value: row }), { status: "ready", value: row });
 });
 
+test("Interface direct reads declare only the panel list query", async () => {
+  const { directProjectionDataSchema, directReadDeclaration } = await import("./panel-projection");
+  const projection = { inputs: {}, data: {} } as Parameters<typeof directReadDeclaration>[0];
+  const query = directProjectionDataSchema.parse({
+    source: { type: { kind: "Interface", id: "Facility" } },
+    read: "query",
+    params: {},
+  });
+  const method = directProjectionDataSchema.parse({
+    source: { type: { kind: "Interface", id: "Facility" } },
+    read: "listActive",
+    params: { region: { literal: "east" } },
+  });
+
+  assert.deepEqual(directReadDeclaration(projection, query), {
+    source: "type",
+    parameterMode: "fixed",
+    params: { search: "keyword", page: "page", size: "size", filters: "recordFilters", sort: "recordSort" },
+    result: "panelRecordQuery",
+  });
+  assert.equal(directReadDeclaration(projection, method), undefined);
+});
+
 test("the current projection response admits named direct reads through the frame's binding keys", () => {
   const taskId = "11111111-1111-4111-8111-111111111111";
   const projection = {
@@ -2351,6 +2374,7 @@ test("an upload declaration names JSON Pointer file inputs whose values are stag
   const { panelOperationDeclarationSchema, describePanelOperationFromDeclaration } = await import("./panel-operations");
   const declaration = { input: "/file", accept: [{ mime: "application/zip", extension: ".zip" }], maxBytes: 20 * 1024 * 1024 };
   assert.deepEqual(panelUploadDeclarationSchema.parse(declaration), declaration);
+  assert.deepEqual(panelUploadDeclarationSchema.parse({ input: "/file", accept: "any" }), { input: "/file", accept: "any" });
   const optionalAccept = { input: "/values/doc", maxBytes: 10 * 1024 * 1024 };
   assert.deepEqual(panelUploadDeclarationSchema.parse(optionalAccept), optionalAccept);
   assert.equal(panelUploadAccepted(optionalAccept, "notes.pdf")?.mime, "application/octet-stream");
@@ -2386,7 +2410,8 @@ test("an upload declaration names JSON Pointer file inputs whose values are stag
   const receipt = { uploadId, name: "技能.zip", size: 1024, mime: "application/zip" };
   assert.deepEqual(panelUploadReceiptSchema.parse(receipt), receipt);
   assert.equal(panelUploadReceiptSchema.safeParse({ ...receipt, name: "../x.zip" }).success, false);
-  assert.equal(panelUploadReceiptSchema.safeParse({ ...receipt, size: 0 }).success, false);
+  assert.deepEqual(panelUploadReceiptSchema.parse({ ...receipt, size: 0 }), { ...receipt, size: 0 });
+  assert.equal(panelUploadReceiptSchema.safeParse({ ...receipt, size: -1 }).success, false);
 
   const operation = { applicationId: "skills", useId: "library", operationId: "list.import" };
   assert.deepEqual(panelUploadRequestSchema.parse({ operation }), { operation });

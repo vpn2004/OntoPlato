@@ -93,7 +93,7 @@ type AgentNameLookup = {
   delegationGrant?: AgentDelegationGrant;
 };
 type Listener = () => void;
-type SealedCancellation = { scope: Scope; intent: AgentRunIntent; cancelHost: boolean; wasStarting: boolean };
+type SealedCancellation = { scope: Scope; intent: AgentRunIntent; cancelHost: boolean; wasStarting: boolean; next?: AgentRunIntent };
 
 type RunInitialPage = { viewId: string; initialPage: NonNullable<PresentationBinding["initialPage"]> };
 
@@ -255,9 +255,14 @@ export class AgentChannel {
   }
   scope(ref: AgentSessionRef, domainId: string): Scope { return { hostId: this.provider(ref.providerId).hostId, domainId }; }
   private async post(port: { url: string; token: string }, path: string, body: unknown, domainId: string, credential?: AgentCredential, signal?: AbortSignal) {
+    const deadline = requestSignal(signal);
     const response = await fetch(port.url.replace(/\/$/, "") + path, {
-      method: "POST", redirect: "error", signal: requestSignal(signal), headers: { "Content-Type": "application/json", "X-Ontomato-Query-Service-Token": port.token, "X-Domain-Id": domainId, ...(credential?.token ? {tk:credential.token} : {}), ...(credential?.apiKey ? {"X-API-Key":credential.apiKey} : {}) },
+      method: "POST", redirect: "error", signal: deadline, headers: { "Content-Type": "application/json", "X-Ontomato-Query-Service-Token": port.token, "X-Domain-Id": domainId, ...(credential?.token ? {tk:credential.token} : {}), ...(credential?.apiKey ? {"X-API-Key":credential.apiKey} : {}) },
       body: JSON.stringify(body),
+    }).catch(error => {
+      if (deadline.aborted && !signal?.aborted)
+        throw new RuntimeError(504, "AGENT_PROVIDER_TIMEOUT", "The agent provider preparation or callback timed out");
+      throw error;
     });
     if (response.status === 401) throw new RuntimeError(401,"CALLER_CREDENTIAL_INVALID","The initiating credential is invalid or expired; please start again");
     const value = await response.json();
@@ -584,6 +589,7 @@ export class AgentChannel {
     const presentationBinding = this.resolvePresentationBinding(intent);
     let hostPrepared = false;
     try {
+      if ((await this.facts.intent(scope, intent.id)).cancelled) return;
       const input = (await this.facts.pending(scope, intent.session.sessionId)).find(row => row.id === intent.inputId)!.message as AgentInput;
       const parent = intent.channel.requestedBy;
       const preview = intent.channel.authority.executionKind === "preview";
@@ -598,8 +604,18 @@ export class AgentChannel {
       const offered = preview ? bound : account ?? null;
       const request: AgentPrepareRequest = { mode: "run",
         ...(offered!==undefined && { executionActor: offered===null ? null : { userId: offered, domainId: scope.domainId } }), language: intent.language, agent: intent.channel.agent, sessionId: intent.session.sessionId, runId: intent.id, actor: intent.channel.actor, inputId: intent.inputId, input, authority: intent.channel.authority, requestedBy: intent.channel.requestedBy, root: intent.channel.root, userRecipient: intent.channel.userRecipient ?? null, context: intent.context, presentationBinding, ...(intent.delegationGrant ? { delegationGrant: intent.delegationGrant } : {}) };
-      const { presentationCallback, ...prepared } = runtimeStartRunRequestSchema.parse(
-        await this.post(this.provider(intent.session.providerId), "/prepare", request, scope.domainId, this.credential(intent.channel)));
+      const queuedAt = performance.now();
+      let providerStarted: number | null = null;
+      const preparation = await this.runtime.preparations.run(async () => {
+        if ((await this.facts.intent(scope, intent.id)).cancelled) return null;
+        providerStarted = performance.now();
+        return { prepared: await this.post(this.provider(intent.session.providerId), "/prepare", request, scope.domainId, this.credential(intent.channel)) };
+      }).finally(() => runtimeLogger.info("RUN_ADMISSION_PREPARATION " + JSON.stringify({
+        runId: intent.id, queueWaitMs: Math.round((providerStarted ?? performance.now()) - queuedAt),
+        providerMs: providerStarted === null ? null : Math.round(performance.now() - providerStarted),
+      })));
+      if (preparation === null) return;
+      const { presentationCallback, ...prepared } = runtimeStartRunRequestSchema.parse(preparation.prepared);
       hostPrepared = true;
       if (bound!==undefined && (prepared.executionActor?.userId ?? null)!==bound)
         throw new RuntimeError(403,"EXECUTION_ACCOUNT_CHANGED","A provider cannot change the execution account the run is bound to");
@@ -1185,13 +1201,19 @@ export class AgentChannel {
   }
   async stopModel(scope:Scope,runId:string) {
     const intent=await this.facts.intent(scope,runId);
-    const children=await this.runtime.locked(scope,intent.session.sessionId,async()=>{
-      const { intent: current } = await this.sealCancellation(scope, runId, "model");
-      return this.facts.children(scope.domainId,{session:current.session,runId});
+    const { children, next } = await this.runtime.locked(scope,intent.session.sessionId,async()=>{
+      const sealed = await this.sealCancellation(scope, runId, "model");
+      return {
+        children: await this.facts.children(scope.domainId,{session:sealed.intent.session,runId}),
+        next: sealed.next,
+      };
     });
     const stopped=await Promise.allSettled(children.map(child=>this.cancel(child.scope,child.intent)));
     try { if(await this.facts.hasRun(scope,runId)) await this.runtime.cancel(scope,runId,true); }
-    finally { await this.announce(await this.facts.intent(scope,runId)); }
+    finally {
+      try { await this.announce(await this.facts.intent(scope,runId)); }
+      finally { if (next) this.launch(next); }
+    }
     const failures=stopped.flatMap(result=>result.status==="rejected"?[result.reason]:[]);
     if(failures.length) throw new AggregateError(failures,"Delegated execution cancellation failed");
   }
@@ -1212,7 +1234,8 @@ export class AgentChannel {
       if (wasStarting) current.status = "cancelled";
     }
     await this.facts.update(scope, current);
-    return { scope, intent: current, cancelHost, wasStarting };
+    const next = wasStarting ? await this.facts.claimNext(scope, current.session.sessionId) : undefined;
+    return { scope, intent: current, cancelHost, wasStarting, next };
   }
   async cancel(scope: Scope, intent: AgentRunIntent) {
     const descendants: SealedCancellation[] = [];
@@ -1235,9 +1258,13 @@ export class AgentChannel {
       try { if (entry.intent.status === "running") await this.runtime.cancel(entry.scope, entry.intent.id, true); }
       catch (error) { failures.push(error); }
     }
-    for (const entry of descendants) {
-      if (entry.wasStarting) await this.notify(entry.scope, entry.intent.id);
-      else await this.announce(entry.intent);
+    try {
+      for (const entry of descendants) {
+        if (entry.wasStarting) await this.notify(entry.scope, entry.intent.id);
+        else await this.announce(entry.intent);
+      }
+    } finally {
+      for (const entry of descendants) if (entry.next) this.launch(entry.next);
     }
     if (failures.length) throw new AggregateError(failures,"One or more agent hosts rejected cancellation settlement");
   }

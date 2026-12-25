@@ -2728,28 +2728,23 @@ async def api_health() -> Any:
 
 def manifest() -> Dict[str, Any]:
     base = settings.PUBLIC_BASE_URL.rstrip("/")
-    ui = settings.PUBLIC_UI_URL.rstrip("/")
     return {
         "name": "remote.data_sync_service",
         "runtime": "remote_service",
         "display_name": "数治同步",
-        "description": "独立运行的数据同步服务插件，提供同步规则、页面和执行入口。",
+        "description": "提供数据同步规则和任务执行能力。",
         "target_plugins": target_plugin_public_items(),
-        "ui": True,
-        "extension_points": ["project.menu", "frontend.remote_route", "sync.rule_provider", "sync.executor"],
+        "ui": False,
+        "extension_points": [ "sync.rule_provider", "sync.executor"],
         "remote": {
             "base_url": base,
             "manifest_url": f"{base}/api/v1/plugin/manifest",
             "health_url": f"{base}/api/v1/health",
             "api_base_url": f"{base}/api/v1",
-            "ui_entry": ui,
         },
         "integration": {
             "contract": "PluginIntegrationContractV1",
-            "ui_proxy": {
-                "enabled": True,
-                "entry": "/",
-            },
+            "ui_proxy": {"enabled": False},
             "api_proxy": {
                 "claims": [
                     {
@@ -2805,17 +2800,7 @@ def manifest() -> Dict[str, Any]:
                 "module": "data_sync",
             },
         },
-        "frontend_entries": [
-            {
-                "type": "project_menu",
-                "key": "project-data-sync",
-                "label": "数治同步",
-                "route": "/project/:projectId/plugins/project-data-sync",
-                "render": "iframe",
-                "entry_mode": "host_proxy",
-                "entry_url": f"{ui}?projectId=:projectId",
-            }
-        ],
+        "frontend_entries": [],
         "capabilities": {"rule_provider": True, "executor": True, "preview": True, "batch_query": True},
         "permissions": ["data_sync.view", "data_sync.manage", "data_sync.execute"],
     }
@@ -3545,9 +3530,28 @@ async def list_targets(project_id: int, target_type: str | None = None, is_activ
     return BaseResponse(data=data)
 
 
+@app.get("/api/v1/application/targets/platform-datasource")
+async def get_platform_datasource_targets(project_id: int, target_type: str = ""):
+    from .platform_target_source import public_platform_datasources
+    try:
+        return BaseResponse(data=public_platform_datasources(project_id, target_type))
+    except Exception as exc:
+        raise HTTPException(503, "无法读取平台目标，请检查平台连接") from exc
+
+
 @app.post("/api/v1/application/targets")
 async def create_target(project_id: int, payload: PublishTargetPayload):
-    config = validate_publish_target_endpoint(payload.target_type, payload.endpoint, payload.config)
+    endpoint = payload.endpoint
+    config_payload = dict(payload.config or {})
+    auth_config_payload = dict(payload.auth_config or {})
+    if config_payload.get("use_platform_datasource"):
+        from .platform_target_source import apply_platform_datasource
+        try:
+            endpoint, config_payload, auth_config_payload = apply_platform_datasource(
+                project_id, payload.target_type, endpoint, config_payload, auth_config_payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    config = validate_publish_target_endpoint(payload.target_type, endpoint, config_payload)
     if isinstance(payload.project_policy, dict):
         _assert_target_policy_restrictive(payload.project_policy, config)
     created_at = now_iso()
@@ -3566,9 +3570,9 @@ async def create_target(project_id: int, payload: PublishTargetPayload):
                     payload.target_key,
                     payload.name,
                     payload.target_type,
-                    payload.endpoint,
+                    endpoint,
                     payload.auth_type,
-                    json.dumps(encrypt_target_auth_config(payload.auth_config), ensure_ascii=False),
+                    json.dumps(encrypt_target_auth_config(auth_config_payload), ensure_ascii=False),
                     json.dumps(encrypt_target_auth_config(config), ensure_ascii=False),
                     1 if payload.is_primary else 0,
                     1 if payload.is_active else 0,
@@ -3580,6 +3584,97 @@ async def create_target(project_id: int, payload: PublishTargetPayload):
             raise HTTPException(status_code=400, detail="目标 key 已存在") from exc
         row = conn.execute("select * from publish_targets where id=?", (cursor.lastrowid,)).fetchone()
     return BaseResponse(code=201, message="发布目标已创建", data=public_target_dict(row))
+
+
+
+_platform_target_ensure_locks: Dict[int, asyncio.Lock] = {}
+
+
+@app.post("/api/v1/application/targets/platform-auto")
+async def ensure_platform_datasource_target(project_id: int, candidate_key: str):
+    """Bind only the confirmed platform destination; never infer it from a list position."""
+    lock = _platform_target_ensure_locks.setdefault(int(project_id), asyncio.Lock())
+    async with lock:
+        from .platform_target_source import platform_candidate_key, platform_datasource_candidates
+        try:
+            candidates = platform_datasource_candidates(project_id)
+        except Exception as exc:
+            raise HTTPException(503, "无法读取平台目标，请检查平台连接") from exc
+        chosen = next((c for c in candidates if platform_candidate_key(project_id, c) == candidate_key), None)
+        if not chosen:
+            raise HTTPException(409, "平台目标已变化，请刷新后重新选择")
+        try:
+            target_id, created = await _bind_platform_target(project_id, chosen, candidate_key)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(503, "平台目标保存失败，请刷新后核对") from exc
+        try:
+            await run_target_connection_test(project_id, target_id)
+        except Exception as exc:
+            raise HTTPException(409, "目标已保存，但连接测试失败。请检查平台配置后重试") from exc
+        return BaseResponse(data={"id": target_id, "candidate_key": candidate_key,
+                                  "auto_created": created, "last_test_status": "success"})
+
+
+async def _bind_platform_target(project_id: int, chosen: dict, candidate_key: str) -> tuple[int, bool]:
+    with db_conn() as conn:
+        rows = conn.execute("select * from publish_targets where project_id=?", (project_id,)).fetchall()
+    items = [public_target_dict(row) for row in rows]
+    binding = {"use_platform_datasource": True, "platform_source_id": chosen["source_id"],
+               "expected_candidate_key": candidate_key}
+    for item in items:
+        cfg = item.get("config") or {}
+        if not (item.get("is_active") and cfg.get("use_platform_datasource")
+                and cfg.get("platform_source_id") == chosen["source_id"]
+                and item.get("target_type") == chosen["target_type"]):
+            continue
+        # Do not alter manually configured targets or copy redacted config over stored secrets.
+        target_id = int(item["id"])
+        update_target_record(project_id, target_id, PublishTargetPatchPayload(config=binding), partial=True)
+        return target_id, False
+    used_keys = {str(item.get("target_key") or "") for item in items}
+    raw_key = f"platform_{chosen['target_type']}_{chosen['database']}"
+    base_key = re.sub(r"[^A-Za-z0-9_-]", "_", raw_key)[:80] or f"platform_{chosen['target_type']}"
+    key = base_key
+    suffix = 2
+    while key in used_keys:
+        key = f"{base_key}_{suffix}"
+        suffix += 1
+    payload = PublishTargetPayload(
+        target_key=key,
+        name=chosen.get("label") or f"平台数据源 · {chosen['database']}",
+        target_type=chosen["target_type"],
+        endpoint=f"{chosen['host']}:{chosen['port']}",
+        auth_type="basic",
+        auth_config={},
+        config={
+            **binding,
+            "category": "database",
+            "index_maintenance": {"enabled": True, "prune": False, "allowOfflineDrop": False,
+                                  "lockTimeoutSeconds": 5, "statementTimeoutSeconds": 1800},
+        },
+        is_primary=not any(bool(item.get("is_primary")) for item in items),
+        is_active=True,
+    )
+    try:
+        created = await create_target(project_id, payload)
+    except HTTPException:
+        # Another worker may have acquired the same key. Never adopt an unrelated destination.
+        with db_conn() as conn:
+            row = conn.execute("select * from publish_targets where project_id=? and target_key=?",
+                               (project_id, key)).fetchone()
+        if row:
+            other = public_target_dict(row)
+            cfg = other.get("config") or {}
+            if (other.get("is_active") and cfg.get("use_platform_datasource")
+                    and cfg.get("platform_source_id") == chosen["source_id"]
+                    and cfg.get("platform_candidate_key") == candidate_key
+                    and other.get("target_type") == chosen["target_type"]
+                    and all(str(cfg.get(k)) == str(chosen[k]) for k in ("host", "port", "database", "schema"))):
+                return int(other["id"]), False
+        raise
+    return int(created.data["id"]), True
 
 
 def _payload_dict(payload: BaseModel, *, exclude_unset: bool = False) -> Dict[str, Any]:
@@ -3615,6 +3710,15 @@ def update_target_record(project_id: int, target_id: int, payload: PublishTarget
         is_primary = data.get("is_primary", existing.get("is_primary", False))
         target_type = data.get("target_type", existing.get("target_type"))
         endpoint = data.get("endpoint", existing.get("endpoint"))
+        if isinstance(config, dict) and config.get("use_platform_datasource"):
+            from .platform_target_source import apply_platform_datasource
+            try:
+                endpoint, config, auth_config = apply_platform_datasource(
+                    project_id, str(target_type or ""), str(endpoint or ""), config, auth_config)
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            auth_config = encrypt_target_auth_config(auth_config)
+            data["endpoint"], data["config"], data["auth_config"] = endpoint, config, auth_config
         config = validate_publish_target_endpoint(str(target_type or ""), str(endpoint or ""), config)
         project_policy = getattr(payload, "project_policy", None)
         incoming_config = data.get("config") if isinstance(data.get("config"), dict) else {}
@@ -4335,7 +4439,17 @@ async def test_target_payload(
         saved_target = get_target_detail(project_id, int(target_id))
         if not saved_target:
             raise HTTPException(status_code=404, detail="发布目标不存在")
+    probe_config = dict(payload.get("config") or {})
     provided_auth = normalize_runtime_auth_config(payload.get("auth_config") or {})
+    platform_credentials_resolved = False
+    if probe_config.get("use_platform_datasource"):
+        from .platform_target_source import apply_platform_datasource
+        try:
+            endpoint, probe_config, provided_auth = apply_platform_datasource(
+                project_id, target_type, endpoint, probe_config, provided_auth)
+            platform_credentials_resolved = True
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
     probe_auth, inherited_secrets = merge_runtime_auth_config(
         (saved_target or {}).get("auth_config") or {},
         provided_auth,
@@ -4344,7 +4458,7 @@ async def test_target_payload(
         target_type,
         endpoint,
         probe_auth,
-        payload.get("config") or {},
+        probe_config,
     )
     matches_saved = bool(
         saved_target and _payload_matches_saved_target(payload, saved_target)

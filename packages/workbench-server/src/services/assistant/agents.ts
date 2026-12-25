@@ -57,7 +57,7 @@ async function readAssistantAgents(
     entry = await requirePanelEntry(credentials, { applicationId: page.applicationId, useId: page.entryKey }, owner);
     const located = await locateViaJava([{ applicationId: page.applicationId, useId: page.entryKey }], credentials);
     const registration = located.entries[0];
-    if (registration.kind === "error") throw new HttpError(registration.status, registration.error, registration.code);
+    if (registration.kind === "error") throw new HttpError(registration.status, registration.error, registration.code, undefined, { source: "java", params: registration.params });
     includePlatformAgents = registration.entry.includePlatformAgentsInChat !== false;
   }
   const definitions = allApplications
@@ -75,6 +75,7 @@ async function readAssistantAgents(
     return {
       id: agent.id, name: assistantName(agent, credentials.locale), description: assistantDescription(agent, credentials.locale),
       icon: agent.icon, enabled: agent.enabled, applicationId: agent.application_id,
+      ...(!page && applicationId === AGENTS_APPLICATION && agent.show_in_agent_picker === false && { showInAgentPicker: false }),
       ...(isPresetAgentKind(agent.kind) || isOpsDiagnosisKind(agent.kind) || isAppBuilderKind(agent.kind) ? { kind: agent.kind } : {}),
       ...(isAppBuilderKind(agent.kind) && { workspaceBound: true }),
       // Every workbench agent runs in a runtime session sandbox, so each has a workspace to receive files in.

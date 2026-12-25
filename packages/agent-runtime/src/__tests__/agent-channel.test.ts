@@ -1,3 +1,4 @@
+import { Semaphore } from "../semaphore";
 import { randomUUID } from "node:crypto";
 import { agentTasksSnapshotSchema } from "@ontomato/contracts/agent-tasks";
 import { readSseData } from "@ontomato/contracts/sse";
@@ -30,7 +31,7 @@ const notification: AgentNotification = { role: "notification", kind: "agent-ans
 afterEach(() => { vi.unstubAllGlobals(); });
 function channel() {
   let locked = false;
-  const runtime = { options: { agentProviders: [{ id: "registered-custom", hostId: scope.hostId, url: "http://provider.test/channel", token: "service" }] }, store: { messages: vi.fn(async () => []), readOpenAdmission: vi.fn(async () => undefined), finalReply: vi.fn(async () => ({ role: "assistant", content: [{ type: "text", text: "Saved final reply" }], timestamp: 1 })), artifactReferences: vi.fn(async () => [{ id: inputId, sourceArtifactId: inputId, path: `outputs/agents/${inputId}/${inputId}-delivered.dataset.json` }]) },
+  const runtime = { startups: new Semaphore(), preparations: new Semaphore(1), options: { agentProviders: [{ id: "registered-custom", hostId: scope.hostId, url: "http://provider.test/channel", token: "service" }] }, store: { messages: vi.fn(async () => []), readOpenAdmission: vi.fn(async () => undefined), finalReply: vi.fn(async () => ({ role: "assistant", content: [{ type: "text", text: "Saved final reply" }], timestamp: 1 })), artifactReferences: vi.fn(async () => [{ id: inputId, sourceArtifactId: inputId, path: `outputs/agents/${inputId}/${inputId}-delivered.dataset.json` }]) },
     locked: async (_scope: unknown, _session: unknown, fn: () => Promise<unknown>) => { locked = true; try { return await fn(); } finally { locked = false; } },
     questionsChanged: vi.fn(async()=>{}),
     publishSessionRun: vi.fn(),
@@ -130,6 +131,23 @@ function presentationAdmission(activeRunId: string | null = null) {
       initiatingCredential, undefined, browserBinding);
   return { runtime, port, prepares, starts, callback, intents, receipts, submit };
 }
+
+it("queues provider callbacks independently of engine startup capacity", async () => {
+  const { runtime, prepares, submit } = presentationAdmission();
+  const startupReleases = await Promise.all(Array.from({ length: 4 }, () => runtime.startups.acquire()));
+  const releasePreparation = await runtime.preparations.acquire();
+  const pending = submit();
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    expect(prepares).toHaveLength(0);
+    releasePreparation();
+    await pending;
+    expect(prepares).toHaveLength(1);
+  } finally {
+    releasePreparation();
+    for (const release of startupReleases) release();
+  }
+});
 
 it.each([
   { kind: "live" as const, held: "account-A", provider: "account-A", refused: false },
@@ -413,8 +431,7 @@ it("drops a cancelled run's binding on model stop without clearing the session's
   const pending = queued.intents.get(runId)!;
   await queued.port.stopModel(scope, runId);
   await queued.port.prepare(pending);
-  expect(queued.prepares).toHaveLength(1);
-  expect(queued.prepares[0]).not.toHaveProperty("presentationBinding");
+  expect(queued.prepares).toHaveLength(0);
 
   // A subsequent non-cancelled run in the same conversation still keeps the session's viewId (without the cancelled run's initialPage).
   const nextId = "77777777-7777-4777-8777-777777777777";
@@ -2274,6 +2291,32 @@ it("keeps the original human message when the background turn is still preparing
 
   await port.prepare((await finish())!);
   expect(prepares[0]).toMatchObject({ runId: nextRunId, input: message, userRecipient: humanChannel.userRecipient });
+});
+
+it.each(["cancel", "cancel chain", "model stop"] as const)("starts queued input after stopping a preparing turn via %s", async cancellation => {
+  const { runtime, port, submit, prepares, starts, intents } = presentationAdmission();
+  const message = { ...userInput, content: "Run this after the background turn" };
+  const release = await runtime.preparations.acquire();
+  const preparing = submit(userInput, context);
+  try {
+    await vi.waitFor(() => expect(runtime.preparations.pending).toBe(true));
+    const channel = { ...humanChannel, root: { session: source.session, runId: nextRunId } };
+    const accepted = await port.request(scope, sessionId, nextRunId, channel, message, "en", undefined, initiatingCredential);
+    expect(accepted.delivery).toMatchObject({ runId: nextRunId, status: "starting" });
+    expect(prepares).toEqual([]);
+
+    if (cancellation === "model stop") await port.stopModel(scope, runId);
+    else if (cancellation === "cancel chain") await port.cancelChain(scope, sessionId, runId);
+    else await port.cancel(scope, intents.get(runId)!);
+  } finally {
+    release();
+    await preparing;
+  }
+  expect(intents.get(runId)?.status).toBe("cancelled");
+  await vi.waitFor(() => expect(starts).toHaveBeenCalledWith(
+    expect.objectContaining({ id: scope.hostId }), scope, sessionId, nextRunId, nextRunId,
+    expect.objectContaining({ input: message }), true,
+  ));
 });
 
 it("coalesces consecutive human messages at the queue tail across background preparation and execution in 1 -> 2 -> 3 order", async () => {

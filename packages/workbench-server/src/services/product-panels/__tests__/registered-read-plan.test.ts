@@ -387,6 +387,23 @@ it("uses one authenticated registration lookup and one batch, without reading a 
   }], credentials);
 });
 
+it("returns the owner's structured refusal for a denied registration lookup", async () => {
+  const problem = {
+    code: "ENTRY_FORBIDDEN", message: "Entry denied",
+    params: { objectKind: "ENTRY", objectKindLabel: "Application entry", verb: "ENTER", verbLabel: "Enter" },
+  };
+  mocks.locate.mockResolvedValueOnce({ viewer, entries: [{
+    kind: "error", status: 403, code: problem.code, error: problem.message, params: problem.params,
+  }] });
+
+  const prepared = await prepareRegisteredDataReads(credentials, [request]);
+  expect(await runPreparedDataReads(credentials, prepared)).toEqual([
+    { status: "forbidden", reason: problem.message, error: problem },
+  ]);
+  expect(mocks.resolve).not.toHaveBeenCalled();
+  expect(mocks.read).not.toHaveBeenCalled();
+});
+
 it("plans both policy picker candidate reads with their field, draft and keyword", async () => {
   const { prepareProjectionDataRead } = await vi.importActual<typeof import("../data-reads")>("../data-reads");
   const catalog = { panels: [{ id: "p-new", label: "North panel" }], projections: [], components: [], agents: [] };
@@ -1851,16 +1868,17 @@ it("uses the P1 skill editor decision for a draft and the stored agent before re
         params: { agentTarget, values: [unavailable, selected], ownerFacts: { ownerId: "browser" } },
       });
     }
+    const editParams = { objectKind: "AGENT", objectKindLabel: "Agent", verb: "EDIT", verbLabel: "Edit" };
     mocks.read.mockResolvedValueOnce({ viewer, results: [
-      { status: "ready", payload: { allowed: true } },
-      { status: "ready", payload: { allowed: false, code: "OBJECT_FORBIDDEN", reason: "Agent edit denied" } },
-      { status: "ready", payload: { allowed: true } },
+      { status: "ready", payload: { allowed: true, params: {} } },
+      { status: "ready", payload: { allowed: false, code: "OBJECT_FORBIDDEN", reason: "Agent edit denied", params: editParams } },
+      { status: "ready", payload: { allowed: true, params: {} } },
     ] });
     const plan = await prepareRegisteredDataReads(credentials, [request, request, request]);
     expect(catalog).not.toHaveBeenCalled();
     expect(await runPreparedDataReads(credentials, plan)).toMatchObject([
       { status: "ready", value: { options: [{ value: selected }] } },
-      { status: "forbidden", reason: "Agent edit denied" },
+      { status: "forbidden", reason: "Agent edit denied", error: { code: "OBJECT_FORBIDDEN", params: editParams } },
       { status: "ready", value: { options: [{ value: unavailable, unavailable: expect.anything() }, { value: selected }] } },
     ]);
     const stored = {
@@ -3135,7 +3153,7 @@ it("presents one authorized application catalogue page without a second owner re
   const raw = {
     rows: [{
       id: "app-shipping", names: { en: "Shipping" }, descriptions: { en: "Shipment catalogue" },
-      icon: "pages", source: "domain", canMaintain: true, canEditEntries: true, canCopy: true, entryCount: 1, allowStandalone: true, ownerName: "Owner",
+      icon: "pages", source: "domain", canMaintain: true, canEditEntries: true, canCopy: true, entryCount: 1, allowStandalone: true, allowSharing: false, ownerName: "Owner",
     }],
     total: 3, nextCursor: "name-en.app-shipping.U2hpcHBpbmc",
   };
@@ -3168,7 +3186,7 @@ it("reads application detail with the admitted frame label and preserves masked 
   const framePanelId = "frame-shipping";
   const detail = {
     id: primaryKey, names: { en: "Shipping" }, descriptions: { en: "Shipment catalogue" },
-    icon: "pages", source: "domain", canMaintain: true, canEditEntries: true, canCopy: true, entryCount: 1, allowStandalone: true, ownerName: "Owner",
+    icon: "pages", source: "domain", canMaintain: true, canEditEntries: true, canCopy: true, entryCount: 1, allowStandalone: true, allowSharing: false, ownerName: "Owner",
     entry: { path: "/applications/app-shipping", home: "/applications/app-shipping/overview" },
     panelUses: [{ id: "overview", names: { en: "overview" }, pageKey: "shipping:overview", panelId: "panel-shipping", path: "/applications/app-shipping/overview" }],
     groups: [], framePanelId, theme: { light: { accent: "#123456" } },
@@ -6825,6 +6843,43 @@ it("keeps append actions and opaque positions distinct in the Java reuse key", a
   expect(body.reads.map(read => [read.call?.action, read.call?.position])).toEqual([
     ["append", "P"], ["append", "Q"], ["admit", undefined],
   ]);
+});
+
+it("routes an Interface list binding directly to the Interface owner", async () => {
+  const { prepareProjectionDataRead } = await vi.importActual<typeof import("../data-reads")>("../data-reads");
+  const member = { target: { projectionId: "facility-view" } };
+  const baseProjection = {
+    id: "facility-view", name: "Facilities", description: "", visibility: "domain",
+    componentId: "@ontomato/sdk:ObjectList", inputs: {}, outputs: {}, config: {},
+  };
+  const listProjection = {
+    ...baseProjection,
+    data: {
+      rows: { source: { type: { kind: "Interface", id: "Facility" } }, read: "query", params: {} },
+    },
+  };
+  const listPayload = {
+    rows: [{
+      className: "airport", interfaceName: "Facility", primaryKey: "PVG", label: "Pudong",
+      fields: { name: "Pudong" },
+    }],
+    hasMore: false,
+  };
+  mocks.locate.mockResolvedValueOnce({ viewer, entries: [{ kind: "ready", entry }] });
+  mocks.resolve.mockResolvedValueOnce({ inputs: {}, member, projection: listProjection });
+  mocks.prepare.mockImplementationOnce(prepareProjectionDataRead);
+  mocks.read.mockResolvedValueOnce({
+    viewer,
+    results: [{ status: "ready", payload: listPayload }],
+  });
+
+  const prepared = await prepareRegisteredDataReads(credentials, [{ ...request, inputs: {} }]);
+  const answers = await runPreparedDataReads(credentials, prepared);
+
+  expect((mocks.read.mock.lastCall![1] as JavaPanelRead[]).map(({ call }) => call)).toEqual([
+    { type: "Facility", name: "query", parameters: {} },
+  ]);
+  expect(answers).toEqual([{ status: "ready", value: listPayload }]);
 });
 
 it("resolves each form reread's staged reference against its declared sibling operation", async () => {

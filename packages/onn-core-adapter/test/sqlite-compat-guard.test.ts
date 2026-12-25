@@ -91,4 +91,24 @@ describe("SQLite / ONN-Core compatibility static regression guards", () => {
       "TS files using PG-only SQL constructs must branch cleanly for ONN-Core SQLite (OnnPgPool / isOnnCore / isOnnClient)",
     ).toEqual([]);
   });
+
+  it("requires explicit ONN-Core vector column guards on Java DAOs referencing PG vector columns (knowledge_vector / brief_vector)", () => {
+    const daoRoot = path.join(repoRoot, "packages/data-engine-core/src/main/java/io/ontomato/dataengine/dao");
+    const files = walkFiles(daoRoot, ".java", ["VectorResourceNaming.java"]);
+    const pgVectorCol = /\b(?:knowledge_vector|brief_vector)\b/;
+    const onnVectorGuard = /\b(?:isOnnCoreBackend|OnnCoreSqliteDataSource)\b/;
+
+    const violations: string[] = [];
+    for (const file of files) {
+      const content = readFileSync(file, "utf8");
+      if (pgVectorCol.test(content) && !onnVectorGuard.test(content)) {
+        violations.push(path.relative(repoRoot, file));
+      }
+    }
+
+    expect(
+      violations,
+      "Java DAOs referencing knowledge_vector / brief_vector must branch on isOnnCoreBackend() to use vector_dims on ONN-Core SQLite",
+    ).toEqual([]);
+  });
 });

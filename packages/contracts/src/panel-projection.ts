@@ -33,7 +33,7 @@ import { pageComposerAgentTargetSchema, panelConversationEntrySchema } from "./p
 import { platformOntologyNeighborsRequestSchema, platformOntologyObjectsRequestSchema } from "./platform-ontology-data";
 import type { PanelOperationDeclaration, PanelOwnerOperationDescriptor } from "./panel-operations";
 import {
-  readOwnerDeclaration, isPlatformFormSaveOperation, type PanelReadParameterId,
+  readOwnerDeclaration, platformReadResultShapes, isPlatformFormSaveOperation, type PanelReadParameterId,
   type PlatformReadDeclaration,
 } from "./platform-object-types";
 export {
@@ -215,7 +215,7 @@ export { formTimeValueSchema as panelFormTimeValueSchema } from "./form-fields";
 const inputRef = z.object({ input: readKey }).strict();
 export const directProjectionParamSchema = z.union([z.object({ literal: runtimeJsonValueSchema }).strict(), inputRef]);
 const typeSource = ontologyElementRefSchema.extend({
-  kind: ontologyElementRefSchema.shape.kind.extract(["PlatformObjectType", "ObjectType", "Relationship"]),
+  kind: ontologyElementRefSchema.shape.kind.extract(["PlatformObjectType", "ObjectType", "Interface", "Relationship"]),
 });
 const operationRef = ontologyElementRefSchema.extend({
   kind: ontologyElementRefSchema.shape.kind.extract(["PlatformOperation", "Action"]),
@@ -413,6 +413,7 @@ export const panelReadParameterSchemas = {
   metricViewStatus: z.enum(["PENDING_REVIEW", "PUBLISHED", "UNUSED"]),
   metricViewOrigin: z.enum(["USER", "SYSTEM"]),
   workflowRevision: z.string().regex(/^(draft|published)$/),
+  syncRefresh: z.boolean(),
 };
 
 export type ServiceLogSourceRole = z.infer<typeof panelReadParameterSchemas.logSource>;
@@ -490,6 +491,7 @@ export function panelReadInputMatches(parameter: PanelReadParameterId, input: Re
     case "productTemplate":
     case "productProjectionStandalone":
     case "favoritesOnly":
+    case "syncRefresh":
       return input?.kind === "scalar" && input.type === "boolean";
     case "size":
     case "offset":
@@ -544,6 +546,23 @@ export function projectionReadReferences(projection: ProjectionReadFacts): reado
 export function directOwnerRead(projection: DirectProjectionPorts, data: DirectProjectionData) {
   const ref = projectionReadReference(projection, data.source);
   if (!ref) return undefined;
+  if (ref.kind === "Interface") {
+    if (data.read !== "query") return undefined;
+    const result = platformReadResultShapes.get("panelRecordQuery");
+    if (!result) return undefined;
+    return {
+      source: "type" as const,
+      parameterMode: "fixed" as const,
+      params: {
+        search: "keyword" as const,
+        page: "page" as const,
+        size: "size" as const,
+        filters: "recordFilters" as const,
+        sort: "recordSort" as const,
+      },
+      result,
+    };
+  }
   const read = readOwnerDeclaration(ref.kind, ref.id, data.read);
   return read && read.source in data.source ? read : undefined;
 }

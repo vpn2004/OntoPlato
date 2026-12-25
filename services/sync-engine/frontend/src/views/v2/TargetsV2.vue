@@ -285,9 +285,10 @@ async function load() {
   error.value = ''
   try {
     const payload = unwrap(await api.application.getTargets(projectId.value))
-    targets.value = Array.isArray(payload?.items)
+    const items = Array.isArray(payload?.items)
       ? payload.items
       : (Array.isArray(payload) ? payload : [])
+    targets.value = items
     loadStructures()
   } catch (err) {
     error.value = err?.message || '目标系统加载失败'

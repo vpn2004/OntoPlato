@@ -8,6 +8,7 @@ import org.springframework.stereotype.Component;
 
 import com.alibaba.fastjson2.JSON;
 
+import io.ontomato.dataengine.vector.backend.VectorStoreBackend;
 import jakarta.annotation.PostConstruct;
 
 /**
@@ -23,6 +24,14 @@ public class VectorRebuildStateDao {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired(required = false)
+    private VectorStoreBackend vectorBackend;
+
+    private boolean isOnnCoreBackend() {
+        return (vectorBackend != null && vectorBackend.isOnnCore())
+                || (jdbcTemplate.getDataSource() instanceof io.ontomato.dataengine.core.db.onn.OnnCoreSqliteDataSource);
+    }
 
     @PostConstruct
     public void initIndex() {
@@ -60,6 +69,18 @@ public class VectorRebuildStateDao {
                 + "status = EXCLUDED.status, cleared = EXCLUDED.cleared, error = EXCLUDED.error",
                 domainId, state.getModelId(), state.getDimensions(), state.getStatus().name(),
                 state.isCleared(), state.getError() == null ? null : JSON.toJSONString(state.getError()));
+    }
+
+    /** Remove stale generation state only after the final searchable vector source row is gone. */
+    public void deleteIfEmpty(String domainId) {
+        boolean onn = isOnnCoreBackend();
+        String kVecCol = onn ? "vector_dims" : "knowledge_vector";
+        String bVecCol = onn ? "vector_dims" : "brief_vector";
+        jdbcTemplate.update("DELETE FROM " + TABLE_NAME + " WHERE domain_id = ? AND NOT EXISTS (" +
+                "SELECT 1 FROM knowledgeindex WHERE domain_id = ? AND (" + kVecCol + " IS NOT NULL OR knowledge_text IS NOT NULL) " +
+                "UNION ALL SELECT 1 FROM metric_view WHERE domain_id = ? AND (" + bVecCol + " IS NOT NULL OR brief IS NOT NULL) " +
+                "UNION ALL SELECT 1 FROM action WHERE domain_id = ? AND (" + bVecCol + " IS NOT NULL OR brief IS NOT NULL))",
+                domainId, domainId, domainId, domainId);
     }
 
 }
