@@ -6,7 +6,8 @@ export const platformEventCursor = {
     const result = await getPostgresPool().query(
       `SELECT last_sequence::text AS sequence FROM ${qualifiedTable("platform_event_cursor")} WHERE consumer_key=$1`, [consumerKey],
     );
-    return result.rows[0]?.sequence ?? "0";
+    const raw = result.rows[0]?.sequence;
+    return raw !== undefined && raw !== null ? String(raw) : "0";
   },
   async saveCursor(sequence: string): Promise<void> {
     await getPostgresPool().query(

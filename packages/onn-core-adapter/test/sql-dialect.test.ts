@@ -267,5 +267,15 @@ describe("translatePgSqlToSqlite", () => {
     if (xmin.kind === "sql") {
       expect(xmin.sql).toContain('1 AS "storageVersion"');
     }
+
+    const colTextCast = translatePgSqlToSqlite(
+      'SELECT last_sequence::text AS sequence FROM "public"."platform_event_cursor" WHERE consumer_key=$1',
+      ["platform-events/workbench"],
+      { schemaName: "public" },
+    );
+    expect(colTextCast.kind).toBe("sql");
+    if (colTextCast.kind === "sql") {
+      expect(colTextCast.sql).toContain("CAST(last_sequence AS TEXT) AS sequence");
+    }
   });
 });

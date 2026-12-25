@@ -2,6 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { PlatformEventPage } from "@ontomato/contracts/platform-identity";
 import { consumePlatformEvents, startPlatformEventConsumer } from "../platform-event-consumer";
 
+const mockPoolQuery = vi.fn();
+vi.mock("../../../infrastructure/postgres", () => ({
+  getPostgresPool: () => ({ query: mockPoolQuery }),
+  qualifiedTable: (name: string) => `"public"."${name}"`,
+}));
 vi.mock("../../../logging/logger", () => ({ createLogger: () => ({ error: vi.fn() }) }));
 
 const accountEvent = (sequence: string) => ({
@@ -122,5 +127,21 @@ describe("platform event consumer delivery", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("normalizes numeric SQLite cursor rows to strings so empty pages match nextCursor", async () => {
+    const { platformEventCursor } = await import("../platform-event-cursor");
+    mockPoolQuery.mockResolvedValueOnce({ rows: [{ sequence: 0 }] });
+    const cursor = await platformEventCursor.readCursor();
+    expect(cursor).toBe("0");
+    await expect(
+      consumePlatformEvents({
+        readCursor: () => Promise.resolve(cursor),
+        saveCursor: vi.fn(),
+        cleanupUsers: vi.fn(),
+        cleanupDomain: vi.fn(),
+        readEvents: async (after) => ({ events: [], nextCursor: after, hasMore: false }),
+      }),
+    ).resolves.toBeUndefined();
   });
 });

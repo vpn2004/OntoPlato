@@ -276,6 +276,13 @@ export function translatePgSqlToSqlite(
     sql = sql.replace(unnestMatch[0], `VALUES ${tupleExprs.join(", ")}`);
   }
 
+  // 7a. Preserve explicit column-to-text casts in SELECT projections (e.g. `SELECT last_sequence::text AS sequence`)
+  // so SQLite integer columns return string values matching PostgreSQL wire semantics.
+  sql = sql.replace(
+    /\b([a-zA-Z_][a-zA-Z0-9_.]*)::text(?=\s+(?:AS|FROM)\b|\s*,)/gi,
+    "CAST($1 AS TEXT)",
+  );
+
   // 7. Strip PostgreSQL type casts (::jsonb, ::uuid, ::text, ::timestamptz, ::boolean, ::varchar, ::bigint, ::int, ::bytea)
   sql = sql.replace(
     /::(?:jsonb|json|uuid|text|varchar|boolean|bool|timestamptz|timestamp|bigint|integer|int|numeric|double\s+precision|bytea)(?:\[\])?/gi,

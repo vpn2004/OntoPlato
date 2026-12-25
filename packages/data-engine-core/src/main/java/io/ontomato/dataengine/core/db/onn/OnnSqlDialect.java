@@ -142,6 +142,8 @@ public final class OnnSqlDialect {
                 || trimmed.regionMatches(true, 0, "DO $$", 0, "DO $$".length())
                 || trimmed.regionMatches(true, 0, "CREATE OR REPLACE FUNCTION", 0, "CREATE OR REPLACE FUNCTION".length())
                 || trimmed.regionMatches(true, 0, "CREATE OR REPLACE TRIGGER", 0, "CREATE OR REPLACE TRIGGER".length())
+                || trimmed.regionMatches(true, 0, "CREATE TRIGGER", 0, "CREATE TRIGGER".length())
+                || trimmed.regionMatches(true, 0, "DROP TRIGGER", 0, "DROP TRIGGER".length())
                 || trimmed.regionMatches(true, 0, "CREATE SEQUENCE", 0, "CREATE SEQUENCE".length())
                 || PG_ONLY_ALTER.matcher(trimmed).find()) {
             return new TranslatedSql(true, "", new Object[0], false);
@@ -284,6 +286,10 @@ public final class OnnSqlDialect {
         sql = sql.replaceAll("(?i)\\bIS\\s+DISTINCT\\s+FROM\\b", "IS NOT");
         sql = sql.replaceAll("(?i)\\bGREATEST\\s*\\(", "MAX(");
         sql = sql.replaceAll("(?i)\\bLEAST\\s*\\(", "MIN(");
+        if (trimmed.regionMatches(true, 0, "ALTER TABLE", 0, "ALTER TABLE".length())) {
+            // SQLite ALTER TABLE ADD COLUMN forbids parenthesized expression defaults such as strftime(...)
+            sql = sql.replaceAll("(?i)\\bDEFAULT\\s+now\\(\\)", "DEFAULT '1970-01-01T00:00:00.000Z'");
+        }
         sql = sql.replaceAll("(?i)\\bDEFAULT\\s+now\\(\\)", "DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))");
         sql = sql.replaceAll("(?i)\\bnow\\(\\)\\s*([+-])\\s*interval\\s*'([^']+)'", "strftime('%Y-%m-%dT%H:%M:%fZ','now','$1$2')");
         sql = sql.replaceAll("(?i)\\bnow\\(\\)", "strftime('%Y-%m-%dT%H:%M:%fZ','now')");

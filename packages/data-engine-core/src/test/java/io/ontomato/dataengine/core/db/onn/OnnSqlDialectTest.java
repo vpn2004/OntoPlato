@@ -9,9 +9,27 @@ import static org.junit.jupiter.api.Assertions.*;
 class OnnSqlDialectTest {
 
     @Test
-    void skipsPgOnlyExtensionAndSetLocalStatements() {
+    void skipsPgOnlyExtensionTriggerAndSetLocalStatements() {
         assertTrue(OnnSqlDialect.translate("CREATE EXTENSION IF NOT EXISTS vector", List.of()).noop());
         assertTrue(OnnSqlDialect.translate("SET LOCAL hnsw.ef_search = 40", List.of()).noop());
+        assertTrue(OnnSqlDialect.translate("DROP TRIGGER IF EXISTS ontomato_json_rule_bump_revision ON json_rule", List.of()).noop());
+        assertTrue(OnnSqlDialect.translate(
+                "CREATE TRIGGER ontomato_json_rule_bump_revision BEFORE UPDATE ON json_rule FOR EACH ROW EXECUTE FUNCTION ontomato_json_rule_bump_revision()",
+                List.of()).noop());
+    }
+
+    @Test
+    void rewritesAlterTableAddColumnDefaultNowToConstantDefaultForSqlite() {
+        String alterSql = OnnSqlDialect.translate(
+                "ALTER TABLE json_rule ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now()",
+                List.of()).sql();
+        assertFalse(alterSql.contains("strftime("), "SQLite ALTER TABLE ADD COLUMN forbids parenthesized expression defaults: " + alterSql);
+        assertTrue(alterSql.contains("DEFAULT '1970-01-01T00:00:00.000Z'"), alterSql);
+
+        String createSql = OnnSqlDialect.translate(
+                "CREATE TABLE IF NOT EXISTS json_rule (id VARCHAR(64) PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+                List.of()).sql();
+        assertTrue(createSql.contains("DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))"), createSql);
     }
 
     @Test
