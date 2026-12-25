@@ -35,7 +35,48 @@ public final class OnnSqlDialect {
     private OnnSqlDialect() {
     }
 
+    private static final Pattern CTE_ALIAS = Pattern.compile(
+            "\\b(?:WITH(?:\\s+RECURSIVE)?|,)\\s*\"([A-Za-z0-9_]+)\"\\s+AS\\s*\\(",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern UNQUALIFIED_QUOTED_TABLE = Pattern.compile(
+            "(\\b(?:FROM|JOIN|INTO|UPDATE|TABLE(?:\\s+IF\\s+(?:NOT\\s+)?EXISTS)?)\\s+)\"([A-Za-z0-9_]+)\"(?!\\s*\\.)",
+            Pattern.CASE_INSENSITIVE);
+
     public record TranslatedSql(boolean noop, String sql, Object[] params, boolean returnsRows) {
+    }
+
+    /**
+     * Qualifies unqualified quoted table names against a connection-scoped {@code currentSchema}
+     * (for example {@code episteme_<24hex>}) by mapping {@code "<table>"} to {@code "<schema>__<table>"},
+     * preserving CTE aliases and system catalogs.
+     */
+    public static String qualifyCurrentSchema(String sql, String currentSchema) {
+        if (sql == null || currentSchema == null || currentSchema.isBlank()) {
+            return sql;
+        }
+        String schema = currentSchema.trim();
+        java.util.Set<String> cteAliases = new java.util.HashSet<>();
+        Matcher cteMatcher = CTE_ALIAS.matcher(sql);
+        while (cteMatcher.find()) {
+            cteAliases.add(cteMatcher.group(1));
+        }
+        Matcher m = UNQUALIFIED_QUOTED_TABLE.matcher(sql);
+        StringBuilder sb = new StringBuilder(sql.length() + 64);
+        while (m.find()) {
+            String prefix = m.group(1);
+            String table = m.group(2);
+            if (cteAliases.contains(table)
+                    || table.startsWith(schema + "__")
+                    || table.regionMatches(true, 0, "pg_", 0, 3)
+                    || table.regionMatches(true, 0, "sqlite_", 0, 7)
+                    || table.equalsIgnoreCase("information_schema")) {
+                m.appendReplacement(sb, Matcher.quoteReplacement(m.group(0)));
+            } else {
+                m.appendReplacement(sb, Matcher.quoteReplacement(prefix + "\"" + schema + "__" + table + "\""));
+            }
+        }
+        m.appendTail(sb);
+        return sb.toString();
     }
 
     /**
@@ -138,6 +179,8 @@ public final class OnnSqlDialect {
         String trimmed = rawSql == null ? "" : rawSql.trim();
         if (trimmed.isEmpty()
                 || trimmed.regionMatches(true, 0, "CREATE EXTENSION", 0, "CREATE EXTENSION".length())
+                || trimmed.regionMatches(true, 0, "CREATE SCHEMA", 0, "CREATE SCHEMA".length())
+                || trimmed.regionMatches(true, 0, "DROP SCHEMA", 0, "DROP SCHEMA".length())
                 || trimmed.regionMatches(true, 0, "SET LOCAL ", 0, "SET LOCAL ".length())
                 || trimmed.regionMatches(true, 0, "DO $$", 0, "DO $$".length())
                 || trimmed.regionMatches(true, 0, "CREATE OR REPLACE FUNCTION", 0, "CREATE OR REPLACE FUNCTION".length())
@@ -254,6 +297,15 @@ public final class OnnSqlDialect {
         }
 
         String sql = expandedSql.toString();
+        // Flatten per-domain Episteme schemas `"episteme_<hex>"."<table>"` (or `.identifier`) into isolated SQLite tables/indexes
+        sql = sql.replaceAll("\"episteme_([0-9a-fA-F]{24})\"\\.\"?([a-zA-Z0-9_]+)\"?", "\"episteme_$1__$2\"");
+        sql = sql.replaceAll(
+                "(?i)\\bCREATE\\s+(UNIQUE\\s+)?INDEX\\s+(IF\\s+NOT\\s+EXISTS\\s+)?\"?(?!episteme_[0-9a-fA-F]{24}__)([a-zA-Z0-9_]+)\"?\\s+ON\\s+\"episteme_([0-9a-fA-F]{24})__([a-zA-Z0-9_]+)\"",
+                "CREATE $1INDEX $2\"episteme_$4__$3\" ON \"episteme_$4__$5\"");
+        // SQLite has no btree key-size cap and lacks built-in md5(); unwrap md5(expr) -> (expr)
+        sql = sql.replaceAll("(?i)\\bmd5\\s*\\(", "(");
+        // Strip `"public".` schema prefix if present
+        sql = sql.replace("\"public\".", "");
         // Rewrite PostgreSQL C/POSIX collation to SQLite BINARY collation
         sql = sql.replaceAll("(?i)\\bCOLLATE\\s+(?:\"C\"|'C'|\"POSIX\"|'POSIX'|C|POSIX)(?=\\s|$|,|\\))", "COLLATE BINARY");
         // Rewrite PostgreSQL JSON path extraction `col#>>'{a,b}'` into SQLite `json_extract(col, '$.a.b')`

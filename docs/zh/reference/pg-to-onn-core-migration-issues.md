@@ -104,7 +104,7 @@ pnpm build:skills && pnpm check:skills
 ### [2026-12-20] 合并上游 `v5.0.0-rc.32`（`976fe1f3d`）新增 SQLite 适配记录（归类：SQL / APP / ENV）
 - **现象**：
   1. `workbench` 启动报 `no such collation sequence: C (257)`（来自 `COLLATE "C"`）与 `near "exists": syntax error`（`to_regclass` 改写产生未加引号的 `AS exists`）。
-  2. `datarag` 启动迁移 `RetireDanglingCapabilityGrantsMigration` 报 `near "g": syntax error`（SQLite 不支持 `DELETE FROM tbl g` 表别名）。
+  2. `data-engine` 启动迁移 `RetireDanglingCapabilityGrantsMigration` 报 `near "g": syntax error`（SQLite 不支持 `DELETE FROM tbl g` 表别名）。
   3. 开物 `#/app-builder` 列表报 503 `near "?": syntax error`（`project-store.ts` 使用了 PG JSONB `?` 运算符 `coauthor_ids ? $2`）。
   4. `rc.32` 新增了 `dist/builtin-panels/` 产物目录，若未运行 `build:sdk` + `node scripts/dev-panels.mjs .` 会导致全部内置面板 404。
   5. `rc.17+`（`7a98d20ea`）正式退役 `<metric-view-data>`，旧应用如仍使用该标签需迁移为 `<projection>` + `MetricCard`/`MetricChart`/`MetricTable`。
@@ -114,6 +114,20 @@ pnpm build:skills && pnpm check:skills
   - TS 侧适配 `project-store.ts`（`coauthor_ids @>` / `coauthor_ids ? $2`）、`owner-app-migration.ts`（`USING unnest(...)`）、`agent-runtime/src/store.ts`（`egress_*` 3 张新表）。
   - 扩展 `sqlite-compat-guard.test.ts` 覆盖 `USING unnest(...)`。
 - **防回归守卫**：`pnpm --filter @ontomato/onn-core-adapter test`（12/12）+ `OnnSqlDialectTest`/`OnnCoreSqliteDataSourceTest`/`ErrorTextTest`（14/14）+ `publish-form.test.ts`（12/12）+ `pnpm check:skills`（26 skills / 102 pairs）。
+
+### [2026-12-25] 合并上游 `v5.0.0-rc.46`（`2720a1eb6`）新增适配记录（归类：SQL / DRV / ONN / APP / ENV）
+- **现象**：
+  1. `JSONRuleDao` 启动 DDL 新增 `ALTER TABLE json_rule ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now()` 与触发器语句；SQLite 的 `ALTER TABLE ADD COLUMN` 禁止带括号的表达式默认值 `DEFAULT (strftime(...))`。
+  2. `KnowledgeDao.replacePlatformSemantics` 与 `VectorRebuildStateDao.deleteIfEmpty` 直接引用 PostgreSQL `pgvector` 列 `knowledge_vector` / `brief_vector`。
+  3. `workbench-server` 后台轮询 `platformEventCursor` 报 `Invalid platform event page cursor`（SQLite 返回数字 `0`，而上游 `nextCursor` 为字符串 `"0"`，且 `SELECT value::text` 的 `::text` 转换此前被方言层直接剥离）。
+  4. `EpistemeSchema.install` 对每个业务域执行 `CREATE SCHEMA "episteme_<24hex>"`、`md5(...)` 唯一索引及 `ontology.setPrettyJSONRule(ontology.getPrettyJSONRule(domain), domain)`；而 `AdminServiceImpl` 的 pretty 往返未保留 ONN-Core 属性级 `sourceName` 和关系级 `enable`，导致启动调谐后 ONN-Core 类映射校验报 `ONN schema mapping changed or field is disabled`；同时 `EpistemeRoutingAdapter` 查询知识空间表（`episteme_term` / `episteme_space`）时仍尝试建立 PostgreSQL JDBC 连接，导致 `取数员` 预检失败。
+  5. `rc.46` 构建与容器运行环境变化：`apps/agent-runtime/build.node-test.mjs` 要求所有生产依赖具备 npm lockfile `integrity`（禁止外部 `file:` SDK 软链）；`@ontomato/apps-sdk` 构建依赖 `build-sdk-entry.mjs` 预生成 GeWu 组件；前端包构建入口为 `pnpm --filter @ontomato/workbench build:web`；`agent-runtime` 容器内置的 `/usr/local/lib/ontomato-{pi,codex,sandbox}` 升级为 Contract v2（移除 `engine.py` 旧 `file_bytes` 参数）；`data-engine` 需配置 `WORKBENCH_INTERNAL_URL` 指向 `workbench` 内部端口并挂载最新 `skills/` 目录。
+- **修复**：
+  - **SQL / JDBC 层**：`OnnSqlDialect.java` 将 `CREATE/DROP TRIGGER` 与 `CREATE/DROP SCHEMA` 设为 no-op，将 `ALTER TABLE` 中的 `DEFAULT now()` 改写为常量默认值 `'1970-01-01T00:00:00.000Z'`，将 `"episteme_<24hex>"."<table>"` 扁平化为 `"episteme_<24hex>__<table>"` 并解包 `md5(...)`；新增内存桥接驱动 `OnnCoreSqliteJdbcDriver`（`jdbc:onn-sqlite:<db>?currentSchema=<schema>`）与 `OnnSqlDialect.qualifyCurrentSchema`，使 `EpistemeRoutingAdapter` 无缝复用 `OnnCoreSqliteDataSource`；`sql-dialect.ts` 将 `::text` 翻译为 `CAST(... AS TEXT)` 并扩展裸 `SELECT to_regclass($1)` 改写；`platform-event-cursor.ts` 统一将游标转为字符串。
+  - **ONN-Core 本体与向量层**：`KnowledgeDao` 与 `VectorRebuildStateDao` 在 ONN-Core 模式下改用 `vector_dims` 与 `vectorBackend.upsertVector`/`deleteVector`；`DomainConfigImportService.snapshotSqlite` 导出 `JSON_RULE` 时剔除 `revision`/`updated_at`；`AdminServiceImpl` 在 `getPrettyJSONRule`/`setPrettyJSONRule` 中完整保留 `sourceName` 与关系 `enable`。
+  - **工程构建与守卫层**：将 `@onn-core/client` 的 TS gRPC 客户端与 `onn.proto` 内聚至 `packages/onn-core-adapter/`（仅依赖标准 `@grpc/grpc-js` 与 `@grpc/proto-loader`）；对齐 5.0 部署服务命名以通过 `legacy-deploy-names.node-test.mjs`；在 `sqlite-compat-guard.test.ts` 新增第 4 条静态守卫拦截未加 `isOnnCore()` 保护的 `knowledge_vector`/`brief_vector` 引用。
+- **涉及文件**：`OnnSqlDialect.java`、`OnnCoreSqliteDataSource.java`、`OnnCoreSqliteJdbcDriver.java`、`EpistemeSchema.java`、`AdminServiceImpl.java`、`KnowledgeDao.java`、`VectorRebuildStateDao.java`、`DomainConfigImportService.java`、`packages/onn-core-adapter/*`、`platform-event-cursor.ts`、`deploy/docker-compose.{zero-pg,onn-core}.yml`。
+- **防回归守卫**：`pnpm --filter @ontomato/onn-core-adapter test`（13/13）+ `OnnSqlDialectTest`/`OnnCoreSqliteDataSourceTest`/`ErrorTextTest`/`EpistemeRoutingAdapterTest`/`OntologyModelServiceImplTest`（104/104）+ `platform-event-consumer.test.ts` + `legacy-deploy-names.node-test.mjs` + `apps/agent-runtime/build.node-test.mjs` + `pnpm check:skills`（38 skills / 141 pairs）。
 
 > 后续遇到新问题时，按以下模板追加，并视情况补充到 `packages/onn-core-adapter/test/sqlite-compat-guard.test.ts` 或对应单测中：
 >

@@ -47,6 +47,7 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
         this.dbName = dbName.trim();
         this.sqlClient = client.sql(this.dbName);
         this.ownsClient = ownsClient;
+        OnnCoreSqliteJdbcDriver.register(this.dbName, this);
     }
 
     public void ensureDatabase() {
@@ -62,8 +63,12 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
 
     @Override
     public Connection getConnection() {
+        return getConnectionForSchema(null);
+    }
+
+    public Connection getConnectionForSchema(String currentSchema) {
         ensureDatabase();
-        return createConnectionProxy();
+        return createConnectionProxy(currentSchema);
     }
 
     @Override
@@ -73,6 +78,7 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
 
     @Override
     public void close() {
+        OnnCoreSqliteJdbcDriver.unregister(this.dbName, this);
         if (ownsClient) {
             client.close();
         }
@@ -114,7 +120,7 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
         return iface.isInstance(this);
     }
 
-    private Connection createConnectionProxy() {
+    private Connection createConnectionProxy(String currentSchema) {
         final boolean[] autoCommit = { true };
         final boolean[] closed = { false };
         return (Connection) Proxy.newProxyInstance(
@@ -123,10 +129,11 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                 (proxy, method, args) -> {
                     String name = method.getName();
                     return switch (name) {
-                        case "prepareStatement" -> createPreparedStatementProxy((Connection) proxy, (String) args[0]);
-                        case "createStatement" -> createStatementProxy((Connection) proxy);
+                        case "prepareStatement" -> createPreparedStatementProxy((Connection) proxy, (String) args[0], currentSchema);
+                        case "createStatement" -> createStatementProxy((Connection) proxy, currentSchema);
                         case "createArrayOf" -> createArrayProxy((Object[]) args[1]);
                         case "getMetaData" -> createDatabaseMetaDataProxy((Connection) proxy);
+                        case "getSchema" -> currentSchema;
                         case "getAutoCommit" -> autoCommit[0];
                         case "setAutoCommit" -> {
                             autoCommit[0] = (Boolean) args[0];
@@ -145,7 +152,7 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                         case "setReadOnly" -> null;
                         case "getTransactionIsolation" -> Connection.TRANSACTION_SERIALIZABLE;
                         case "setTransactionIsolation" -> null;
-                        case "toString" -> "OnnCoreConnection(" + dbName + ")";
+                        case "toString" -> "OnnCoreConnection(" + dbName + (currentSchema == null ? "" : ",schema=" + currentSchema) + ")";
                         case "equals" -> proxy == args[0];
                         case "hashCode" -> System.identityHashCode(proxy);
                         default -> defaultReturn(method.getReturnType());
@@ -175,7 +182,7 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                 });
     }
 
-    private Statement createStatementProxy(Connection ownerConn) {
+    private Statement createStatementProxy(Connection ownerConn, String currentSchema) {
         final int[] lastUpdateCount = { 0 };
         final ResultSet[] lastRs = { null };
         final List<String> batchSqls = new ArrayList<>();
@@ -187,7 +194,8 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                     return switch (name) {
                         case "getConnection" -> ownerConn;
                         case "execute" -> {
-                            List<String> stmts = OnnSqlDialect.splitTopLevelStatements((String) args[0]);
+                            String qualified = OnnSqlDialect.qualifyCurrentSchema((String) args[0], currentSchema);
+                            List<String> stmts = OnnSqlDialect.splitTopLevelStatements(qualified);
                             if (stmts.size() > 1) {
                                 int totalUpdated = 0;
                                 for (String s : stmts) {
@@ -200,7 +208,7 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                                 lastRs[0] = null;
                                 yield false;
                             }
-                            OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate((String) args[0], List.of());
+                            OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(qualified, List.of());
                             if (tr.noop()) {
                                 lastUpdateCount[0] = 0;
                                 lastRs[0] = null;
@@ -216,11 +224,13 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                             yield false;
                         }
                         case "executeQuery" -> {
-                            OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate((String) args[0], List.of());
+                            String qualified = OnnSqlDialect.qualifyCurrentSchema((String) args[0], currentSchema);
+                            OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(qualified, List.of());
                             yield createResultSetProxy(tr.noop() ? List.of() : sqlClient.queryForList(tr.sql(), tr.params()));
                         }
                         case "executeUpdate" -> {
-                            List<String> stmts = OnnSqlDialect.splitTopLevelStatements((String) args[0]);
+                            String qualified = OnnSqlDialect.qualifyCurrentSchema((String) args[0], currentSchema);
+                            List<String> stmts = OnnSqlDialect.splitTopLevelStatements(qualified);
                             if (stmts.size() > 1) {
                                 int totalUpdated = 0;
                                 for (String s : stmts) {
@@ -231,12 +241,12 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                                 }
                                 yield totalUpdated;
                             }
-                            OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate((String) args[0], List.of());
+                            OnnSqlDialect.TranslatedSql tr = OnnSqlDialect.translate(qualified, List.of());
                             yield tr.noop() ? 0 : execIgnoringDuplicateColumn(tr.sql(), tr.params());
                         }
                         case "addBatch" -> {
                             if (args != null && args.length > 0 && args[0] instanceof String s) {
-                                batchSqls.add(s);
+                                batchSqls.add(OnnSqlDialect.qualifyCurrentSchema(s, currentSchema));
                             }
                             yield null;
                         }
@@ -273,7 +283,8 @@ public final class OnnCoreSqliteDataSource implements DataSource, AutoCloseable 
                 });
     }
 
-    private PreparedStatement createPreparedStatementProxy(Connection ownerConn, String rawSql) {
+    private PreparedStatement createPreparedStatementProxy(Connection ownerConn, String rawSqlInput, String currentSchema) {
+        final String rawSql = OnnSqlDialect.qualifyCurrentSchema(rawSqlInput, currentSchema);
         final List<Object> params = new ArrayList<>();
         final List<List<Object>> batchParams = new ArrayList<>();
         final int[] lastUpdateCount = { 0 };

@@ -1,5 +1,5 @@
 # Zero-PostgreSQL standalone Compose file for OntoPlato backed exclusively by ONN-Core v16.0.1.
-# All 4 backend services (datarag, agent-runtime, data-agent, praxis) share the single ONN-Core
+# All 4 backend services (data-engine, agent-runtime, workbench, praxis) share the single ONN-Core
 # unified dual-engine container (BadgerDB + flatHNSW + embedded multi-DB SQLite + LockService).
 #
 # Usage:
@@ -16,7 +16,6 @@ x-onn-core-environment: &onn-core-environment
 
 services:
   onn-core:
-    container_name: ${ONN_CORE_CONTAINER_NAME:-ontoplato-onn-core}
     image: ${ONN_CORE_IMAGE:-ontoplato-onn-core:local}
     platform: linux/${ARCH:?ARCH not set}
     restart: unless-stopped
@@ -41,10 +40,9 @@ services:
       timeout: 5s
       retries: 12
     networks:
-      - data-agent-network
+      - ontoplato-network
 
-  datarag:
-    container_name: ${DATARAG_CONTAINER_NAME:-datarag-v4}
+  data-engine:
     image: ${DATA_ENGINE_IMAGE:-${IMAGE_REGISTRY:-ghcr.io/ontomato-ai}/ontoplato-data-engine:${ONTOMATO_VERSION:?ONTOMATO_VERSION not set}}
     platform: linux/${ARCH:?ARCH not set}
     restart: unless-stopped
@@ -53,19 +51,20 @@ services:
     environment:
       <<: *onn-core-environment
       DATA_ENGINE_DB_BACKEND: onn-core
-      DATA_ENGINE_ONN_DB_NAME: datarag
+      DATA_ENGINE_ONN_DB_NAME: ${DATA_ENGINE_ONN_DB_NAME:-ontoplato_engine}
       ONTOPRAXIS_BASE_URL: http://praxis:18600
       ONTOPRAXIS_ADMIN_TOKEN: ${PRAXIS_ADMIN_TOKEN:-}
       AGENT_RUNTIME_URL: http://agent-runtime:3001
-      WORKBENCH_INTERNAL_URL: http://data-agent:3000
+      WORKBENCH_INTERNAL_URL: http://workbench:3000
       AGENT_RUNTIME_ONTOLOGY_TOKEN: ${AGENT_RUNTIME_ONTOLOGY_TOKEN:?Run prepare-env.py first}
       ONTOMATO_QUERY_SERVICE_TOKEN: ${ONTOMATO_QUERY_SERVICE_TOKEN:?Run prepare-env.py first}
       ONTOMATO_QUERY_SIGNING_KEY: ${ONTOMATO_QUERY_SIGNING_KEY:?Run prepare-env.py first}
+      ONTOMATO_CASE_SIGNING_KEY: ${ONTOMATO_CASE_SIGNING_KEY:?Run prepare-env.py first}
       SA_TOKEN_JWT_SECRET: ${SA_TOKEN_JWT_SECRET:?Run prepare-env.py first}
       ONTOMATO_AUTH_SALT: ${ONTOMATO_AUTH_SALT:?Run prepare-env.py first}
-      ONTOMATO_QUERY_CALLBACK_URL: http://datarag:18087
+      ONTOMATO_QUERY_CALLBACK_URL: http://data-engine:18087
       PUBLIC_BASE_PATH: ${PUBLIC_BASE_PATH:-}
-      NODE_ID: ${NODE_ID:-datarag}
+      NODE_ID: ${NODE_ID:-data-engine}
       TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - ./backend_data:/deploy
@@ -79,7 +78,7 @@ services:
       onn-core:
         condition: service_healthy
     networks:
-      - data-agent-network
+      - ontoplato-network
 
   agent-runtime:
     image: ${AGENT_RUNTIME_IMAGE:-${IMAGE_REGISTRY:-ghcr.io/ontomato-ai}/ontoplato-agent-runtime:${ONTOMATO_VERSION:?ONTOMATO_VERSION not set}}
@@ -93,12 +92,13 @@ services:
       <<: *onn-core-environment
       AGENT_RUNTIME_STORAGE_BACKEND: onn-core
       AGENT_RUNTIME_SCHEMA: agent_runtime
-      AGENT_RUNTIME_HOSTS: '[{"id":"workbench","token":"${AGENT_RUNTIME_SERVICE_TOKEN:?Run prepare-env.py first}","providers":["platform"],"publishProviders":["platform"],"domainSkills":true},{"id":"ontology","token":"${AGENT_RUNTIME_ONTOLOGY_TOKEN:?Run prepare-env.py first}","providers":["platform"],"publishProviders":["platform"],"domainHistory":true,"channelGateway":true}]'
-      AGENT_CHANNEL_PROVIDERS: '[{"id":"workbench","hostId":"workbench","url":"http://data-agent:3000/internal/agent-channel","token":"${ONTOMATO_QUERY_SERVICE_TOKEN:?Run prepare-env.py first}"},{"id":"observe","hostId":"workbench","url":"http://data-agent:3000/internal/agent-channel","token":"${ONTOMATO_QUERY_SERVICE_TOKEN:?Run prepare-env.py first}"},{"id":"ontology","hostId":"ontology","url":"http://datarag:18087/platform/agent-channel","token":"${ONTOMATO_QUERY_SERVICE_TOKEN:?Run prepare-env.py first}"}]'
+      AGENT_RUNTIME_HOSTS: '[{"id":"workbench","token":"${AGENT_RUNTIME_SERVICE_TOKEN:?Run prepare-env.py first}","providers":["platform"],"publishProviders":["platform"],"domainSkills":true,"enginePlugins":true},{"id":"ontology","token":"${AGENT_RUNTIME_ONTOLOGY_TOKEN:?Run prepare-env.py first}","providers":["platform"],"publishProviders":["platform"],"domainHistory":true,"channelGateway":true}]'
+      AGENT_CHANNEL_PROVIDERS: '[{"id":"workbench","hostId":"workbench","url":"http://workbench:3000/internal/agent-channel","token":"${ONTOMATO_QUERY_SERVICE_TOKEN:?Run prepare-env.py first}"},{"id":"ontology","hostId":"ontology","url":"http://data-engine:18087/platform/agent-channel","token":"${ONTOMATO_QUERY_SERVICE_TOKEN:?Run prepare-env.py first}"}]'
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-}
       ONTOMATO_MODEL_RUNTIME_TOKEN: ${ONTOMATO_MODEL_RUNTIME_TOKEN:?ONTOMATO_MODEL_RUNTIME_TOKEN not set}
+      SANDBOX_EGRESS_POLICY: ${SANDBOX_EGRESS_POLICY:-}
     volumes:
       - ./agent_runtime_data:/data:Z
     healthcheck:
@@ -111,10 +111,9 @@ services:
       onn-core:
         condition: service_healthy
     networks:
-      - data-agent-network
+      - ontoplato-network
 
-  data-agent:
-    container_name: ${APP_CONTAINER_NAME:-data-agent-app-v4}
+  workbench:
     image: ${WORKBENCH_IMAGE:-${IMAGE_REGISTRY:-ghcr.io/ontomato-ai}/ontoplato-workbench:${ONTOMATO_VERSION:?ONTOMATO_VERSION not set}}
     platform: linux/${ARCH:?ARCH not set}
     restart: unless-stopped
@@ -124,11 +123,11 @@ services:
       <<: *onn-core-environment
       WORKBENCH_STORAGE_BACKEND: onn-core
       PUBLIC_BASE_PATH: ${PUBLIC_BASE_PATH:-}
-      DATA_QUERY_BASE_URL: http://datarag:18087
+      DATA_QUERY_BASE_URL: http://data-engine:18087
       AGENT_RUNTIME_URL: http://agent-runtime:3001
       AGENT_RUNTIME_SERVICE_TOKEN: ${AGENT_RUNTIME_SERVICE_TOKEN:?Run prepare-env.py first}
       ONTOMATO_QUERY_SERVICE_TOKEN: ${ONTOMATO_QUERY_SERVICE_TOKEN:?Run prepare-env.py first}
-      AGENT_RUNTIME_CALLBACK_URL: http://data-agent:3000
+      AGENT_RUNTIME_CALLBACK_URL: http://workbench:3000
       PRAXIS_UPSTREAM: http://praxis:18600
       PORT: "3000"
       NODE_ENV: production
@@ -141,10 +140,10 @@ services:
         condition: service_healthy
       agent-runtime:
         condition: service_healthy
-      datarag:
+      data-engine:
         condition: service_healthy
     networks:
-      - data-agent-network
+      - ontoplato-network
 
   praxis:
     profiles: [praxis]
@@ -158,8 +157,10 @@ services:
       PRAXIS_STORAGE_BACKEND: onn-core
       ONTOPRAXIS_HOST: 0.0.0.0
       ONTOMATO_BASE_URL: http://gateway${PUBLIC_BASE_PATH:-}
+      DATA_QUERY_BASE_URL: http://data-engine:18087
       ONTOPRAXIS_ADMIN_TOKEN: ${PRAXIS_ADMIN_TOKEN:-}
       ONTOPRAXIS_SECRET_KEY: ${PRAXIS_SECRET_KEY:-}
+      ONTOMATO_CASE_SIGNING_KEY: ${ONTOMATO_CASE_SIGNING_KEY:?Run prepare-env.py first}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:18600/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 5s
@@ -170,30 +171,33 @@ services:
       onn-core:
         condition: service_healthy
     networks:
-      - data-agent-network
+      - ontoplato-network
 
   gateway:
     image: ${GATEWAY_IMAGE:-${IMAGE_REGISTRY:-ghcr.io/ontomato-ai}/ontoplato-gateway:${ONTOMATO_VERSION:?ONTOMATO_VERSION not set}}
     platform: linux/${ARCH:?ARCH not set}
     restart: unless-stopped
+    stop_signal: SIGTERM
+    stop_grace_period: 5s
     ports:
       - "${PORT:-3000}:80"
     environment:
-      WORKBENCH_UPSTREAM: data-agent:3000
-      LEGACY_API_PREFIX: data-agent
+      WORKBENCH_UPSTREAM: workbench:3000
+      JAVA_UPSTREAM: data-engine:18087
+      LEGACY_API_PREFIX: ontomato
       PUBLIC_BASE_PATH: ${PUBLIC_BASE_PATH:-}
       TRUSTED_PROXY_CIDR: ${TRUSTED_PROXY_CIDR:-127.0.0.1/32}
     depends_on:
-      data-agent:
+      workbench:
         condition: service_started
-      datarag:
+      data-engine:
         condition: service_healthy
     networks:
-      - data-agent-network
+      - ontoplato-network
 
 volumes:
   onn_core_data:
 
 networks:
-  data-agent-network:
+  ontoplato-network:
     driver: bridge

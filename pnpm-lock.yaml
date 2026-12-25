@@ -658,9 +658,12 @@ importers:
 
   packages/onn-core-adapter:
     dependencies:
-      '@onn-core/client':
-        specifier: file:../../../oon-core/sdk/ts
-        version: file:../oon-core/sdk/ts
+      '@grpc/grpc-js':
+        specifier: ^1.12.5
+        version: 1.14.7
+      '@grpc/proto-loader':
+        specifier: ^0.7.13
+        version: 0.7.15
     devDependencies:
       '@types/node':
         specifier: 22.19.15
@@ -3422,10 +3425,6 @@ packages:
 
   '@one-ini/wasm@0.2.1':
     resolution: {integrity: sha512-TUqERXGNTifZ9y2g3wPxQrw3HpHv/02DsW3D90T9x0hhonrL1ZqpSmNrU2XkoIq0fP1N6gZfVQzy2Fw1ZvGBNg==}
-
-  '@onn-core/client@file:../oon-core/sdk/ts':
-    resolution: {directory: ../oon-core/sdk/ts, type: directory}
-    engines: {node: '>=20'}
 
   '@protobufjs/aspromise@1.1.2':
     resolution: {integrity: sha512-j+gKExEuLmKwvz3OgROXtrJ2UG2x8Ch2YZUxahh+s1F2HZ+wAceUNLkvy6zKCPVRkU++ZWQrdxsUeQXmcg4uoQ==}
@@ -9365,11 +9364,6 @@ snapshots:
     optional: true
 
   '@one-ini/wasm@0.2.1': {}
-
-  '@onn-core/client@file:../oon-core/sdk/ts':
-    dependencies:
-      '@grpc/grpc-js': 1.14.7
-      '@grpc/proto-loader': 0.7.15
 
   '@protobufjs/aspromise@1.1.2': {}
 

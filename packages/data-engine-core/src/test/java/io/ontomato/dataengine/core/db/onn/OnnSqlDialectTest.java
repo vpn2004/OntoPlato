@@ -11,11 +11,81 @@ class OnnSqlDialectTest {
     @Test
     void skipsPgOnlyExtensionTriggerAndSetLocalStatements() {
         assertTrue(OnnSqlDialect.translate("CREATE EXTENSION IF NOT EXISTS vector", List.of()).noop());
+        assertTrue(OnnSqlDialect.translate("CREATE SCHEMA IF NOT EXISTS \"episteme_0123456789abcdef01234567\"", List.of()).noop());
+        assertTrue(OnnSqlDialect.translate("DROP SCHEMA IF EXISTS \"episteme_0123456789abcdef01234567\" CASCADE", List.of()).noop());
         assertTrue(OnnSqlDialect.translate("SET LOCAL hnsw.ef_search = 40", List.of()).noop());
         assertTrue(OnnSqlDialect.translate("DROP TRIGGER IF EXISTS ontomato_json_rule_bump_revision ON json_rule", List.of()).noop());
         assertTrue(OnnSqlDialect.translate(
                 "CREATE TRIGGER ontomato_json_rule_bump_revision BEFORE UPDATE ON json_rule FOR EACH ROW EXECUTE FUNCTION ontomato_json_rule_bump_revision()",
                 List.of()).noop());
+    }
+
+    @Test
+    void flattensDomainEpistemeSchemaQualifiedTablesAndScopesIndexNames() {
+        String createTable = OnnSqlDialect.translate(
+                "CREATE TABLE IF NOT EXISTS \"episteme_0123456789abcdef01234567\".\"episteme_space\" (\"id\" text PRIMARY KEY)",
+                List.of()).sql();
+        assertTrue(createTable.contains("\"episteme_0123456789abcdef01234567__episteme_space\""), createTable);
+        assertFalse(createTable.contains("\".\""), createTable);
+
+        String createIdx = OnnSqlDialect.translate(
+                "CREATE INDEX IF NOT EXISTS \"episteme_space_state\" ON \"episteme_0123456789abcdef01234567\".\"episteme_space\" (\"state\")",
+                List.of()).sql();
+        assertTrue(createIdx.contains("\"episteme_0123456789abcdef01234567__episteme_space_state\" ON \"episteme_0123456789abcdef01234567__episteme_space\""), createIdx);
+
+        String md5Idx = OnnSqlDialect.translate(
+                "CREATE UNIQUE INDEX IF NOT EXISTS episteme_version_chunking_hash ON \"episteme_0123456789abcdef01234567\".\"episteme_version\" (document_id,file_hash,md5(COALESCE(chunking_json, '{\"maxLength\":1600,\"overlap\":0}')))",
+                List.of()).sql();
+        assertFalse(md5Idx.contains("md5("), md5Idx);
+        assertTrue(md5Idx.contains("\"episteme_0123456789abcdef01234567__episteme_version_chunking_hash\""), md5Idx);
+
+        String dropIdx = OnnSqlDialect.translate(
+                "DROP INDEX IF EXISTS \"episteme_0123456789abcdef01234567\".episteme_version_hash",
+                List.of()).sql();
+        assertEquals("DROP INDEX IF EXISTS \"episteme_0123456789abcdef01234567__episteme_version_hash\"", dropIdx);
+
+        String updateFrom = OnnSqlDialect.translate(
+                "UPDATE \"episteme_0123456789abcdef01234567\".\"episteme_feedback\" f SET document_id=p.document_id FROM \"episteme_0123456789abcdef01234567\".\"episteme_passage\" p WHERE f.passage_id=p.id",
+                List.of()).sql();
+        assertTrue(updateFrom.contains("UPDATE \"episteme_0123456789abcdef01234567__episteme_feedback\" AS f SET"), updateFrom);
+    }
+
+    @Test
+    void qualifiesUnqualifiedTablesUnderCurrentSchemaWithoutTouchingAliasesOrCtes() {
+        String schema = "episteme_79bf45276d0802e10e841450";
+        String selectJoin = OnnSqlDialect.qualifyCurrentSchema(
+                "SELECT \"v0\".\"id\", \"v0\".\"text\" FROM \"episteme_term\" AS \"v0\" INNER JOIN \"episteme_space\" AS \"v1\" ON \"v0\".\"space_id\" = \"v1\".\"id\"",
+                schema);
+        assertEquals(
+                "SELECT \"v0\".\"id\", \"v0\".\"text\" FROM \"episteme_79bf45276d0802e10e841450__episteme_term\" AS \"v0\" INNER JOIN \"episteme_79bf45276d0802e10e841450__episteme_space\" AS \"v1\" ON \"v0\".\"space_id\" = \"v1\".\"id\"",
+                selectJoin);
+
+        String dmlInsert = OnnSqlDialect.qualifyCurrentSchema(
+                "INSERT INTO \"episteme_term\" (\"id\", \"text\") VALUES (?, ?)",
+                schema);
+        assertTrue(dmlInsert.contains("INSERT INTO \"episteme_79bf45276d0802e10e841450__episteme_term\""), dmlInsert);
+
+        String dmlUpdate = OnnSqlDialect.qualifyCurrentSchema(
+                "UPDATE \"episteme_term\" SET \"text\" = ? WHERE \"id\" = ?",
+                schema);
+        assertTrue(dmlUpdate.contains("UPDATE \"episteme_79bf45276d0802e10e841450__episteme_term\""), dmlUpdate);
+
+        String dmlDelete = OnnSqlDialect.qualifyCurrentSchema(
+                "DELETE FROM \"episteme_term\" WHERE \"id\" = ?",
+                schema);
+        assertTrue(dmlDelete.contains("DELETE FROM \"episteme_79bf45276d0802e10e841450__episteme_term\""), dmlDelete);
+
+        String withCte = OnnSqlDialect.qualifyCurrentSchema(
+                "WITH \"recent\" AS (SELECT * FROM \"episteme_term\") SELECT * FROM \"recent\"",
+                schema);
+        assertEquals(
+                "WITH \"recent\" AS (SELECT * FROM \"episteme_79bf45276d0802e10e841450__episteme_term\") SELECT * FROM \"recent\"",
+                withCte);
+
+        String alreadyQualified = OnnSqlDialect.qualifyCurrentSchema(
+                "SELECT * FROM \"episteme_79bf45276d0802e10e841450\".\"episteme_term\"",
+                schema);
+        assertEquals("SELECT * FROM \"episteme_79bf45276d0802e10e841450\".\"episteme_term\"", alreadyQualified);
     }
 
     @Test

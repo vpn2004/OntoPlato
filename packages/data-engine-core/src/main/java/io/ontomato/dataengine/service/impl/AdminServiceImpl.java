@@ -802,6 +802,9 @@ public class AdminServiceImpl implements AdminService {
 						attrDefJson.put("bizzKey", attrDef.get("bizzkey"));
 						attrDefJson.put("enable", attrDef.get("enable"));
 						attrDefJson.put("primaryKey", attrDef.get("primaryKey"));
+						if (attrDef.get("sourceName") instanceof String sourceName && !sourceName.isBlank()) {
+							attrDefJson.put("sourceName", sourceName);
+						}
 						if (attrDef.get(OPTION_KEY) instanceof List<?> options && !options.isEmpty()) {
 							attrDefJson.put(OPTION_KEY, options);
 						}
@@ -838,6 +841,9 @@ public class AdminServiceImpl implements AdminService {
 					if (relationshipDef.get(field) != null) {
 						relationshipDefJson.put(field, relationshipDef.get(field));
 					}
+				}
+				if (relationshipDef.get("enable") instanceof Boolean enable) {
+					relationshipDefJson.put("enable", enable);
 				}
 				relationshipDefs.put(key, relationshipDefJson);
 			}
@@ -878,6 +884,9 @@ public class AdminServiceImpl implements AdminService {
 						attrDef.put("bizzkey", ad.get("bizzKey"));
 						attrDef.put("enable", ad.get("enable"));
 						attrDef.put("primaryKey", ad.get("primaryKey"));
+						if (ad.get("sourceName") instanceof String sourceName && !sourceName.isBlank()) {
+							attrDef.put("sourceName", sourceName);
+						}
 						if (ad.containsKey(OPTION_KEY)) {
 							OntologyModelServiceImpl.importAttributeOptions((String) cd.get("name"), attrDef, ad.get(OPTION_KEY));
 						}
@@ -900,11 +909,11 @@ public class AdminServiceImpl implements AdminService {
 			}
 		}
 		rule.put("classDef", classDefs);
-		Map<String, Map<String, String>> relationshipDefs = new HashMap<String, Map<String, String>>();
+		Map<String, Map<String, Object>> relationshipDefs = new HashMap<String, Map<String, Object>>();
 		if (prettyRule.get("relationshipDefs") != null) {
-			for (String key : ((Map<String, Map<String, String>>)prettyRule.get("relationshipDefs")).keySet()) {
-				Map<String, String> rd = ((Map<String, Map<String, String>>)prettyRule.get("relationshipDefs")).get(key);
-				Map<String, String> relationshipDef = new HashMap<String, String>();
+			for (String key : ((Map<String, Map<String, Object>>)prettyRule.get("relationshipDefs")).keySet()) {
+				Map<String, Object> rd = ((Map<String, Map<String, Object>>)prettyRule.get("relationshipDefs")).get(key);
+				Map<String, Object> relationshipDef = new HashMap<String, Object>();
 				relationshipDef.put("fromclass", rd.get("fromClass"));
 				relationshipDef.put("toclass", rd.get("toClass"));
 				relationshipDef.put("desc", rd.get("desc"));
@@ -914,6 +923,9 @@ public class AdminServiceImpl implements AdminService {
 					if (rd.get(field) != null) {
 						relationshipDef.put(field, rd.get(field));
 					}
+				}
+				if (rd.get("enable") instanceof Boolean enable) {
+					relationshipDef.put("enable", enable);
 				}
 				relationshipDef.put("fromdesc", "");
 				relationshipDef.put("todesc", "");

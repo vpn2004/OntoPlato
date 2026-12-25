@@ -24,7 +24,7 @@ public class JdbcProps {
     String backend = "postgres";
 
     /** ONN-Core managed SQLite database name when backend is "onn-core". */
-    String onnDbName = "datarag";
+    String onnDbName = "ontoplato_engine";
 
     /** ONN-Core gRPC target when backend is "onn-core". */
     String onnTarget = "127.0.0.1:19090";

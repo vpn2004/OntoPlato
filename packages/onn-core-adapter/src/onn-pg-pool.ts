@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
-import { OnnClient } from "@onn-core/client";
+import { OnnClient } from "./onn-client/index.js";
 import type { OnnRelationalConfig } from "./config.js";
 import {
   normalizeSqlError,

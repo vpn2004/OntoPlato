@@ -114,10 +114,12 @@ public class EpistemeSchema {
         return key != null && (TABLES.containsKey(key) || storage.getManagedClasses().contains(key));
     }
 
-    /** Builds the runtime PostgreSQL connection for a domain's Episteme schema from platform DB props. */
+    /** Builds the runtime connection for a domain's Episteme schema from platform DB props. */
     public static DataAdapterConnection connection(JdbcProps database, String schemaName) {
         var connection = new DataAdapterConnection();
-        String url = database.getUrl();
+        String url = database.isOnnCore()
+                ? io.ontomato.dataengine.core.db.onn.OnnCoreSqliteJdbcDriver.jdbcUrl(database.getOnnDbName())
+                : database.getUrl();
         connection.put("url", url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schemaName);
         connection.put("user", database.getUsername());
         connection.put("password", database.getPassword());

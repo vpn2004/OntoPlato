@@ -186,18 +186,23 @@ export function translatePgSqlToSqlite(
     };
   }
 
-  // 4b. Intercept PG to_regclass($1) table existence checks
+  // 4b. Intercept PG to_regclass($1 | 'schema.table') table existence checks (both bare and `IS NOT NULL`)
   const regclassMatch = trimmed.match(
-    /^SELECT\s+to_regclass\(\s*\$(\d+)\s*\)\s+IS\s+NOT\s+NULL(?:\s+AS\s+([a-zA-Z_][a-zA-Z0-9_]*))?\s*;?$/i,
+    /^SELECT\s+to_regclass\(\s*(?:\$(\d+)|'([^']+)')\s*\)(\s+IS\s+NOT\s+NULL)?(?:\s+AS\s+([a-zA-Z_][a-zA-Z0-9_]*))?\s*;?$/i,
   );
   if (regclassMatch) {
-    const paramIndex = Number(regclassMatch[1]) - 1;
-    const alias = regclassMatch[2] ?? "present";
-    const rawTable = String(rawParams[paramIndex] ?? "");
+    const rawTable =
+      regclassMatch[1] !== undefined
+        ? String(rawParams[Number(regclassMatch[1]) - 1] ?? "")
+        : String(regclassMatch[2] ?? "");
+    const isNotNull = Boolean(regclassMatch[3]);
+    const alias = regclassMatch[4] ?? (isNotNull ? "present" : "to_regclass");
     const bareTable = stripTableQuotesAndSchema(rawTable);
     return {
       kind: "sql",
-      sql: `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name = ?1) AS "${alias}"`,
+      sql: isNotNull
+        ? `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name = ?1) AS "${alias}"`
+        : `SELECT (SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name = ?1 LIMIT 1) AS "${alias}"`,
       params: [bareTable],
       returnsRows: true,
     };

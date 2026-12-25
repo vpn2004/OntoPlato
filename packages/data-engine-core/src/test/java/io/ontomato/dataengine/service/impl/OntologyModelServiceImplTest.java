@@ -396,6 +396,27 @@ class OntologyModelServiceImplTest {
 	}
 
 	@Test
+	void onnCoreSourceNameAndRelationshipEnableSurvivePrettySchemaReadAndWrite() {
+		var deviceAttrs = rule.getJSONArray("classDef").getJSONObject(0).getJSONArray("attrs");
+		deviceAttrs.getJSONObject(0).put("sourceName", "@identity");
+		deviceAttrs.getJSONObject(2).put("sourceName", "size");
+		rule.getJSONObject("relationship_rule").getJSONObject("owns").put("enable", true);
+
+		var exported = adminService.getPrettyJSONRule("d1");
+		var exportedAttrs = exported.getJSONArray("classDefs").getJSONObject(0).getJSONArray("attrs");
+		assertEquals("@identity", exportedAttrs.getJSONObject(0).getString("sourceName"));
+		assertEquals("size", exportedAttrs.getJSONObject(2).getString("sourceName"));
+		assertEquals(Boolean.TRUE, exported.getJSONObject("relationshipDefs").getJSONObject("owns").getBoolean("enable"));
+
+		adminService.setPrettyJSONRule(exported, "d1");
+		var savedDevice = findClass(savedRule(), "Device");
+		assertEquals("@identity", findAttr(savedDevice, "id").get("sourceName"));
+		assertEquals("size", findAttr(savedDevice, "size").get("sourceName"));
+		var savedOwns = (Map<?, ?>) ((Map<?, ?>) savedRule().get("relationship_rule")).get("owns");
+		assertEquals(Boolean.TRUE, savedOwns.get("enable"));
+	}
+
+	@Test
 	void attributeOptionsSurviveSaveViewAndOntomapRoundTripUntilExplicitlyCleared() {
 		var created = service.createAttribute("Device",
 				new AttributeCreate("priority", "Priority", "int", "", true, false, false,

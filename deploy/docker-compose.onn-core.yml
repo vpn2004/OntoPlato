@@ -8,8 +8,7 @@ services:
     image: ${POSTGRES_IMAGE:-postgres:18}
 
   onn-core:
-    container_name: ${ONN_CORE_CONTAINER_NAME:-ontoplato-onn-core}
-    image: ${ONN_CORE_IMAGE:-ghcr.io/vpn2004/onn-core:v16.0.1}
+    image: ${ONN_CORE_IMAGE:-ontoplato-onn-core:local}
     platform: linux/${ARCH:?ARCH not set}
     restart: unless-stopped
     environment:
@@ -26,9 +25,9 @@ services:
       timeout: 5s
       retries: 12
     networks:
-      - data-agent-network
+      - ontoplato-network
 
-  datarag:
+  data-engine:
     environment:
       ONTOMATO_VECTOR_BACKEND: ${ONTOMATO_VECTOR_BACKEND:-onn-core}
       ONN_CORE_GRPC_TARGET: ${ONN_CORE_GRPC_TARGET:-onn-core:19090}
@@ -50,7 +49,7 @@ services:
       onn-core:
         condition: service_healthy
 
-  data-agent:
+  workbench:
     environment:
       ONTOMATO_RELATIONAL_BACKEND: ${ONTOMATO_RELATIONAL_BACKEND:-onn-core}
       WORKBENCH_STORAGE_BACKEND: ${WORKBENCH_STORAGE_BACKEND:-onn-core}
@@ -59,7 +58,7 @@ services:
     depends_on:
       agent-runtime:
         condition: service_healthy
-      datarag:
+      data-engine:
         condition: service_healthy
       onn-core:
         condition: service_healthy

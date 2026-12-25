@@ -152,6 +152,25 @@ describe("translatePgSqlToSqlite", () => {
       expect(regclass.params).toEqual(["scheduled_tasks"]);
     }
 
+    const bareRegclass = translatePgSqlToSqlite("SELECT to_regclass($1) AS exists", [
+      '"public"."owner_apps"',
+    ]);
+    expect(bareRegclass.kind).toBe("sql");
+    if (bareRegclass.kind === "sql") {
+      expect(bareRegclass.sql).toContain('AS "exists"');
+      expect(bareRegclass.sql).toContain("SELECT name FROM sqlite_master");
+      expect(bareRegclass.params).toEqual(["owner_apps"]);
+    }
+
+    const literalRegclass = translatePgSqlToSqlite(
+      "SELECT to_regclass('agent_runtime.model_settings') IS NOT NULL AS present",
+    );
+    expect(literalRegclass.kind).toBe("sql");
+    if (literalRegclass.kind === "sql") {
+      expect(literalRegclass.sql).toContain('AS "present"');
+      expect(literalRegclass.params).toEqual(["model_settings"]);
+    }
+
     const infoTables = translatePgSqlToSqlite(
       "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name = ANY($2::text[])",
       ["public", ["assistant_agents", "product_panels"]],

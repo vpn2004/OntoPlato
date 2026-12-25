@@ -1,0 +1,590 @@
+syntax = "proto3";
+
+package onn.v1;
+
+option go_package = "oms-core/internal/grpcserver/onnpb;onnpb";
+option java_package = "io.onncore.client.proto.v1";
+option java_multiple_files = true;
+
+// ============================================================================
+// SystemService：健康探针与版本发现
+// ============================================================================
+service SystemService {
+  rpc Readyz(ReadyzRequest) returns (ReadyzResponse);
+  rpc GetVersion(GetVersionRequest) returns (GetVersionResponse);
+}
+
+message ReadyzRequest {}
+
+message ReadyzResponse {
+  string status = 1;       // "ready" | "not_ready"
+  string version = 2;
+  string commit = 3;
+  int32 active_domains = 4;
+  bool sqlite_ready = 5;
+  int32 managed_databases = 6;
+  int32 active_locks = 7;
+  string durability_mode = 8;
+  int32 registered_domains = 9;
+}
+
+message GetVersionRequest {}
+
+message GetVersionResponse {
+  string version = 1;
+  string commit = 2;
+  string build_time = 3;
+  string api_version = 4;
+  string go_version = 5;
+}
+
+// ============================================================================
+// NamespaceService：多业务域（Multi-Domain）物理隔离生命周期管理
+// ============================================================================
+service NamespaceService {
+  rpc CreateNamespace(CreateNamespaceRequest) returns (NamespaceInfo);
+  rpc ListNamespaces(ListNamespacesRequest) returns (ListNamespacesResponse);
+  rpc GetNamespace(GetNamespaceRequest) returns (NamespaceInfo);
+  rpc PurgeNamespace(PurgeNamespaceRequest) returns (PurgeNamespaceResponse);
+}
+
+message CreateNamespaceRequest {
+  string domain_id = 1;
+  string description = 2;
+}
+
+message ListNamespacesRequest {}
+
+message GetNamespaceRequest {
+  string domain_id = 1;
+}
+
+message PurgeNamespaceRequest {
+  string domain_id = 1;
+}
+
+message NamespaceInfo {
+  string domain_id = 1;
+  string description = 2;
+  string status = 3;          // "active" | "idle_offloaded"
+  int64 created_unix_ms = 4;
+  int64 last_active_unix_ms = 5;
+  int64 disk_bytes = 6;
+  bool is_default = 7;
+}
+
+message ListNamespacesResponse {
+  repeated NamespaceInfo namespaces = 1;
+  int32 total = 2;
+}
+
+message PurgeNamespaceResponse {
+  string domain_id = 1;
+  bool purged = 2;
+}
+
+// ============================================================================
+// VectorService：L2/Cosine/IP 多度量检索、跨类联合检索与动态维度重建托管
+// ============================================================================
+service VectorService {
+  rpc Search(VectorSearchPbRequest) returns (VectorSearchPbResponse);
+  rpc MultiSearch(MultiVectorSearchPbRequest) returns (VectorSearchPbResponse);
+  rpc ClearVectors(ClearVectorsPbRequest) returns (ClearVectorsPbResponse);
+  rpc ListPendingVectors(ListPendingVectorsPbRequest) returns (ListPendingVectorsPbResponse);
+  rpc BatchFillVectors(BatchFillVectorsPbRequest) returns (BatchFillVectorsPbResponse);
+  rpc GetRebuildState(GetRebuildStatePbRequest) returns (VectorRebuildStatePb);
+  rpc SetRebuildState(VectorRebuildStatePb) returns (VectorRebuildStatePb);
+}
+
+message VectorSearchPbRequest {
+  string class_path = 1;
+  string vector_attr = 2;
+  repeated float query_vector = 3; // 原生 float32 数组，零文本膨胀
+  string query_text = 4;           // 可选：未传 query_vector 时走服务端 Embedding
+  int32 top_k = 5;
+  int32 ef_search = 6;             // 请求级 HNSW 束宽（1..4096）
+  string metric = 7;               // "cosine" | "l2" | "ip"（空则继承 Schema 默认）
+  bool has_score_threshold = 8;
+  double score_threshold = 9;
+  bool has_max_distance = 10;
+  double max_distance = 11;
+  string where_json = 12;          // 可选 JSON：[]Condition
+  string where_logic_json = 13;    // 可选 JSON：WhereLogic
+  repeated string select_attrs = 14;
+  string namespace = 15;
+  bool evaluate_recall = 16;
+}
+
+message MultiVectorTargetPb {
+  string source_tag = 1;
+  string class_path = 2;
+  string vector_attr = 3;
+  string where_json = 4;
+  string where_logic_json = 5;
+  repeated string select_attrs = 6;
+  double boost = 7;                // 可选权重（默认 1.0）
+}
+
+message MultiVectorSearchPbRequest {
+  repeated float query_vector = 1;
+  string query_text = 2;
+  int32 top_k = 3;
+  int32 ef_search = 4;
+  string metric = 5;
+  bool has_score_threshold = 6;
+  double score_threshold = 7;
+  bool has_max_distance = 8;
+  double max_distance = 9;
+  repeated MultiVectorTargetPb targets = 10;
+}
+
+message VectorHitPb {
+  string id = 1;
+  string class_path = 2;
+  string source_tag = 3;
+  double distance = 4;             // 原生距离（l2 为欧氏距离、cosine 为 1-cos、ip 为 -dot）
+  double score = 5;                // 单调递增相似度（l2 为 1/(1+distance)）
+  string metric = 6;
+  string attributes_json = 7;      // 可选投影属性 JSON
+  string snippet = 8;
+  string namespace = 9;
+}
+
+message VectorSearchPbResponse {
+  repeated VectorHitPb hits = 1;
+  int32 total = 2;
+  string metric = 3;
+}
+
+message ClearVectorsPbRequest {
+  string class_path = 1;           // 空表示清空当前域内全部类的向量
+  string vector_attr = 2;          // 空表示清空目标类下全部向量属性
+}
+
+message ClearVectorsPbResponse {
+  int64 cleared_instances = 1;
+  int32 cleared_indexes = 2;
+}
+
+message ListPendingVectorsPbRequest {
+  string class_path = 1;
+  string vector_attr = 2;
+  repeated string text_attrs = 3;
+  int32 target_dims = 4;           // 可选：维度不等于 target_dims 也视为 pending
+  int32 limit = 5;
+  string after_id = 6;
+}
+
+message PendingVectorItemPb {
+  string id = 1;
+  string class_path = 2;
+  string text_fields_json = 3;
+}
+
+message ListPendingVectorsPbResponse {
+  repeated PendingVectorItemPb items = 1;
+  int64 pending_count = 2;
+  int64 total_count = 3;
+  string next_after_id = 4;
+}
+
+message FillVectorItemPb {
+  string id = 1;
+  repeated float vector = 2;
+  string extra_attrs_json = 3;     // 可选同时回填的标量属性（如 brief）
+}
+
+message BatchFillVectorsPbRequest {
+  string class_path = 1;
+  string vector_attr = 2;
+  string metric = 3;               // 可选度量提示
+  repeated FillVectorItemPb items = 4;
+}
+
+message BatchFillVectorsPbResponse {
+  int32 updated = 1;
+  int32 failed = 2;
+  repeated string errors = 3;
+}
+
+message GetRebuildStatePbRequest {}
+
+message VectorRebuildErrorPb {
+  string phase = 1;                // CLEAR | READ | EMBED | SAVE
+  string item_type = 2;            // KNOWLEDGE | EXAMPLE | SPLIT_EXAMPLE | ACTION | METRIC_VIEW | RESOURCE
+  string item_id = 3;
+  string reason = 4;
+}
+
+message VectorRebuildStatePb {
+  string domain_id = 1;
+  string base_url = 2;
+  string model_name = 3;
+  int32 dimensions = 4;
+  string metric = 5;
+  string status = 6;               // READY | PENDING | RUNNING | PAUSED | FAILED
+  bool cleared = 7;
+  VectorRebuildErrorPb error = 8;
+  int64 updated_unix_ms = 9;
+}
+
+// ============================================================================
+// OntologyService：核心 Schema / 实例 / 边 / 图查询（JSON 载荷 + 原生 float32 向量）
+// ============================================================================
+service OntologyService {
+  rpc UpsertClass(JsonPayloadRequest) returns (JsonPayloadResponse);
+  rpc GetClass(GetClassPbRequest) returns (JsonPayloadResponse);
+  rpc UpsertInstance(UpsertInstancePbRequest) returns (UpsertInstancePbResponse);
+  rpc GetInstance(GetInstancePbRequest) returns (InstancePb);
+  rpc DeleteInstance(DeleteInstancePbRequest) returns (DeleteInstancePbResponse);
+  rpc BatchWrite(JsonPayloadRequest) returns (JsonPayloadResponse);
+  rpc ExecuteQuery(JsonPayloadRequest) returns (JsonPayloadResponse);
+}
+
+message JsonPayloadRequest {
+  bytes json_body = 1;
+}
+
+message JsonPayloadResponse {
+  bytes json_body = 1;
+}
+
+message GetClassPbRequest {
+  string class_path = 1;
+}
+
+message UpsertInstancePbRequest {
+  string class_path = 1;
+  string id = 2;
+  bytes attributes_json = 3;
+  // 可选二进制 float32 向量字段覆盖（避免大向量走 JSON 文本）
+  map<string, FloatVectorPb> vector_attrs = 4;
+}
+
+message FloatVectorPb {
+  repeated float values = 1;
+}
+
+message UpsertInstancePbResponse {
+  string id = 1;
+  bool created = 2;
+  int32 version = 3;
+  string etag = 4;
+}
+
+message GetInstancePbRequest {
+  string class_path = 1;
+  string id = 2;
+}
+
+message InstancePb {
+  string id = 1;
+  string class_path = 2;
+  bytes attributes_json = 3;
+  int32 version = 4;
+  string etag = 5;
+}
+
+message DeleteInstancePbRequest {
+  string class_path = 1;
+  string id = 2;
+  bool cascade = 3;
+}
+
+message DeleteInstancePbResponse {
+  bool deleted = 1;
+}
+
+// ============================================================================
+// RelationalService：内嵌 SQLite 多库托管、参数化查询与交互式事务（v16.0.2）
+// ============================================================================
+service RelationalService {
+  rpc CreateDatabase(CreateDatabasePbRequest) returns (DatabaseInfoPb);
+  rpc ListDatabases(ListDatabasesPbRequest) returns (ListDatabasesPbResponse);
+  rpc GetDatabase(GetDatabasePbRequest) returns (DatabaseInfoPb);
+  rpc DropDatabase(DropDatabasePbRequest) returns (DropDatabasePbResponse);
+
+  rpc Query(SqlQueryPbRequest) returns (SqlQueryPbResponse);
+  rpc Exec(SqlExecPbRequest) returns (SqlExecPbResponse);
+  rpc BatchExec(SqlBatchExecPbRequest) returns (SqlBatchExecPbResponse);
+
+  rpc BeginTx(BeginTxPbRequest) returns (BeginTxPbResponse);
+  rpc CommitTx(CommitTxPbRequest) returns (CommitTxPbResponse);
+  rpc RollbackTx(RollbackTxPbRequest) returns (RollbackTxPbResponse);
+
+  // 数据库级只读凭证与视图/表前缀白名单访问控制（v16.0.3 REQ-SQL-05）
+  rpc CreateReadOnlyToken(CreateReadOnlyTokenPbRequest) returns (CreateReadOnlyTokenPbResponse);
+  rpc ListReadOnlyTokens(ListReadOnlyTokensPbRequest) returns (ListReadOnlyTokensPbResponse);
+  rpc RevokeReadOnlyToken(RevokeReadOnlyTokenPbRequest) returns (RevokeReadOnlyTokenPbResponse);
+}
+
+message CreateDatabasePbRequest {
+  string db_name = 1;
+  string description = 2;
+  bool if_not_exists = 3;
+}
+
+message ListDatabasesPbRequest {}
+
+message GetDatabasePbRequest {
+  string db_name = 1;
+}
+
+message DropDatabasePbRequest {
+  string db_name = 1;
+  bool if_exists = 2;
+}
+
+message DropDatabasePbResponse {
+  string db_name = 1;
+  bool dropped = 2;
+}
+
+message DatabaseInfoPb {
+  string db_name = 1;
+  string description = 2;
+  string sqlite_version = 3;
+  string journal_mode = 4;
+  int64 disk_bytes = 5;
+  int32 active_tx_count = 6;
+  int64 created_unix_ms = 7;
+  int64 last_active_unix_ms = 8;
+}
+
+message ListDatabasesPbResponse {
+  repeated DatabaseInfoPb databases = 1;
+  int32 total = 2;
+}
+
+message SqlValuePb {
+  oneof kind {
+    bool null_value = 1;
+    int64 int_value = 2;
+    double float_value = 3;
+    string text_value = 4;
+    bytes blob_value = 5;
+    bool bool_value = 6;
+  }
+}
+
+message SqlNamedParamPb {
+  string name = 1; // 为空表示位置参数（? 或 $1..$N），非空表示命名参数
+  SqlValuePb value = 2;
+}
+
+message SqlRowPb {
+  repeated SqlValuePb values = 1;
+}
+
+message SqlQueryPbRequest {
+  string db_name = 1;
+  string tx_id = 2; // 可选：非空则路由至对应交互式事务会话
+  string sql = 3;
+  repeated SqlNamedParamPb params = 4;
+  bool auto_create = 5; // 可选：库不存在时自动创建
+  string sql_access_token = 6; // 可选：数据库级只读凭证（也可通过 metadata x-oms-sql-token 传递）
+}
+
+message SqlQueryPbResponse {
+  repeated string columns = 1;
+  repeated SqlRowPb rows = 2;
+  int64 rows_affected = 3;
+  int64 last_insert_rowid = 4;
+}
+
+message SqlExecPbRequest {
+  string db_name = 1;
+  string tx_id = 2;
+  string sql = 3;
+  repeated SqlNamedParamPb params = 4;
+  bool auto_create = 5;
+}
+
+message SqlExecPbResponse {
+  int64 rows_affected = 1;
+  int64 last_insert_rowid = 2;
+}
+
+message SqlStatementPb {
+  string sql = 1;
+  repeated SqlNamedParamPb params = 2;
+}
+
+message SqlBatchExecPbRequest {
+  string db_name = 1;
+  string tx_id = 2;
+  repeated SqlStatementPb statements = 3;
+  bool atomic = 4;      // tx_id 为空时默认在单个 BEGIN IMMEDIATE 事务内原子执行
+  bool auto_create = 5;
+}
+
+message SqlBatchExecPbResponse {
+  repeated SqlExecPbResponse results = 1;
+  int64 total_rows_affected = 2;
+}
+
+message BeginTxPbRequest {
+  string db_name = 1;
+  string mode = 2;            // "READ_WRITE" (默认, BEGIN IMMEDIATE) | "READ_ONLY" (BEGIN DEFERRED on readPool)
+  int64 idle_timeout_ms = 3;  // 可选：默认 30000ms
+  int64 max_lifetime_ms = 4;  // 可选：默认 300000ms
+  bool auto_create = 5;
+  string sql_access_token = 6; // 可选：数据库级只读凭证（仅允许 READ_ONLY）
+}
+
+message BeginTxPbResponse {
+  string tx_id = 1;
+  string db_name = 2;
+  string mode = 3;
+  int64 expires_unix_ms = 4;
+}
+
+message CommitTxPbRequest {
+  string tx_id = 1;
+}
+
+message CommitTxPbResponse {
+  bool committed = 1;
+  int32 released_xact_locks = 2;
+}
+
+message RollbackTxPbRequest {
+  string tx_id = 1;
+}
+
+message RollbackTxPbResponse {
+  bool rolled_back = 1;
+  int32 released_xact_locks = 2;
+}
+
+message ReadOnlyGrantPb {
+  string grant_id = 1;
+  string db_name = 2;
+  repeated string allowed_views = 3;
+  repeated string allowed_table_prefixes = 4;
+  bool allow_schema_inspect = 5;
+  int64 expires_unix_ms = 6;
+  string description = 7;
+  int64 created_unix_ms = 8;
+}
+
+message CreateReadOnlyTokenPbRequest {
+  string db_name = 1;
+  repeated string allowed_views = 2;
+  repeated string allowed_table_prefixes = 3;
+  bool allow_schema_inspect = 4;
+  int64 expires_unix_ms = 5;
+  string description = 6;
+}
+
+message CreateReadOnlyTokenPbResponse {
+  string token = 1;
+  ReadOnlyGrantPb grant = 2;
+}
+
+message ListReadOnlyTokensPbRequest {
+  string db_name = 1; // 为空返回全部数据库的只读凭证
+}
+
+message ListReadOnlyTokensPbResponse {
+  repeated ReadOnlyGrantPb grants = 1;
+  int32 total = 2;
+}
+
+message RevokeReadOnlyTokenPbRequest {
+  string grant_id = 1;
+}
+
+message RevokeReadOnlyTokenPbResponse {
+  string grant_id = 1;
+  bool revoked = 2;
+}
+
+// ============================================================================
+// LockService：轻量级命名互斥锁、租约续期与事务绑定锁（v16.0.2）
+// ============================================================================
+service LockService {
+  rpc TryAcquire(TryAcquireLockPbRequest) returns (AcquireLockPbResponse);
+  rpc Acquire(AcquireLockPbRequest) returns (AcquireLockPbResponse);
+  rpc Renew(RenewLockPbRequest) returns (RenewLockPbResponse);
+  rpc Release(ReleaseLockPbRequest) returns (ReleaseLockPbResponse);
+  rpc AcquireXactLock(AcquireXactLockPbRequest) returns (AcquireLockPbResponse);
+  rpc ListLocks(ListLocksPbRequest) returns (ListLocksPbResponse);
+}
+
+message TryAcquireLockPbRequest {
+  string namespace = 1;
+  string key = 2;
+  string owner = 3;
+  int64 ttl_ms = 4;
+}
+
+message AcquireLockPbRequest {
+  string namespace = 1;
+  string key = 2;
+  string owner = 3;
+  int64 ttl_ms = 4;
+  int64 wait_timeout_ms = 5;
+}
+
+message AcquireXactLockPbRequest {
+  string tx_id = 1;
+  string namespace = 2;
+  string key = 3;
+  int64 wait_timeout_ms = 4;
+}
+
+message AcquireLockPbResponse {
+  bool acquired = 1;
+  string namespace = 2;
+  string key = 3;
+  string owner = 4;
+  uint64 fencing_token = 5;
+  int64 expires_unix_ms = 6;
+  string current_owner = 7;
+  int64 current_expires_unix_ms = 8;
+}
+
+message RenewLockPbRequest {
+  string namespace = 1;
+  string key = 2;
+  string owner = 3;
+  uint64 fencing_token = 4;
+  int64 ttl_ms = 5;
+}
+
+message RenewLockPbResponse {
+  bool renewed = 1;
+  uint64 fencing_token = 2;
+  int64 expires_unix_ms = 3;
+}
+
+message ReleaseLockPbRequest {
+  string namespace = 1;
+  string key = 2;
+  string owner = 3;
+  uint64 fencing_token = 4;
+}
+
+message ReleaseLockPbResponse {
+  bool released = 1;
+}
+
+message ListLocksPbRequest {
+  string namespace = 1; // 为空返回全部 namespace
+}
+
+message LockInfoPb {
+  string namespace = 1;
+  string key = 2;
+  string owner = 3;
+  uint64 fencing_token = 4;
+  int64 expires_unix_ms = 5;
+  string bound_tx_id = 6;
+  int32 waiter_count = 7;
+}
+
+message ListLocksPbResponse {
+  repeated LockInfoPb locks = 1;
+  int32 total = 2;
+}
