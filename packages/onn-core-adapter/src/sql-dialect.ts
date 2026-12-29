@@ -356,6 +356,20 @@ export function translatePgSqlToSqlite(
   sql = sql.replace(/\bstrpos\s*\(/gi, "instr(");
   sql = sql.replace(/\bDEFAULT\s+now\(\)/gi, "DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))");
   sql = sql.replace(/\bEXTRACT\s*\(\s*EPOCH\s+FROM\s+NOW\s*\(\s*\)\s*\)/gi, "unixepoch('now')");
+  sql = sql.replace(
+    /\bnow\s*\(\s*\)\s*([+-])\s*make_interval\s*\(\s*(secs?|seconds?|mins?|minutes?|hours?|days?)\s*=>\s*(\?\d+|\d+)\s*\)/gi,
+    (_m, sign: string, unitRaw: string, amount: string) => {
+      const u = unitRaw.toLowerCase();
+      const unit = u.startsWith("sec")
+        ? "seconds"
+        : u.startsWith("min")
+          ? "minutes"
+          : u.startsWith("hour")
+            ? "hours"
+            : "days";
+      return `strftime('%Y-%m-%dT%H:%M:%fZ','now','${sign}' || ${amount} || ' ${unit}')`;
+    },
+  );
   sql = sql.replace(/\bnow\(\)/gi, "strftime('%Y-%m-%dT%H:%M:%fZ','now')");
   sql = sql.replace(/([a-zA-Z0-9_.]+)\s+\?\s+'([^']+)'/g, "json_type($1, '$.$2') IS NOT NULL");
   sql = sql.replace(/~\s*'\^\[0-9\]\+\$'/g, "GLOB '[0-9]*'");

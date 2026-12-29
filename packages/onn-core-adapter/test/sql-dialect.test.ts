@@ -296,5 +296,25 @@ describe("translatePgSqlToSqlite", () => {
     if (colTextCast.kind === "sql") {
       expect(colTextCast.sql).toContain("CAST(last_sequence AS TEXT) AS sequence");
     }
+
+    const uploadExpiry = translatePgSqlToSqlite(
+      `INSERT INTO panel_operation_uploads (domain_id,id,owner_id,operation,name,mime,size,bytes,expires_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,NULL,now() + make_interval(mins => $8))`,
+      ["d1", "u1", "o1", { op: "upload" }, "a.csv", "text/csv", 12, 30],
+    );
+    expect(uploadExpiry.kind).toBe("sql");
+    if (uploadExpiry.kind === "sql") {
+      expect(uploadExpiry.sql).toContain("strftime('%Y-%m-%dT%H:%M:%fZ','now','+' || ?8 || ' minutes')");
+      expect(uploadExpiry.sql).not.toContain("=>");
+    }
+
+    const tokenExpiry = translatePgSqlToSqlite(
+      "INSERT INTO app_file_tokens (id, expires_at) VALUES($1, now()+make_interval(secs=>$2))",
+      ["t1", 60],
+    );
+    expect(tokenExpiry.kind).toBe("sql");
+    if (tokenExpiry.kind === "sql") {
+      expect(tokenExpiry.sql).toContain("strftime('%Y-%m-%dT%H:%M:%fZ','now','+' || ?2 || ' seconds')");
+    }
   });
 });
