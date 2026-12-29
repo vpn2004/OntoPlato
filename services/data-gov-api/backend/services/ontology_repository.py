@@ -10308,7 +10308,7 @@ class OntologyRepository:
         )
         await self.db.execute(
             statement.on_conflict_do_update(
-                constraint="uq_ontology_graph_layout_view",
+                index_elements=["ontology_id", "view_key"],
                 set_={
                     "project_id": project_id,
                     "node_positions": nodes,

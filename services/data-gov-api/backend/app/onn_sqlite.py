@@ -22,7 +22,7 @@ import uuid as _uuid
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from sqlalchemy import create_engine
+from sqlalchemy import BigInteger, create_engine
 from sqlalchemy.dialects.postgresql import ARRAY as PG_ARRAY
 from sqlalchemy.dialects.postgresql import CIDR as PG_CIDR
 from sqlalchemy.dialects.postgresql import INET as PG_INET
@@ -84,6 +84,12 @@ def register_sqlite_type_compilers() -> None:
     if _COMPILES_REGISTERED:
         return
     _COMPILES_REGISTERED = True
+
+    @compiles(BigInteger, "sqlite")
+    def _compile_bigint(element, compiler, **kw):  # noqa: ARG001
+        # SQLite INTEGER is already signed 64-bit, and ONLY `INTEGER PRIMARY KEY`
+        # aliases rowid for autoincrement (BIGINT PRIMARY KEY does NOT autoincrement).
+        return "INTEGER"
 
     @compiles(PG_JSONB, "sqlite")
     def _compile_jsonb(element, compiler, **kw):  # noqa: ARG001
@@ -384,8 +390,14 @@ class _OnnSyncCursor:
             self.rowcount = 0
             self._rows = []
             return self
-        if "pg_advisory_" in low or "pg_try_advisory_" in low or "pg_get_serial_sequence(" in low or low.startswith("select setval("):
-            # Map PG advisory locks and serial sequence syncs to clean no-op scalar results on SQLite
+        if (
+            "pg_advisory_" in low
+            or "pg_try_advisory_" in low
+            or "pg_get_serial_sequence(" in low
+            or low.startswith("select setval(")
+            or low.startswith("select set_config(")
+        ):
+            # Map PG advisory locks, session set_config, and serial sequence syncs to clean no-op scalar results on SQLite
             self.description = [("ok", None, None, None, None, None, None)]
             self._rows = [(1,)]
             self.rowcount = 1

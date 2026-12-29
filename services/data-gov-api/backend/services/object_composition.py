@@ -827,7 +827,7 @@ async def _composition(db, payload, conversation, *, preview):
                         node_positions={"union": plan},
                         viewport={},
                     )
-                    .on_conflict_do_nothing(constraint="uq_ontology_graph_layout_view")
+                    .on_conflict_do_nothing(index_elements=["ontology_id", "view_key"])
                     .returning(OntologyGraphLayout.id)
                 )
                 if created is None:

@@ -7,7 +7,7 @@ import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from sqlalchemy import Column, Integer, String, select, text
+from sqlalchemy import BigInteger, Column, Integer, String, select, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import declarative_base
 
@@ -50,7 +50,7 @@ def test_sqlalchemy_jsonb_array_and_async_roundtrip():
 
     class SampleProject(LocalBase):
         __tablename__ = "sample_projects"
-        id = Column(Integer, primary_key=True, autoincrement=True)
+        id = Column(BigInteger, primary_key=True, autoincrement=True)
         name = Column(String(64), nullable=False)
         config = Column(JSONB, nullable=True)
         tags = Column(ARRAY(String), nullable=True)
@@ -142,6 +142,8 @@ def test_sqlalchemy_jsonb_array_and_async_roundtrip():
                     assert row.tags == ["a", "b"]
                     now_val = (await conn.execute(text("SELECT NOW()"))).scalar()
                     assert now_val is not None
+                    cfg_val = (await conn.execute(text("SELECT set_config('statement_timeout', '5000', true)"))).scalar()
+                    assert cfg_val == 1
             finally:
                 await async_engine.dispose()
 
