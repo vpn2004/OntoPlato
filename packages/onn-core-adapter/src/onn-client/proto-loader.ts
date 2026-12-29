@@ -11,6 +11,8 @@ export interface LoadedOnnProto {
   OntologyService: grpc.ServiceClientConstructor;
   RelationalService: grpc.ServiceClientConstructor;
   LockService: grpc.ServiceClientConstructor;
+  SandboxService: grpc.ServiceClientConstructor;
+  BlobService: grpc.ServiceClientConstructor;
 }
 
 let cachedProto: LoadedOnnProto | null = null;
@@ -18,7 +20,7 @@ let cachedProto: LoadedOnnProto | null = null;
 function resolveDefaultProtoPath(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    path.resolve(here, "../../proto/onn/v1/onn.proto"), // Self-contained proto bundled inside @ontomato/onn-core-adapter
+    path.resolve(here, "../../proto/onn/v1/onn.proto"), // self-contained inside @ontomato/onn-core-adapter
     path.resolve(here, "../proto/onn/v1/onn.proto"),
     path.resolve(here, "../../../proto/onn/v1/onn.proto"),
     path.resolve(here, "../../../../proto/onn/v1/onn.proto"),
@@ -55,6 +57,8 @@ export function loadOnnProto(customPath?: string): LoadedOnnProto {
     OntologyService: v1.OntologyService,
     RelationalService: v1.RelationalService,
     LockService: v1.LockService,
+    SandboxService: v1.SandboxService,
+    BlobService: v1.BlobService,
   };
   if (!customPath) {
     cachedProto = loaded;

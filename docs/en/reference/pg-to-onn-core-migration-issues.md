@@ -9,6 +9,7 @@ Run after every upstream merge or database query change:
 ```bash
 pnpm --filter @ontomato/onn-core-adapter test
 ./mvnw -B -ntp -pl packages/data-engine-core -Dtest=OnnSqlDialectTest,OnnCoreSqliteDataSourceTest,ErrorTextTest,EpistemeRoutingAdapterTest,OntologyModelServiceImplTest test
+./mvnw -B -ntp -pl packages/data-adapters/onn-core -am -DfailIfNoTests=false -Dtest='OnnCore*Test,!OnnCore*LiveTest' test
 pnpm --filter @ontomato/workbench-server test -- src/services/app-builder/__tests__/publish-form.test.ts src/services/admin/__tests__/platform-event-consumer.test.ts
 node --test scripts/legacy-deploy-names.node-test.mjs scripts/repo-layout.node-test.mjs apps/agent-runtime/build.node-test.mjs
 pnpm build:skills && pnpm check:skills

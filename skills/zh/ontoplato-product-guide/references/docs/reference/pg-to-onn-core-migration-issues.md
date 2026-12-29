@@ -129,6 +129,16 @@ pnpm build:skills && pnpm check:skills
 - **涉及文件**：`OnnSqlDialect.java`、`OnnCoreSqliteDataSource.java`、`OnnCoreSqliteJdbcDriver.java`、`EpistemeSchema.java`、`AdminServiceImpl.java`、`KnowledgeDao.java`、`VectorRebuildStateDao.java`、`DomainConfigImportService.java`、`packages/onn-core-adapter/*`、`platform-event-cursor.ts`、`deploy/docker-compose.{zero-pg,onn-core}.yml`。
 - **防回归守卫**：`pnpm --filter @ontomato/onn-core-adapter test`（13/13）+ `OnnSqlDialectTest`/`OnnCoreSqliteDataSourceTest`/`ErrorTextTest`/`EpistemeRoutingAdapterTest`/`OntologyModelServiceImplTest`（104/104）+ `platform-event-consumer.test.ts` + `legacy-deploy-names.node-test.mjs` + `apps/agent-runtime/build.node-test.mjs` + `pnpm check:skills`（38 skills / 141 pairs）。
 
+### [2026-12-29] 合并上游 `v5.0.0-rc.50`（`4260745c7`）并接入 `ONN-Core v17.1.1` 原生超越能力（归类：SQL / ONN / SDK）
+- **现象与升级内容**：
+  1. `v5.0.0-rc.50`（`#728`）在致知（Episteme）媒体 HTTP `Range` 按需流式预览中新增了 PostgreSQL 切片语法 `SELECT substring(bytes FROM ? FOR ?)` 与 `SELECT octet_length(bytes)`；SQLite 不支持 `FROM ? FOR ?` 语法。
+  2. `ONN-Core v17.1.1`（`69df796`）已完成全量 16 项加固与只读 POST 路由隔离修复，原生支持图管道 `path_mode: "walk"`（同类自关联）、1 步服务端流式聚合（`streaming_dfs`，彻底破除 `4,999` 中间行上限与两步 `/temp01` 折中）、CoW 毫秒级动作沙箱（`SandboxService`）、流式 CAS 媒体服务（`BlobService` + `HTTP 206 Range`）及 8 个内置 SQLite PG 标量函数（含 `octet_length`）。
+- **修复与增强**：
+  - `OnnSqlDialect.java` 新增 `substring(expr FROM start FOR len) -> substr(expr, start, len)` 与 `substring(expr FROM start) -> substr(expr, start)` 翻译规则。
+  - 将 `packages/onn-core-adapter` 内嵌 TS gRPC 客户端与 `proto/onn/v1/onn.proto` 同步升级至 `v17.1.1`（覆盖全部 8 个 gRPC 服务含 `SandboxService` / `BlobService`）。
+  - 升级 `packages/data-adapters/onn-core`（`OnnCoreCapabilities`、`OnnCoreGraphCompiler`、`OnnCoreAdapter`、`OnnCoreHttpClient`、`OnnCoreQueryPlan`）：基于 `/api/v1/system/capabilities` 的 `v17_capabilities` 自动协商启用 `path_mode: "walk"` 与 1 步流式图聚合下推（直接调用 `POST /api/v1/query/pipeline`，同时向后兼容 `v16.0.1`），并补齐 CoW 动作沙箱 HTTP 原语。
+- **防回归守卫**：`data-adapter-onn-core` 全量单测（164/164）+ `@ontomato/onn-core-adapter`（14/14，含 `v17.1.1` 8 服务 proto 加载守卫）+ `OnnSqlDialectTest`（含 `substring FROM..FOR` 用例）+ `pnpm check:skills`（38 skills / 141 pairs）。
+
 > 后续遇到新问题时，按以下模板追加，并视情况补充到 `packages/onn-core-adapter/test/sqlite-compat-guard.test.ts` 或对应单测中：
 >
 > ```markdown

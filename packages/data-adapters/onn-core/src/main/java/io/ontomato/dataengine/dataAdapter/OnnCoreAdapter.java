@@ -201,8 +201,33 @@ public final class OnnCoreAdapter implements DataAdapter, ConditionalObjectWrite
         OnnCoreCapabilities negotiated = OnnCoreMetadataCache.capabilities(measured, generated);
         timing.add("capabilities", stageStart);
         stageStart = System.nanoTime();
-        OnnCoreGraphCompiler plan = new OnnCoreGraphCompiler(dsl, schema, mapping, negotiated.pushdown(), timing, negotiated.edgeAggregateOperators());
+        OnnCoreGraphCompiler plan = new OnnCoreGraphCompiler(dsl, schema, mapping, negotiated.pushdown(), timing,
+            negotiated.edgeAggregateOperators(), negotiated.v17GraphWalkMode(), negotiated.v17GraphAggregatePushdown());
         timing.add("compile", stageStart);
+        if (plan.hasV17StreamAggregate()) {
+            JSONObject v17Query = plan.v17StreamAggregatePipeline();
+            generated.add("POST /api/v1/query/pipeline " + v17Query.toJSONString());
+            long remoteStart = System.nanoTime();
+            JSONObject response = measured.pipelineRaw(v17Query);
+            double remoteMs = elapsed(remoteStart);
+            stageStart = System.nanoTime();
+            OnnCoreMetadataCache.validate(measured, schema, generated);
+            timing.add("schemaValidate", stageStart);
+            JSONObject aggObj = response.getJSONObject("aggregate");
+            JSONArray rows = aggObj == null || aggObj.getJSONArray("rows") == null
+                ? new JSONArray() : aggObj.getJSONArray("rows");
+            JSONObject evidence = JSONObject.of("backend", "onn-core", "view", "BASE", "source", client.baseUrl(),
+                "schemaFingerprint", schema.fingerprint, "backendCommit", negotiated.commit(),
+                "evaluation", "v17-streaming-dfs-aggregate", "snapshotConsistent", true,
+                "queryPushdown", true, "relationshipPushdown", true, "aggregatePushdown", true,
+                "residualEvaluation", false, "complete", true,
+                "executionMode", aggObj == null ? "streaming_dfs" : aggObj.getString("execution_mode"),
+                "totalGroups", aggObj == null ? rows.size() : aggObj.getIntValue("total_groups", rows.size()),
+                "timingMs", JSONObject.of("remote", remoteMs, "total", elapsed(started)));
+            evidence.put("timingPhasesMs", timing.phases());
+            evidence.put("workCounters", timing.counters());
+            return encoded(rows, generated, evidence);
+        }
         if (!negotiated.bindingReads()) throw new UnsupportedOperationException("ONN graph queries require enabled v1 pipeline bindings and v2 materialized binding pagination");
         if (plan.requiresEdgeAttributes() && !negotiated.edgeAttributeQuery())
             throw new UnsupportedOperationException("ONN edge attributes require enabled edge_attribute_query v1 capability");

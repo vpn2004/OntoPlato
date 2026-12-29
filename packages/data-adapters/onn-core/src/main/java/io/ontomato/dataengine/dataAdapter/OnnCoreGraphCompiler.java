@@ -20,6 +20,7 @@ final class OnnCoreGraphCompiler {
     private final boolean extended;
     private boolean exactFilters = true;
     private final OnnCoreAggregatePlan aggregatePlan;
+    private final JSONObject v17StreamAggregatePipeline;
     private final OnnCoreTiming timing;
     record Window(int offset, int count) { int needed() { return offset + count; } }
     private final Window window;
@@ -49,6 +50,10 @@ final class OnnCoreGraphCompiler {
     }
     OnnCoreGraphCompiler(JSONObject original, OnnCoreSchema schema, Map<String, Object> mapping, boolean extended,
             OnnCoreTiming timing, Set<String> edgeAggregateOperators) {
+        this(original, schema, mapping, extended, timing, edgeAggregateOperators, false, false);
+    }
+    OnnCoreGraphCompiler(JSONObject original, OnnCoreSchema schema, Map<String, Object> mapping, boolean extended,
+            OnnCoreTiming timing, Set<String> edgeAggregateOperators, boolean v17WalkMode, boolean v17StreamAggregate) {
         this.schema = schema;
         this.extended = extended;
         this.timing = timing;
@@ -73,8 +78,8 @@ final class OnnCoreGraphCompiler {
             if (variable == null || !variable.matches("[A-Za-z_][A-Za-z0-9_]{0,63}")) fail("invalid graph variable");
             schema.requireClass(cls);
             if (objects.put(idx, object) != null || classes.put(variable, cls) != null) fail("duplicate graph object index or variable");
-            // ONN SIMPLE excludes repeated class+id; ordinary DSL joins do not. Never silently lose such rows.
-            if (!seenClasses.add(cls)) fail("repeated classes require walk semantics unavailable in ONN bindings");
+            // ONN SIMPLE excludes repeated class+id; ONN v17 WALK preserves relational join multiplicity.
+            if (!v17WalkMode && !seenClasses.add(cls)) fail("repeated classes require walk semantics unavailable in ONN bindings");
         }
         List<Link> pending = new ArrayList<>();
         for (Object raw : links) {
@@ -117,10 +122,13 @@ final class OnnCoreGraphCompiler {
             if (!progress) fail("disconnected or cyclic relationship pattern");
         }
         pipeline = JSONObject.of("steps", steps);
+        if (v17WalkMode) pipeline.put("path_mode", "walk");
         window = eligibleWindow(step.getJSONObject("output"), pattern, steps);
         if (pattern.getJSONObject("conditions") != null && !pattern.getJSONObject("conditions").isEmpty()) exactFilters = false;
         aggregatePlan = extended && exactFilters && (edgeRelations.isEmpty() || !edgeAggregateOperators.isEmpty())
             ? OnnCoreAggregatePlan.compile(original, schema, classes, edgeRelations, edgeAggregateOperators) : null;
+        v17StreamAggregatePipeline = v17StreamAggregate && exactFilters
+            ? compileV17StreamAggregate(step.getJSONObject("output")) : null;
 
         // Qualify every field into a collision-free logical binding column. All final filtering,
         // aggregates (including path multiplicity), grouping, sorting and windows remain local.
@@ -228,8 +236,131 @@ final class OnnCoreGraphCompiler {
         return query;
     }
     boolean nativeAggregate() { return aggregatePlan != null; }
+    boolean hasV17StreamAggregate() { return v17StreamAggregatePipeline != null; }
+    JSONObject v17StreamAggregatePipeline() { return JSON.parseObject(v17StreamAggregatePipeline.toJSONString()); }
     JSONObject aggregatePipeline() {
         JSONObject query = nativePipeline(); query.put("return", aggregatePlan.returns); return query;
+    }
+
+    private JSONObject compileV17StreamAggregate(JSONObject output) {
+        if (output == null) return null;
+        JSONObject grouping = output.getJSONObject("group_by");
+        if (grouping != null && grouping.getJSONArray("having") != null && !grouping.getJSONArray("having").isEmpty()) {
+            return null;
+        }
+        JSONArray fields = output.getJSONArray("fields");
+        if (fields == null || fields.isEmpty()) return null;
+        JSONArray groupByIn = grouping == null ? null : grouping.getJSONArray("fields");
+        boolean hasAggregate = groupByIn != null && !groupByIn.isEmpty();
+        JSONArray groupByOut = new JSONArray();
+        JSONArray metricsOut = new JSONArray();
+        Map<String, String> sortKeyToAlias = new HashMap<>();
+        Set<String> outputAliases = new HashSet<>();
+        Set<String> declaredGroupKeys = new HashSet<>();
+        if (groupByIn != null) {
+            for (Object raw : groupByIn) {
+                JSONObject g = JSONObject.from(raw);
+                if (g == null) return null;
+                String v = g.getString("variable"), f = g.getString("field");
+                if (v == null || f == null || (!classes.containsKey(v) && !edgeRelations.containsKey(v))) return null;
+                declaredGroupKeys.add(v + "\u0000" + f);
+            }
+        }
+        Set<String> supportedFns = Set.of("count", "sum", "avg", "min", "max");
+        for (Object raw : fields) {
+            JSONObject f = JSONObject.from(raw);
+            if (f == null || f.containsKey("expr")) return null;
+            String fn = f.getString("function");
+            String variable = f.getString("variable");
+            String fieldName = f.getString("field");
+            String alias = f.getString("as");
+            if (alias == null || alias.isBlank()) alias = fieldName;
+            if (alias == null || alias.isBlank()) return null;
+            outputAliases.add(alias);
+            if (fn != null && !fn.isBlank()) {
+                hasAggregate = true;
+                String normalizedFn = fn.trim().toLowerCase(Locale.ROOT);
+                if (!supportedFns.contains(normalizedFn)) return null;
+                boolean distinct = Boolean.TRUE.equals(f.get("distinct"));
+                JSONObject metric = JSONObject.of("fn", normalizedFn, "as", alias);
+                if (variable != null && !variable.isBlank()) {
+                    if (!classes.containsKey(variable) && !edgeRelations.containsKey(variable)) return null;
+                    metric.put("step", variable);
+                    if (fieldName != null && !fieldName.isBlank()) {
+                        String src = resolveSourceField(variable, fieldName);
+                        if (src == null) return null;
+                        metric.put("field", src);
+                    }
+                } else if (!"count".equals(normalizedFn)) {
+                    return null;
+                }
+                if (distinct) metric.put("distinct", true);
+                metricsOut.add(metric);
+                sortKeyToAlias.put(sortSignature(variable, fieldName, normalizedFn, distinct), alias);
+            } else {
+                if (variable == null || fieldName == null || (!classes.containsKey(variable) && !edgeRelations.containsKey(variable))) {
+                    return null;
+                }
+                if (!declaredGroupKeys.isEmpty() && !declaredGroupKeys.contains(variable + "\u0000" + fieldName)) {
+                    return null;
+                }
+                String src = resolveSourceField(variable, fieldName);
+                if (src == null) return null;
+                groupByOut.add(JSONObject.of("step", variable, "field", src, "as", alias));
+                sortKeyToAlias.put(sortSignature(variable, fieldName, "", false), alias);
+            }
+        }
+        if (!hasAggregate || metricsOut.isEmpty()) return null;
+
+        JSONObject aggregate = new JSONObject();
+        if (!groupByOut.isEmpty()) aggregate.put("group_by", groupByOut);
+        aggregate.put("metrics", metricsOut);
+
+        JSONObject sorting = output.getJSONObject("sort");
+        JSONArray sortIn = sorting == null ? null : sorting.getJSONArray("fields");
+        if (sortIn != null && !sortIn.isEmpty()) {
+            JSONArray orderBy = new JSONArray();
+            for (Object raw : sortIn) {
+                JSONObject s = JSONObject.from(raw);
+                if (s == null) return null;
+                String sVar = s.getString("variable");
+                String sField = s.getString("field");
+                String sFn = s.getString("function");
+                boolean sDist = Boolean.TRUE.equals(s.get("distinct"));
+                String normFn = sFn == null ? "" : sFn.trim().toLowerCase(Locale.ROOT);
+                String targetAlias = sortKeyToAlias.get(sortSignature(sVar, sField, normFn, sDist));
+                if (targetAlias == null && sField != null && outputAliases.contains(sField)) {
+                    targetAlias = sField;
+                }
+                if (targetAlias == null) return null;
+                String dir = "desc".equalsIgnoreCase(s.getString("order")) || "desc".equalsIgnoreCase(s.getString("dir")) ? "desc" : "asc";
+                orderBy.add(JSONObject.of("field", targetAlias, "dir", dir));
+            }
+            aggregate.put("order_by", orderBy);
+        }
+
+        JSONObject limit = output.getJSONObject("limit");
+        int offset = limit == null ? 0 : limit.getIntValue("offset", 0);
+        int count = limit == null ? 100 : limit.getIntValue("count", 100);
+        if (offset < 0 || count < 0 || count > OnnCoreDslCompiler.MAX_ROWS) return null;
+        aggregate.put("offset", offset);
+        aggregate.put("limit", count);
+
+        JSONObject query = nativePipeline();
+        query.put("path_mode", "walk");
+        query.put("aggregate", aggregate);
+        return query;
+    }
+
+    private String resolveSourceField(String variable, String fieldName) {
+        if ("id".equals(fieldName)) return "id";
+        if (classes.containsKey(variable)) return schema.sourceField(classes.get(variable), fieldName);
+        if (edgeRelations.containsKey(variable)) return schema.relationSourceField(edgeRelations.get(variable), fieldName);
+        return null;
+    }
+
+    private static String sortSignature(String variable, String field, String fn, boolean distinct) {
+        return (variable == null ? "" : variable) + "\u0000" + (field == null ? "" : field) + "\u0000" + fn + "\u0000" + distinct;
     }
     JSONArray evaluateAggregate(OnnCoreSnapshotReader.Result result) { return aggregatePlan.evaluate(result); }
     Map<String, String> bindings() { return Collections.unmodifiableMap(classes); }

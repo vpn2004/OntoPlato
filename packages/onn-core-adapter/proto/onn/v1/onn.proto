@@ -96,6 +96,13 @@ service VectorService {
   rpc SetRebuildState(VectorRebuildStatePb) returns (VectorRebuildStatePb);
 }
 
+// v17.0.2 (REQ-HYB-01): 图拓扑预剪枝过滤条件
+message GraphScopeFilterPb {
+  repeated string candidate_ids = 1;
+  bytes inline_pipeline_json = 2;
+  string target_step_variable = 3;
+}
+
 message VectorSearchPbRequest {
   string class_path = 1;
   string vector_attr = 2;
@@ -113,6 +120,12 @@ message VectorSearchPbRequest {
   repeated string select_attrs = 14;
   string namespace = 15;
   bool evaluate_recall = 16;
+  // v17.0.2 (REQ-HYB-01 / REQ-HYB-03): 纯增量追加字段 17..21
+  GraphScopeFilterPb graph_scope = 17;
+  string hybrid_keyword_query = 18;
+  double hybrid_rrf_k = 19;
+  repeated string hybrid_fields = 20;
+  double hybrid_keyword_weight = 21;
 }
 
 message MultiVectorTargetPb {
@@ -123,6 +136,8 @@ message MultiVectorTargetPb {
   string where_logic_json = 5;
   repeated string select_attrs = 6;
   double boost = 7;                // 可选权重（默认 1.0）
+  GraphScopeFilterPb graph_scope = 8;
+  repeated string hybrid_fields = 9;
 }
 
 message MultiVectorSearchPbRequest {
@@ -136,6 +151,9 @@ message MultiVectorSearchPbRequest {
   bool has_max_distance = 8;
   double max_distance = 9;
   repeated MultiVectorTargetPb targets = 10;
+  string hybrid_keyword_query = 11;
+  double hybrid_rrf_k = 12;
+  double hybrid_keyword_weight = 13;
 }
 
 message VectorHitPb {
@@ -239,6 +257,30 @@ service OntologyService {
   rpc DeleteInstance(DeleteInstancePbRequest) returns (DeleteInstancePbResponse);
   rpc BatchWrite(JsonPayloadRequest) returns (JsonPayloadResponse);
   rpc ExecuteQuery(JsonPayloadRequest) returns (JsonPayloadResponse);
+  // v17.0.1: 关系边增删改（支持在动作沙箱内透明读写）
+  rpc UpsertEdge(UpsertEdgePbRequest) returns (UpsertEdgePbResponse);
+  rpc DeleteEdge(DeleteEdgePbRequest) returns (DeleteEdgePbResponse);
+  // v17.0.2 (REQ-GRAPH-02 / REQ-GRAPH-03): 本体多态接口管理与上下游影响域闭包
+  rpc UpsertInterface(JsonPayloadRequest) returns (JsonPayloadResponse);
+  rpc GetInterface(GetInterfacePbRequest) returns (JsonPayloadResponse);
+  rpc ListInterfaces(ListInterfacesPbRequest) returns (JsonPayloadResponse);
+  rpc DeleteInterface(DeleteInterfacePbRequest) returns (DeleteInterfacePbResponse);
+  rpc ImpactClosure(JsonPayloadRequest) returns (JsonPayloadResponse);
+}
+
+message GetInterfacePbRequest {
+  string interface_path = 1;
+}
+
+message ListInterfacesPbRequest {}
+
+message DeleteInterfacePbRequest {
+  string interface_path = 1;
+  bool force = 2;
+}
+
+message DeleteInterfacePbResponse {
+  bool deleted = 1;
 }
 
 message JsonPayloadRequest {
@@ -292,6 +334,27 @@ message DeleteInstancePbRequest {
 }
 
 message DeleteInstancePbResponse {
+  bool deleted = 1;
+}
+
+message UpsertEdgePbRequest {
+  string relation_path = 1;
+  string from_id = 2;
+  string to_id = 3;
+  bytes attributes_json = 4;
+}
+
+message UpsertEdgePbResponse {
+  bool ok = 1;
+}
+
+message DeleteEdgePbRequest {
+  string relation_path = 1;
+  string from_id = 2;
+  string to_id = 3;
+}
+
+message DeleteEdgePbResponse {
   bool deleted = 1;
 }
 
@@ -587,4 +650,149 @@ message LockInfoPb {
 message ListLocksPbResponse {
   repeated LockInfoPb locks = 1;
   int32 total = 2;
+}
+
+// ============================================================================
+// SandboxService：写时复制（CoW）毫秒级动作沙箱（v17.0.1 REQ-SBX-01 ~ 04）
+// ============================================================================
+service SandboxService {
+  rpc CreateSandbox(CreateSandboxPbRequest) returns (SandboxInfoPb);
+  rpc GetSandbox(GetSandboxPbRequest) returns (SandboxInfoPb);
+  rpc ListSandboxes(ListSandboxesPbRequest) returns (ListSandboxesPbResponse);
+  rpc DiffSandbox(DiffSandboxPbRequest) returns (DiffSandboxPbResponse);
+  rpc CommitSandbox(CommitSandboxPbRequest) returns (CommitSandboxPbResponse);
+  rpc DiscardSandbox(DiscardSandboxPbRequest) returns (DiscardSandboxPbResponse);
+}
+
+message CreateSandboxPbRequest {
+  string description = 1;
+  int64 ttl_ms = 2;
+}
+
+message SandboxInfoPb {
+  string sandbox_id = 1;
+  string domain_id = 2;
+  string base_etag = 3;
+  string status = 4;
+  int64 created_unix_ms = 5;
+  int64 expires_unix_ms = 6;
+  int32 mutated_instances = 7;
+  int32 mutated_edges = 8;
+  string description = 9;
+}
+
+message GetSandboxPbRequest {
+  string sandbox_id = 1;
+}
+
+message ListSandboxesPbRequest {}
+
+message ListSandboxesPbResponse {
+  repeated SandboxInfoPb sandboxes = 1;
+  int32 total = 2;
+}
+
+message DiffSandboxPbRequest {
+  string sandbox_id = 1;
+}
+
+message DiffSandboxPbResponse {
+  bytes diff_json = 1;
+  bool has_conflicts = 2;
+}
+
+message CommitSandboxPbRequest {
+  string sandbox_id = 1;
+  string conflict_policy = 2;
+  string idempotency_key = 3;
+}
+
+message CommitSandboxPbResponse {
+  bool committed = 1;
+  string new_domain_etag = 2;
+  bytes conflicts_json = 3;
+  int32 merged_objects = 4;
+  int32 merged_edges = 5;
+}
+
+message DiscardSandboxPbRequest {
+  string sandbox_id = 1;
+}
+
+message DiscardSandboxPbResponse {
+  bool discarded = 1;
+}
+
+// ============================================================================
+// BlobService：按域隔离流式内容寻址媒体存储（v17.0.3 REQ-BLOB-01 ~ 03）
+// ============================================================================
+service BlobService {
+  rpc PutBlob(stream PutBlobChunkPb) returns (BlobMetadataPb);
+  rpc GetBlob(GetBlobPbRequest) returns (stream BlobChunkPb);
+  rpc StatBlob(StatBlobPbRequest) returns (BlobMetadataPb);
+  rpc PinBlob(PinBlobPbRequest) returns (PinBlobPbResponse);
+  rpc UnpinBlob(UnpinBlobPbRequest) returns (UnpinBlobPbResponse);
+  rpc SignBlobUrl(SignBlobUrlPbRequest) returns (SignBlobUrlPbResponse);
+}
+
+message PutBlobChunkPb {
+  string filename = 1;
+  string media_type = 2;
+  string pin_ref = 3;
+  bytes data = 4;
+  string expected_sha256 = 5;
+}
+
+message BlobMetadataPb {
+  string sha256 = 1;
+  int64 size_bytes = 2;
+  string media_type = 3;
+  int32 pin_count = 4;
+  int64 created_unix_ms = 5;
+  string filename = 6;
+  bool deduplicated = 7;
+}
+
+message GetBlobPbRequest {
+  string sha256 = 1;
+  int64 offset = 2;
+  int64 length = 3;
+}
+
+message BlobChunkPb {
+  bytes data = 1;
+}
+
+message StatBlobPbRequest {
+  string sha256 = 1;
+}
+
+message PinBlobPbRequest {
+  string sha256 = 1;
+  string pin_ref = 2;
+}
+
+message PinBlobPbResponse {
+  int32 pin_count = 1;
+}
+
+message UnpinBlobPbRequest {
+  string sha256 = 1;
+  string pin_ref = 2;
+}
+
+message UnpinBlobPbResponse {
+  int32 pin_count = 1;
+}
+
+message SignBlobUrlPbRequest {
+  string sha256 = 1;
+  int64 ttl_seconds = 2;
+  string disposition_filename = 3;
+}
+
+message SignBlobUrlPbResponse {
+  string relative_url = 1;
+  int64 expires_unix_ms = 2;
+  string token = 3;
 }

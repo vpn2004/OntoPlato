@@ -206,4 +206,33 @@ class OnnCoreGraphCompilerTest {
         pattern(query).getJSONArray("relationship").getJSONObject(0).put("edge_as", "b");
         assertThrows(UnsupportedOperationException.class, () -> compile(query));
     }
+
+    @Test void compilesV17WalkModeAndSingleStepStreamingGraphAggregate() {
+        var schema = new OnnCoreSchema(schemaWire());
+        JSONObject q = query();
+        JSONObject groupField = field("a", "name", "a_name");
+        JSONObject cntField = field("b", "id", "b_cnt");
+        cntField.put("function", "count");
+        cntField.put("distinct", true);
+        JSONObject output = step(q).getJSONObject("output");
+        output.put("fields", JSONArray.of(groupField, cntField));
+        output.put("group_by", JSONObject.of("fields", JSONArray.of(JSONObject.of("variable", "a", "field", "name"))));
+        output.put("sort", JSONObject.of("fields", JSONArray.of(JSONObject.of("variable", "b", "field", "id", "function", "count", "distinct", true, "order", "desc"))));
+        output.put("limit", JSONObject.of("offset", 0, "count", 25));
+
+        OnnCoreGraphCompiler v17Plan = new OnnCoreGraphCompiler(q, schema, schema.ontology(), true,
+            new OnnCoreTiming(), Set.of(), true, true);
+        assertTrue(v17Plan.hasV17StreamAggregate());
+        JSONObject wire = v17Plan.v17StreamAggregatePipeline();
+        assertEquals("walk", wire.getString("path_mode"));
+        JSONObject agg = wire.getJSONObject("aggregate");
+        assertEquals("a", agg.getJSONArray("group_by").getJSONObject(0).getString("step"));
+        assertEquals("a_name", agg.getJSONArray("group_by").getJSONObject(0).getString("as"));
+        assertEquals("count", agg.getJSONArray("metrics").getJSONObject(0).getString("fn"));
+        assertEquals(true, agg.getJSONArray("metrics").getJSONObject(0).getBoolean("distinct"));
+        assertEquals("b_cnt", agg.getJSONArray("metrics").getJSONObject(0).getString("as"));
+        assertEquals("b_cnt", agg.getJSONArray("order_by").getJSONObject(0).getString("field"));
+        assertEquals("desc", agg.getJSONArray("order_by").getJSONObject(0).getString("dir"));
+        assertEquals(25, agg.getIntValue("limit"));
+    }
 }

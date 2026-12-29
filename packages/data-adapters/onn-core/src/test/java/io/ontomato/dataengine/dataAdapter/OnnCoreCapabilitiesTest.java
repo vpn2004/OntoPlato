@@ -106,4 +106,24 @@ class OnnCoreCapabilitiesTest {
         wire.getJSONArray("features").getJSONObject(7).put("enabled", false);
         assertTrue(OnnCoreCapabilities.parse(wire).edgeAggregateOperators().isEmpty());
     }
+
+    @Test void negotiatesV17CapabilitiesWithoutBreakingV16Manifests() {
+        OnnCoreCapabilities v16 = OnnCoreCapabilities.parse(manifest());
+        assertFalse(v16.v17GraphAggregatePushdown());
+        assertFalse(v16.v17GraphWalkMode());
+        assertFalse(v16.v17ActionSandboxCow());
+        assertEquals(0, v16.v17VarHopMax());
+
+        JSONObject v17Wire = manifest();
+        v17Wire.put("v17_capabilities", JSONObject.of(
+            "graph_aggregate_pushdown", true,
+            "graph_walk_mode", true,
+            "action_sandbox_cow", true,
+            "variable_length_hops_max", 16));
+        OnnCoreCapabilities v17 = OnnCoreCapabilities.parse(v17Wire);
+        assertTrue(v17.v17GraphAggregatePushdown());
+        assertTrue(v17.v17GraphWalkMode());
+        assertTrue(v17.v17ActionSandboxCow());
+        assertEquals(16, v17.v17VarHopMax());
+    }
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { loadOnnProto } from "../src/onn-client/proto-loader.js";
 import {
   OnnPgPool,
   type LockLeaseLike,
@@ -160,5 +161,17 @@ describe("OnnPgPool", () => {
     owner1.release();
     owner2.release();
     await pool.end();
+  });
+
+  it("loads bundled ONN-Core v17.1.1 proto including SandboxService and BlobService", () => {
+    const proto = loadOnnProto();
+    expect(proto.SystemService).toBeDefined();
+    expect(proto.NamespaceService).toBeDefined();
+    expect(proto.VectorService).toBeDefined();
+    expect(proto.OntologyService).toBeDefined();
+    expect(proto.RelationalService).toBeDefined();
+    expect(proto.LockService).toBeDefined();
+    expect(proto.SandboxService).toBeDefined();
+    expect(proto.BlobService).toBeDefined();
   });
 });

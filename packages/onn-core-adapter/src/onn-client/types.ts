@@ -58,6 +58,41 @@ export interface VectorCondition {
   value?: unknown;
 }
 
+export interface SignedBlobUrl {
+  relativeUrl: string;
+  expiresUnixMs: number;
+  token: string;
+}
+
+export interface BlobMetadata {
+  sha256: string;
+  sizeBytes: number;
+  mediaType: string;
+  pinCount: number;
+  createdUnixMs: number;
+  filename?: string;
+  deduplicated?: boolean;
+}
+
+export interface PutBlobOptions {
+  filename?: string;
+  mediaType?: string;
+  pinRef?: string;
+  expectedSha256?: string;
+  chunkSize?: number;
+}
+
+export interface GetBlobOptions {
+  offset?: number;
+  length?: number;
+}
+
+export interface GraphScopeFilter {
+  candidateIds?: string[];
+  inlinePipeline?: Record<string, unknown> | string;
+  targetStepVariable?: string;
+}
+
 export interface VectorSearchOptions {
   classPath: string;
   vectorAttr: string;
@@ -73,6 +108,11 @@ export interface VectorSearchOptions {
   selectAttrs?: string[];
   namespace?: string;
   evaluateRecall?: boolean;
+  graphScope?: GraphScopeFilter;
+  hybridKeywordQuery?: string;
+  hybridRrfK?: number;
+  hybridFields?: string[];
+  hybridKeywordWeight?: number;
 }
 
 export interface MultiVectorTargetInput {
@@ -100,6 +140,25 @@ export interface FillVectorItemInput {
   id: string;
   vector: Float32Array | number[];
   extraAttrs?: Record<string, unknown>;
+}
+
+export interface SandboxInfo {
+  sandboxId: string;
+  domainId: string;
+  description: string;
+  baseEtag: string;
+  status: string;
+  createdUnixMs: number;
+  expiresUnixMs: number;
+  mutatedInstances: number;
+  mutatedEdges: number;
+}
+
+export interface SandboxCommitResult {
+  committed: boolean;
+  newDomainEtag: string;
+  mergedObjects: number;
+  mergedEdges: number;
 }
 
 export interface VectorHit {

@@ -10,10 +10,17 @@ import java.util.Set;
 /** Negotiates only explicitly enabled, understood contracts; it never grants write access. */
 record OnnCoreCapabilities(String commit, boolean snapshotReads, int pageSize, boolean bindingReads,
         boolean pushdown, boolean inlinePages, boolean returnReads, String buildIdentity, boolean windowReads,
-        boolean edgeAttributeQuery, boolean edgeAttributeAnalytics, Set<String> edgeAggregateOperators) {
+        boolean edgeAttributeQuery, boolean edgeAttributeAnalytics, Set<String> edgeAggregateOperators,
+        boolean v17GraphAggregatePushdown, boolean v17GraphWalkMode, boolean v17ActionSandboxCow, int v17VarHopMax) {
     OnnCoreCapabilities(String commit, boolean snapshotReads, int pageSize, boolean bindingReads) {
         this(commit, snapshotReads, pageSize, bindingReads, false, false, false, commit, false, false, false,
-            Set.of());
+            Set.of(), false, false, false, 0);
+    }
+    OnnCoreCapabilities(String commit, boolean snapshotReads, int pageSize, boolean bindingReads,
+            boolean pushdown, boolean inlinePages, boolean returnReads, String buildIdentity, boolean windowReads,
+            boolean edgeAttributeQuery, boolean edgeAttributeAnalytics, Set<String> edgeAggregateOperators) {
+        this(commit, snapshotReads, pageSize, bindingReads, pushdown, inlinePages, returnReads, buildIdentity,
+            windowReads, edgeAttributeQuery, edgeAttributeAnalytics, edgeAggregateOperators, false, false, false, 0);
     }
     static OnnCoreCapabilities discover(OnnCoreHttpClient client) throws Exception {
         try { return parse(client.capabilities()); }
@@ -70,9 +77,23 @@ record OnnCoreCapabilities(String commit, boolean snapshotReads, int pageSize, b
         boolean returns = pushdown && bindings && contains(pagination, "result_kinds", "return");
         Set<String> edgeOperators = returns && edgeAnalytics
             ? edgeAggregateOperators(contract.get("factorized_aggregate")) : Set.of();
+        JSONObject v17 = wire.getJSONObject("v17_capabilities");
+        boolean v17Agg = v17 != null && Boolean.TRUE.equals(v17.get("graph_aggregate_pushdown"));
+        boolean v17Walk = v17 != null && Boolean.TRUE.equals(v17.get("graph_walk_mode"));
+        boolean v17Sbx = v17 != null && Boolean.TRUE.equals(v17.get("action_sandbox_cow"));
+        int v17Hops = 0;
+        if (v17 != null) {
+            Object rawMax = v17.get("variable_length_hops_max");
+            if (rawMax instanceof Number n) v17Hops = n.intValue();
+            else if (v17.getJSONObject("variable_length_hops") != null
+                    && v17.getJSONObject("variable_length_hops").get("max") instanceof Number n2) {
+                v17Hops = n2.intValue();
+            }
+        }
         return new OnnCoreCapabilities(commit, true, Math.min(500, max), bindings, pushdown,
             pushdown && Boolean.TRUE.equals(contract.get("single_page_elision")),
-            returns, build, windowReads, edgeQuery, edgeAnalytics, edgeOperators);
+            returns, build, windowReads, edgeQuery, edgeAnalytics, edgeOperators,
+            v17Agg, v17Walk, v17Sbx, Math.max(0, v17Hops));
     }
 
     private static Set<String> edgeAggregateOperators(Object claim) {

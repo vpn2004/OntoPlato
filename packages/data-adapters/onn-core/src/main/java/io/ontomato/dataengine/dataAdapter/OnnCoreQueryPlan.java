@@ -15,10 +15,13 @@ final class OnnCoreQueryPlan {
         ## Current data source: ONN Core execution constraints
         These source-specific constraints narrow the generic DSL rules/examples above.
         For single-object queries, combine filters and count/sum/avg/min/max/group_by in ONE step.
-        For multi-object (relationship) queries: return detail rows in ONE step, OR when aggregating,
-        grouping, or deduplicating across joined objects, use 2 linear steps — step 1 joins and projects
-        detail columns with to_user:false and a leading-slash save_table (e.g. "/temp01", NO limit),
-        and step 2 reads class "/temp01" to aggregate/group/sort.
+        For multi-object (relationship) queries: both detail rows AND cross-object aggregations
+        (group_by + count/sum/avg/min/max + sort/limit, including same-class self-joins when ONN v17
+        walk mode is active) execute directly in ONE step via server-side streaming aggregation without
+        a temporary table or intermediate row cap. If a query needs post-aggregation HAVING, multi-stage
+        re-aggregation, or an older v16 backend rejects single-step multi-object aggregation, use 2 linear
+        steps — step 1 joins and projects detail columns with to_user:false and a leading-slash save_table
+        (e.g. "/temp01", NO limit), and step 2 reads class "/temp01" to aggregate/group/sort.
         ONN v14 relations may carry scalar attributes. Declare edge_as on the relationship when a question
         reads, filters, sorts or aggregates a relation attribute, then reference that edge variable in fields.
         This adapter reads complete edge_bindings and evaluates relation filters and analytics locally; do not

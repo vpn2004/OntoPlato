@@ -68,9 +68,47 @@ final class OnnCoreHttpClient {
 
     OnnCoreHttpClient asPrincipal(ConditionalObjectWrites.Principal principal) {
         if (gatewayToken == null) throw new UnsupportedOperationException("ONN conditional writes require a configured trusted gateway");
-        return new OnnCoreHttpClient(configuredUrl, gatewayToken, timeout, maxBytes,
-            Map.of("X-OMS-Subject", principal.subject(), "X-OMS-Roles", String.join(",", principal.roles()),
-                "X-OMS-Audit-Who", principal.subject()), timing);
+        Map<String, String> merged = new java.util.LinkedHashMap<>(principalHeaders);
+        merged.put("X-OMS-Subject", principal.subject());
+        merged.put("X-OMS-Roles", String.join(",", principal.roles()));
+        merged.put("X-OMS-Audit-Who", principal.subject());
+        return new OnnCoreHttpClient(configuredUrl, gatewayToken, timeout, maxBytes, merged, timing);
+    }
+
+    OnnCoreHttpClient withSandbox(String sandboxId) {
+        if (sandboxId == null || sandboxId.isBlank()) return this;
+        Map<String, String> merged = new java.util.LinkedHashMap<>(principalHeaders);
+        merged.put("X-OMS-Sandbox", sandboxId.trim());
+        return new OnnCoreHttpClient(configuredUrl, gatewayToken, timeout, maxBytes, merged, timing);
+    }
+
+    JSONObject createSandbox(String description, long ttlMs) throws Exception {
+        JSONObject payload = JSONObject.of("description", description == null ? "" : description, "ttl_ms", ttlMs);
+        return request(OnnCoreTiming.Operation.OTHER, "POST", () -> "/sandboxes",
+            () -> JSON.toJSONString(payload), false, timeout);
+    }
+
+    JSONObject diffSandbox(String sandboxId) throws Exception {
+        return request(OnnCoreTiming.Operation.OTHER, "GET", () -> "/sandboxes/" + encode(sandboxId) + "/diff",
+            () -> null, false, timeout);
+    }
+
+    JSONObject commitSandbox(String sandboxId, String conflictPolicy, String idempotencyKey) throws Exception {
+        JSONObject payload = JSONObject.of(
+            "conflict_policy", conflictPolicy == null || conflictPolicy.isBlank() ? "fail_on_conflict" : conflictPolicy,
+            "idempotency_key", idempotencyKey == null ? "" : idempotencyKey);
+        return request(OnnCoreTiming.Operation.OTHER, "POST", () -> "/sandboxes/" + encode(sandboxId) + "/commit",
+            () -> JSON.toJSONString(payload), false, timeout);
+    }
+
+    JSONObject discardSandbox(String sandboxId) throws Exception {
+        return request(OnnCoreTiming.Operation.OTHER, "DELETE", () -> "/sandboxes/" + encode(sandboxId),
+            () -> null, false, timeout);
+    }
+
+    JSONObject pipelineRaw(JSONObject pipeline) throws Exception {
+        return request(OnnCoreTiming.Operation.PAGE, "POST", () -> "/query/pipeline",
+            () -> JSON.toJSONString(pipeline, com.alibaba.fastjson2.JSONWriter.Feature.WriteMapNullValue), false, timeout);
     }
 
     JSONObject patch(String className, String id, JSONObject attributes, String etag, String idempotencyKey) throws Exception {

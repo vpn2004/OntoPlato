@@ -1,4 +1,4 @@
-export { OnnClient, OnnSqlClient, OnnTxClient, OnnLockClient, OnnDomainClient } from "./client.js";
+export { OnnClient, OnnSqlClient, OnnTxClient, OnnLockClient, OnnDomainClient, OnnSandboxClient, OnnBlobClient } from "./client.js";
 export {
   OnnError,
   type DistanceMetric,
@@ -9,5 +9,17 @@ export {
   type TxOptions,
   type LockLease,
   type WithLockOptions,
+  type SandboxInfo,
+  type SandboxCommitResult,
+  type BlobMetadata,
+  type PutBlobOptions,
+  type GetBlobOptions,
+  type SignedBlobUrl,
+  type GraphScopeFilter,
   type VectorHit,
+  type VectorCondition,
+  type VectorSearchOptions,
+  type MultiVectorTargetInput,
+  type MultiVectorSearchOptions,
+  type FillVectorItemInput,
 } from "./types.js";
