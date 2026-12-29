@@ -323,6 +323,9 @@ public final class OnnSqlDialect {
         sql = sql.replaceAll("(?i)\\b(?:[a-zA-Z0-9_]+\\.)?xmax\\b", "0");
         sql = sql.replaceAll("(?i)\\bchar_length\\s*\\(", "length(");
         sql = sql.replaceAll("(?i)\\bbtrim\\s*\\(", "trim(");
+        // Translate PostgreSQL substring(expr FROM start FOR len) / substring(expr FROM start) to SQLite substr(...)
+        sql = sql.replaceAll("(?i)\\bsubstring\\s*\\(\\s*([^,()]+?)\\s+FROM\\s+([^,()]+?)\\s+FOR\\s+([^()]+?)\\s*\\)", "substr($1, $2, $3)");
+        sql = sql.replaceAll("(?i)\\bsubstring\\s*\\(\\s*([^,()]+?)\\s+FROM\\s+([^()]+?)\\s*\\)", "substr($1, $2)");
         sql = sql.replaceAll("(?i)\\bjsonb_typeof\\s*\\(", "json_type(");
         sql = sql.replaceAll("(?i)\\bjsonb_array_length\\s*\\(", "json_array_length(");
         sql = sql.replaceAll("(?i)\\bjsonb_build_object\\s*\\(", "json_object(");

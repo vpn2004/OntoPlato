@@ -73,8 +73,11 @@ class OnnCoreSqliteDataSourceTest {
         OnnClient client = mock(OnnClient.class);
         OnnSqlClient sqlClient = mock(OnnSqlClient.class);
         when(client.sql("test_episteme_db")).thenReturn(sqlClient);
+        java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+        row.put("id", "sp-1");
+        row.put("title", "默认知识空间");
         when(sqlClient.queryForList(anyString(), any(Object[].class)))
-                .thenReturn(List.of(Map.of("id", "sp-1", "title", "默认知识空间")));
+                .thenReturn(List.of(row));
 
         try (OnnCoreSqliteDataSource ds = new OnnCoreSqliteDataSource(client, "test_episteme_db", false)) {
             JdbcProps props = new JdbcProps();

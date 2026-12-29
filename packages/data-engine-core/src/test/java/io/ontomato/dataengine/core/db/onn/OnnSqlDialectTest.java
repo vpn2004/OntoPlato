@@ -197,6 +197,12 @@ class OnnSqlDialectTest {
         assertTrue(agg.contains("json_group_array(json_object('k', r.k))"), agg);
         assertTrue(agg.contains("trim(o.name)"), agg);
 
+        String byteSlice = OnnSqlDialect.translate(
+                "SELECT substring(bytes FROM ? FOR ?) FROM \"episteme_0123456789abcdef01234567\".\"episteme_media\" WHERE id=?",
+                List.of(1, 65536, "m-1")).sql();
+        assertTrue(byteSlice.contains("substr(bytes, ?, ?)"), byteSlice);
+        assertFalse(byteSlice.toLowerCase().contains(" from ? for ?"), byteSlice);
+
         String rowTuple = OnnSqlDialect.translate(
                 "SELECT ROW(w.name, w.definition) IS DISTINCT FROM ROW(v.name, v.definition) FROM workflow w",
                 List.of()).sql();
