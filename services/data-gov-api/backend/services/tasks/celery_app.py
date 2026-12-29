@@ -101,13 +101,13 @@ def _data_worker_queues() -> list[str]:
 
 
 def _resolve_broker_url() -> str:
-    # 中文注释：优先使用显式 CELERY_BROKER_URL，没有则回退 REDIS_URL
-    return settings.CELERY_BROKER_URL or settings.REDIS_URL
+    # 中文注释：优先使用显式 CELERY_BROKER_URL，没有则回退 REDIS_URL；零 Redis 模式回退 memory://
+    return (settings.CELERY_BROKER_URL or settings.REDIS_URL or "").strip() or "memory://"
 
 
 def _resolve_result_backend() -> str:
-    # 中文注释：优先使用显式 CELERY_RESULT_BACKEND，没有则回退 REDIS_URL
-    return settings.CELERY_RESULT_BACKEND or settings.REDIS_URL
+    # 中文注释：优先使用显式 CELERY_RESULT_BACKEND，没有则回退 REDIS_URL；零 Redis 模式回退 cache+memory://
+    return (settings.CELERY_RESULT_BACKEND or settings.REDIS_URL or "").strip() or "cache+memory://"
 
 
 def _get_redis_client():

@@ -46,6 +46,16 @@ async def get_checkpointer(engine=None):
         if _checkpointer is not None:
             return _checkpointer
 
+        from app.config import settings
+        from app.onn_sqlite import is_onn_sqlite_url
+
+        if is_onn_sqlite_url(settings.DATABASE_URL):
+            from langgraph.checkpoint.memory import InMemorySaver
+
+            _checkpointer = InMemorySaver()
+            logger.info("LangGraph InMemorySaver ready (zero-PG ONN-Core SQLite mode)")
+            return _checkpointer
+
         try:
             from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
         except ImportError as exc:

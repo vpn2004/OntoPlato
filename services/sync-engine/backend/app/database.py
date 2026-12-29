@@ -7,10 +7,24 @@ import time
 from contextlib import contextmanager
 from typing import Any, Iterator
 
-from psycopg import sql
-from psycopg.errors import IntegrityError
-from psycopg.rows import dict_row
-from psycopg_pool import ConnectionPool
+try:
+    from psycopg import sql
+    from psycopg.errors import IntegrityError as _PsycopgIntegrityError
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+except ImportError:  # pragma: no cover - zero-PG runtime without psycopg installed
+    sql = None  # type: ignore[assignment]
+    _PsycopgIntegrityError = None
+    dict_row = None  # type: ignore[assignment]
+    ConnectionPool = None  # type: ignore[assignment]
+
+from .onn_sqlite import OnnIntegrityError, OnnSqliteRuntime, is_onn_sqlite_url
+
+IntegrityError = (
+    (_PsycopgIntegrityError, OnnIntegrityError)
+    if _PsycopgIntegrityError is not None
+    else OnnIntegrityError
+)
 
 logger = logging.getLogger("db.diagnostics")
 
@@ -166,6 +180,11 @@ class ConnectionProxy:
 
 
 class PostgresRuntime:
+    def __new__(cls, database_url: str, *args, **kwargs):
+        if is_onn_sqlite_url(database_url):
+            return OnnSqliteRuntime(database_url, *args, **kwargs)
+        return super().__new__(cls)
+
     def __init__(
         self,
         database_url: str,

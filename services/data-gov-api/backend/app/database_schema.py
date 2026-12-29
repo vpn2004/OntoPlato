@@ -21,6 +21,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from app.config import settings
 from app.database import Base
+from app.onn_sqlite import create_onn_sync_engine, is_onn_sqlite_url, register_sqlite_type_compilers
 from services.source_value_binding_sql import DATA_SYNC_TRY_JSONB_SQL
 from services.typed_values_sql import DATA_SYNC_TYPED_JSON_SQL
 
@@ -441,6 +442,31 @@ _SCHEMA_PREPARE_LOCK_KEY = "datagov_prepare_database_schema"
 
 def prepare_database_schema(database_url: str | None = None) -> str:
     """Upgrade an existing database or initialize a verified empty baseline."""
+    effective_url = database_url or settings.DATABASE_URL
+    if is_onn_sqlite_url(effective_url):
+        _load_all_models()
+        register_sqlite_type_compilers()
+        engine = create_onn_sync_engine(effective_url)
+        try:
+            with engine.begin() as connection:
+                Base.metadata.create_all(connection)
+                connection.execute(
+                    text(
+                        _DATA_SYNC_SOURCE_ROWS_VIEW_SQL.replace(
+                            "CREATE VIEW public.", "CREATE VIEW IF NOT EXISTS "
+                        ).replace("public.", "")
+                    )
+                )
+                connection.execute(
+                    text(
+                        _DATA_SYNC_SOURCE_ROWS_V2_VIEW_SQL.replace(
+                            "CREATE VIEW public.", "CREATE VIEW IF NOT EXISTS "
+                        ).replace("public.", "")
+                    )
+                )
+        finally:
+            engine.dispose()
+        return "initialized"
 
     lock_engine = _engine(database_url)
     try:

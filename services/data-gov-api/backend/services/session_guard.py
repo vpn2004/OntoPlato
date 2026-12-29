@@ -45,6 +45,8 @@ def _ttl_seconds(minutes: Any) -> int:
 
 async def touch_session(user_id: Any, token_version: Any, minutes: Any) -> None:
     """建立 / 刷新会话活动时间（登录成功时建立，带 JWT 的请求刷新）。"""
+    if not str(settings.REDIS_URL or "").strip():
+        return
     try:
         await _redis().set(_key(user_id, token_version), "1", ex=_ttl_seconds(minutes))
     except Exception:
@@ -54,6 +56,8 @@ async def touch_session(user_id: Any, token_version: Any, minutes: Any) -> None:
 
 async def session_alive(user_id: Any, token_version: Any) -> bool:
     """会话是否仍然活跃（键存在=未空闲超时；键缺失=超时）。异常时视为活跃（fail-open）。"""
+    if not str(settings.REDIS_URL or "").strip():
+        return True
     try:
         return bool(await _redis().exists(_key(user_id, token_version)))
     except Exception:

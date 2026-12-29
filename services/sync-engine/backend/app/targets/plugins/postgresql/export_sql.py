@@ -17,7 +17,10 @@ from decimal import Decimal
 from typing import Any, Iterator, Mapping, Sequence
 from uuid import UUID
 
-from psycopg.rows import dict_row
+try:
+    from psycopg.rows import dict_row
+except ImportError:  # pragma: no cover - zero-PG runtime
+    dict_row = None  # type: ignore[assignment]
 
 from .driver import connect_postgresql
 from .sink import PostgreSQLSink

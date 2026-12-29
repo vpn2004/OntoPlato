@@ -14,9 +14,14 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
-import psycopg
-from psycopg import sql
-from psycopg.rows import dict_row
+try:
+    import psycopg
+    from psycopg import sql
+    from psycopg.rows import dict_row
+except ImportError:  # pragma: no cover - zero-PG runtime
+    psycopg = None  # type: ignore[assignment]
+    sql = None  # type: ignore[assignment]
+    dict_row = None  # type: ignore[assignment]
 
 
 ACK_EVENT_TYPE = "source_change_release_ack"

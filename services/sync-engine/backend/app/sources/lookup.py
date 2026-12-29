@@ -9,7 +9,10 @@ import sqlite3
 import json
 from typing import Any
 
-from psycopg.rows import dict_row
+try:
+    from psycopg.rows import dict_row
+except ImportError:  # pragma: no cover - zero-PG runtime
+    dict_row = None  # type: ignore[assignment]
 
 from app.sources.postgres import PostgresSourcePool, SourceRevisionMissingError, SourceRevisionStaleError, _configure_read_session
 from app.pipeline.value_binding import canonical_key_text, composite_lookup_key

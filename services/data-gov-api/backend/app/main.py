@@ -72,14 +72,26 @@ async def _cleanup_stale_runtime_records(session_factory=None) -> dict[str, int]
             "WHERE ai_agent_runs.conversation_id = conversation_sessions.conversation_id "
             "AND ai_agent_runs.status IN ('queued', 'running', 'waiting_user_input'))"
         ))
-        conversation_event_result = await cleanup_db.execute(sa_text(
-            "UPDATE conversation_timeline_events SET event_data = "
-            "jsonb_set(jsonb_set(event_data::jsonb, '{status}', '\"ended\"'::jsonb, true), "
-            "'{execution_status}', '\"ended\"'::jsonb, true)::json "
-            "WHERE event_type = 'done' AND ("
-            "COALESCE(event_data->>'status', '') <> 'ended' OR "
-            "COALESCE(event_data->>'execution_status', '') <> 'ended')"
-        ))
+        from app.onn_sqlite import is_onn_sqlite_url
+
+        if is_onn_sqlite_url(settings.DATABASE_URL):
+            conversation_event_result = await cleanup_db.execute(sa_text(
+                "UPDATE conversation_timeline_events SET event_data = "
+                "json_set(json_set(COALESCE(NULLIF(event_data, ''), '{}'), '$.status', 'ended'), "
+                "'$.execution_status', 'ended') "
+                "WHERE event_type = 'done' AND ("
+                "COALESCE(json_extract(event_data, '$.status'), '') <> 'ended' OR "
+                "COALESCE(json_extract(event_data, '$.execution_status'), '') <> 'ended')"
+            ))
+        else:
+            conversation_event_result = await cleanup_db.execute(sa_text(
+                "UPDATE conversation_timeline_events SET event_data = "
+                "jsonb_set(jsonb_set(event_data::jsonb, '{status}', '\"ended\"'::jsonb, true), "
+                "'{execution_status}', '\"ended\"'::jsonb, true)::json "
+                "WHERE event_type = 'done' AND ("
+                "COALESCE(event_data->>'status', '') <> 'ended' OR "
+                "COALESCE(event_data->>'execution_status', '') <> 'ended')"
+            ))
         ranked_event_ids = (
             select(
                 ConversationTimelineEvent.id.label("event_id"),

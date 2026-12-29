@@ -95,6 +95,13 @@ async def bootstrap_langgraph_runtime_schema(
     timeout_seconds: float | None = None,
 ) -> None:
     """Run official LangGraph migrations before any business transaction starts."""
+    from app.config import settings
+    from app.onn_sqlite import is_onn_sqlite_url
+
+    if is_onn_sqlite_url(database_url or settings.DATABASE_URL):
+        logger.info("LangGraph runtime state schema skipped (zero-PG ONN-Core SQLite mode)")
+        return
+
     try:
         from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
         from langgraph.store.postgres.aio import AsyncPostgresStore
@@ -207,6 +214,16 @@ async def get_runtime_store(engine: Any = None):
             # not a SQLAlchemy engine. Keep this boundary strict so runtime memory
             # cannot silently fork into a duplicate store implementation.
             raise RuntimeError("官方 LangGraph Store 需要 DATABASE_URL；不再支持传入 SQLAlchemy engine。")
+
+        from app.config import settings
+        from app.onn_sqlite import is_onn_sqlite_url
+
+        if is_onn_sqlite_url(settings.DATABASE_URL):
+            from langgraph.store.memory import InMemoryStore
+
+            _runtime_store = InMemoryStore()
+            logger.info("LangGraph InMemoryStore ready (zero-PG ONN-Core SQLite mode)")
+            return _runtime_store
 
         try:
             from langgraph.store.postgres.aio import AsyncPostgresStore

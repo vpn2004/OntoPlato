@@ -94,23 +94,29 @@ def _apply_schema_comments(target: Table, connection, **kwargs):
             )
 
 
-if not settings.DATABASE_URL.lower().startswith(
+from app.onn_sqlite import create_onn_async_engine, is_onn_sqlite_url
+
+_is_onn_sqlite = is_onn_sqlite_url(settings.DATABASE_URL)
+if not _is_onn_sqlite and not settings.DATABASE_URL.lower().startswith(
     ("postgresql://", "postgresql+asyncpg://")
 ):
-    raise RuntimeError("DataGov backend requires PostgreSQL")
+    raise RuntimeError("DataGov backend requires PostgreSQL or ONN-Core SQLite")
 
 _database_pool_mode = database_pool_mode()
-_engine_kwargs = {
-    "echo": settings.DATABASE_ECHO,
-    "pool_pre_ping": True,
-}
-if _database_pool_mode == "null":
-    # worker 进程（或测试）：不池化，连接随会话建立与关闭，绝不跨事件循环复用
-    _engine_kwargs["poolclass"] = NullPool
+if _is_onn_sqlite:
+    engine = create_onn_async_engine(settings.DATABASE_URL, echo=settings.DATABASE_ECHO)
 else:
-    _engine_kwargs["pool_size"] = settings.DATABASE_POOL_SIZE
-    _engine_kwargs["max_overflow"] = settings.DATABASE_MAX_OVERFLOW
-engine = create_async_engine(settings.DATABASE_URL, **_engine_kwargs)
+    _engine_kwargs = {
+        "echo": settings.DATABASE_ECHO,
+        "pool_pre_ping": True,
+    }
+    if _database_pool_mode == "null":
+        # worker 进程（或测试）：不池化，连接随会话建立与关闭，绝不跨事件循环复用
+        _engine_kwargs["poolclass"] = NullPool
+    else:
+        _engine_kwargs["pool_size"] = settings.DATABASE_POOL_SIZE
+        _engine_kwargs["max_overflow"] = settings.DATABASE_MAX_OVERFLOW
+    engine = create_async_engine(settings.DATABASE_URL, **_engine_kwargs)
 # 慢 SQL 与连接池等待：业务日志只说「接口慢」，说不出是哪条语句慢。
 from app.db_diagnostics import install as _install_db_diagnostics  # noqa: E402
 

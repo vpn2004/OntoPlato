@@ -14,7 +14,12 @@ import logging
 from typing import Any, Optional
 from urllib.parse import unquote
 
-from psycopg.rows import dict_row
+try:
+    from psycopg.rows import dict_row
+except ImportError:  # pragma: no cover
+    dict_row = None  # type: ignore[assignment]
+
+from .onn_sqlite import OnnHttpSqlClient, is_onn_sqlite_url, parse_onn_sqlite_url
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +56,25 @@ def _jdbc_connection(adapter_type: str, connection: Any) -> Optional[dict]:
             "database": database, "schema": "public" if kind == "postgresql" else "", "username": user, "password": password}
 
 
+def _query_one_row(url: str, sql_text: str, params: tuple[Any, ...]) -> Optional[dict]:
+    if is_onn_sqlite_url(url):
+        cfg = parse_onn_sqlite_url(url)
+        if cfg["mode"] == "http":
+            client = OnnHttpSqlClient(cfg["base_url"], cfg["db_name"], cfg["token"])
+            cols, rows, _, _ = client.query(sql_text.replace("%s", "?").replace("::text", ""), params)
+            return dict(zip(cols, rows[0])) if rows else None
+        import sqlite3
+
+        with sqlite3.connect(cfg["path"]) as conn:
+            cur = conn.execute(sql_text.replace("%s", "?").replace("::text", ""), params)
+            row = cur.fetchone()
+            return dict(zip([c[0] for c in cur.description], row)) if row else None
+    import psycopg
+
+    with psycopg.connect(url, row_factory=dict_row) as conn:
+        return conn.execute(sql_text, params).fetchone()
+
+
 def platform_datasource_candidates(project_id: int, target_type: str = "") -> list[dict]:
     from . import main
 
@@ -58,18 +82,18 @@ def platform_datasource_candidates(project_id: int, target_type: str = "") -> li
     source_url = str(main.settings.DATA_SYNC_SOURCE_DATABASE_URL or "").strip()
     if not platform_url or not source_url:
         raise RuntimeError("Platform target discovery is not configured")
-    import psycopg
-
-    with psycopg.connect(source_url, row_factory=dict_row) as source:
-        row = source.execute("select config from projects where id=%s", (int(project_id),)).fetchone()
+    row = _query_one_row(source_url, "select config from projects where id=%s", (int(project_id),))
     if not row:
         return []
     config = row["config"] if isinstance(row.get("config"), dict) else json.loads(row.get("config") or "{}")
     domain_id = str((config or {}).get("platform_domain_id") or "").strip()
     if not domain_id:
         return []
-    with psycopg.connect(platform_url, row_factory=dict_row) as platform:
-        row = platform.execute("select content::text as content from business_config where id=%s", (domain_id,)).fetchone()
+    row = _query_one_row(
+        platform_url,
+        "select content::text as content from business_config where id=%s",
+        (domain_id,),
+    )
     if not row:
         return []
     content = json.loads(row["content"] or "{}")

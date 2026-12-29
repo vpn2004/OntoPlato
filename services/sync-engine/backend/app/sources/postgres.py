@@ -16,9 +16,16 @@ from app.config import settings
 from app.relation_join_projection import has_join_projection
 from app.sources.wire_values import decode_persisted_row, encode_wire_value
 from app.pipeline.value_binding import KEY_PRIORITY, canonical_identity_value, path_tokens, resolve_values
-from psycopg.rows import dict_row
-from psycopg.types.json import set_json_loads
-from psycopg_pool import ConnectionPool
+try:
+    from psycopg.rows import dict_row
+    from psycopg.types.json import set_json_loads
+    from psycopg_pool import ConnectionPool
+except ImportError:  # pragma: no cover - zero-PG runtime
+    dict_row = None  # type: ignore[assignment]
+    set_json_loads = None  # type: ignore[assignment]
+    ConnectionPool = None  # type: ignore[assignment]
+
+from app.onn_sqlite import OnnSqliteRuntime, is_onn_sqlite_url
 
 
 class RelationContextLimitExceeded(RuntimeError):
@@ -303,6 +310,11 @@ class PostgresSourcePool:
         url = str(database_url or "").strip()
         if not url:
             raise ValueError("DATA_SYNC_SOURCE_DATABASE_URL must be configured")
+        if is_onn_sqlite_url(url):
+            self._onn_runtime: OnnSqliteRuntime | None = OnnSqliteRuntime(url)
+            self._pool = None
+            return
+        self._onn_runtime = None
         if not url.startswith(("postgresql://", "postgres://")):
             raise ValueError("Source data plane requires a PostgreSQL database URL")
         self._pool = ConnectionPool(
@@ -321,10 +333,17 @@ class PostgresSourcePool:
 
     @contextmanager
     def connection(self):
+        if self._onn_runtime is not None:
+            with self._onn_runtime.connection() as conn:
+                yield conn
+            return
         with self._pool.connection() as connection:
             yield connection
 
     def close(self) -> None:
+        if self._onn_runtime is not None:
+            self._onn_runtime.close()
+            return
         self._pool.close()
 
 
