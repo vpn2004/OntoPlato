@@ -43,6 +43,7 @@ import { EMBEDDING_MAX_BATCH_SIZE } from "./gateway-client";
 import { chatModelSelectionCheckRequestSchema, reasoningSelectionSchema } from "@ontomato/contracts/model-settings";
 import { runtimeEmbeddingsRequestSchema } from "@ontomato/contracts/runtime-embeddings";
 import { litellmEntry } from "./model";
+import { modelCallStatsQuerySchema } from "@ontomato/contracts/model-call-usage";
 import { userAttachmentSchema } from "@ontomato/contracts/user-attachments";
 import {
   ENGINE_PLUGIN_MAX_PACKAGE_BYTES,
@@ -74,6 +75,25 @@ function readEventSubscription(query: Request["query"]) {
     ...query,
     afterSeq: typeof afterSeq === "string" && afterSeq.trim() !== "" ? Number(afterSeq) : afterSeq,
   });
+}
+
+/** A one-second PCM sample verifies the transcription endpoint without sending user audio. */
+function silentTestWav(): string {
+  const pcmBytes = 32_000;
+  const wav = Buffer.alloc(44 + pcmBytes);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(16_000, 24);
+  wav.writeUInt32LE(pcmBytes, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(pcmBytes, 40);
+  return wav.toString("base64");
 }
 
 export function createRuntimeHttp(runtime: AgentRuntime) {
@@ -523,6 +543,33 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
     identity(req);
     res.json(await runtime.logs.query(req.query));
   }));
+  app.get("/v1/model-calls/stats", route(async (req, res) => {
+    const ctx = scope(req);
+    const query = modelCallStatsQuerySchema.parse(req.query);
+    const stats = await runtime.store.modelCallStats(ctx.scope, query);
+    const total = stats.byModel.reduce(
+      (sum, row) => ({
+        calls: sum.calls + row.calls,
+        failures: sum.failures + row.failures,
+        aborted: sum.aborted + row.aborted,
+        durationMs: sum.durationMs + row.durationMs,
+        totalTokens: sum.totalTokens + row.totalTokens,
+      }),
+      { calls: 0, failures: 0, aborted: 0, durationMs: 0, totalTokens: 0 },
+    );
+    res.json({
+      domainId: stats.domainId,
+      from: stats.from,
+      to: stats.to,
+      totalCalls: total.calls,
+      totalFailures: total.failures,
+      totalAborted: total.aborted,
+      totalDurationMs: total.durationMs,
+      totalTokens: total.totalTokens,
+      byModel: stats.byModel,
+      byDay: stats.byDay,
+    });
+  }));
   app.get("/v1/engines", route(async (req, res) => {
     identity(req);
     res.json(runtime.options.engineRegistry.catalog());
@@ -544,7 +591,10 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
         : config.type === "rerank"
           ? { type: "rerank" as const, ...await runtime.gateway.rerank(lease, config.name, prompt,
             ["A relevant result about the requested topic.", "An unrelated document about another subject."], controller.signal, "MODEL_TEST_FAILED") }
-          : await runtime.gateway.chat(lease, config.name, prompt, ctx.correlationId, controller.signal);
+          : config.type === "transcription"
+            ? { type: "transcription" as const, ...await runtime.gateway.transcribe(lease, config.name,
+              silentTestWav(), ctx.correlationId, controller.signal, "MODEL_TEST_FAILED") }
+            : await runtime.gateway.chat(lease, config.name, prompt, ctx.correlationId, controller.signal);
       if (!controller.signal.aborted) res.json(result);
     } finally {
       await runtime.gateway.release(lease);
@@ -571,16 +621,15 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
   app.post("/v1/models/transcribe", route(async (req, res) => {
     const ctx = scope(req);
     if (ctx.host.id !== "workbench") throw new RuntimeError(403, "FORBIDDEN", "Transcription requires the Workbench service");
-    const { connection, model, wav } = z.object({
-      connection: z.string().min(1).max(200), model: z.string().min(1).max(200),
+    const { wav } = z.object({
       wav: z.string().min(60).max(2_570_000).regex(/^[A-Za-z0-9+/]+={0,2}$/),
     }).strict().parse(req.body);
     const controller = new AbortController();
     res.on("close", () => controller.abort());
-    const entry = await runtime.models.resolveTranscription(ctx.scope.domainId, connection, model);
-    const lease = await runtime.gateway.lease({ [model]: entry });
+    const model = await runtime.models.resolveTranscription(ctx.scope.domainId);
+    const lease = await runtime.gateway.lease({ [model.name]: litellmEntry(model) });
     try {
-      const result = await runtime.gateway.transcribe(lease, model, wav, ctx.correlationId, controller.signal);
+      const result = await runtime.gateway.transcribe(lease, model.name, wav, ctx.correlationId, controller.signal);
       if (!controller.signal.aborted) res.json(result);
     } finally { await runtime.gateway.release(lease); }
   }));
