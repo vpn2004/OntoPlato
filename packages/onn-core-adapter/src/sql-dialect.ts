@@ -281,6 +281,12 @@ export function translatePgSqlToSqlite(
     sql = sql.replace(unnestMatch[0], `VALUES ${tupleExprs.join(", ")}`);
   }
 
+  // 7a0. Rewrite PG JSONB merge `col || $n::jsonb` -> SQLite `json_patch(col, $n)` before stripping `::jsonb`
+  sql = sql.replace(
+    /([a-zA-Z0-9_."]+)\s*\|\|\s*(\$\d+)::jsonb\b/gi,
+    "json_patch($1, $2)",
+  );
+
   // 7a. Preserve explicit column-to-text casts in SELECT projections (e.g. `SELECT last_sequence::text AS sequence`)
   // so SQLite integer columns return string values matching PostgreSQL wire semantics.
   sql = sql.replace(
@@ -301,6 +307,11 @@ export function translatePgSqlToSqlite(
   sql = sql.replace(/\bFOR\s+(?:UPDATE|SHARE)(?:\s+OF\s+[a-zA-Z0-9_,\s]+?)?(?:\s+NOWAIT|\s+SKIP\s+LOCKED)?(?=\s*(?:;|$|\)))/gi, "");
 
   // 10. Translate common PG expressions & DDL types to SQLite 3.49+ equivalents
+  // Rewrite PG `to_char(expr AT TIME ZONE 'UTC', 'YYYY-MM-DD')` -> SQLite `strftime('%Y-%m-%d', expr)`
+  sql = sql.replace(
+    /\bto_char\s*\(\s*([^,()]+?)\s+AT\s+TIME\s+ZONE\s+'[^']+'\s*,\s*'YYYY-MM-DD'\s*\)/gi,
+    "strftime('%Y-%m-%d', $1)",
+  );
   // Rewrite PG `to_char(expr AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')` -> expr (SQLite already stores ISO-8601 UTC)
   sql = sql.replace(
     /\bto_char\s*\(\s*([^,()]+?)\s+AT\s+TIME\s+ZONE\s+'[^']+'\s*,\s*'[^']+'\s*\)/gi,
@@ -369,6 +380,11 @@ export function translatePgSqlToSqlite(
             : "days";
       return `strftime('%Y-%m-%dT%H:%M:%fZ','now','${sign}' || ${amount} || ' ${unit}')`;
     },
+  );
+  sql = sql.replace(
+    /\bnow\s*\(\s*\)\s*([+-])\s*\(\s*(\?\d+|\d+)\s*\*\s*interval\s*'1\s+(second|minute|hour|day)s?'\s*\)/gi,
+    (_m, sign: string, amount: string, unit: string) =>
+      `strftime('%Y-%m-%dT%H:%M:%fZ','now','${sign}' || ${amount} || ' ${unit.toLowerCase()}s')`,
   );
   sql = sql.replace(/\bnow\(\)/gi, "strftime('%Y-%m-%dT%H:%M:%fZ','now')");
   sql = sql.replace(/([a-zA-Z0-9_.]+)\s+\?\s+'([^']+)'/g, "json_type($1, '$.$2') IS NOT NULL");
@@ -448,7 +464,7 @@ function detectAdvisoryLock(
   }
 
   const tryMatch = trimmed.match(
-    /^SELECT\s+pg_try_advisory_lock\s*\((.+)\)(?:\s+AS\s+([a-zA-Z_][a-zA-Z0-9_]*))?\s*;?$/i,
+    /^SELECT\s+pg_try_advisory_(?:xact_)?lock\s*\((.+)\)(?:\s+AS\s+([a-zA-Z_][a-zA-Z0-9_]*))?\s*;?$/i,
   );
   if (tryMatch) {
     return {

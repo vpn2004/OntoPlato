@@ -316,5 +316,42 @@ describe("translatePgSqlToSqlite", () => {
     if (tokenExpiry.kind === "sql") {
       expect(tokenExpiry.sql).toContain("strftime('%Y-%m-%dT%H:%M:%fZ','now','+' || ?2 || ' seconds')");
     }
+
+    const jsonbMerge = translatePgSqlToSqlite(
+      "UPDATE model_calls SET record = record || $2::jsonb WHERE id = $1",
+      ["c1", { status: "completed" }],
+    );
+    expect(jsonbMerge.kind).toBe("sql");
+    if (jsonbMerge.kind === "sql") {
+      expect(jsonbMerge.sql).toContain("SET record = json_patch(record, ?2)");
+    }
+
+    const dailyBucket = translatePgSqlToSqlite(
+      "SELECT to_char(started_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS date, count(*)::int AS calls FROM model_calls GROUP BY 1",
+    );
+    expect(dailyBucket.kind).toBe("sql");
+    if (dailyBucket.kind === "sql") {
+      expect(dailyBucket.sql).toContain("strftime('%Y-%m-%d', started_at) AS date");
+    }
+
+    const egressRetention = translatePgSqlToSqlite(
+      "DELETE FROM egress_records WHERE created_at < now() - ($1::int * interval '1 day')",
+      [30],
+    );
+    expect(egressRetention.kind).toBe("sql");
+    if (egressRetention.kind === "sql") {
+      expect(egressRetention.sql).toContain("strftime('%Y-%m-%dT%H:%M:%fZ','now','-' || ?1 || ' days')");
+    }
+
+    const tryXactLock = translatePgSqlToSqlite(
+      "SELECT pg_try_advisory_xact_lock(hashtext($1)) AS owned",
+      ["egress:retention"],
+    );
+    expect(tryXactLock).toEqual({
+      kind: "lock",
+      op: "try_lock",
+      key: "egress:retention",
+      resultColumn: "owned",
+    });
   });
 });

@@ -205,8 +205,11 @@ export class RuntimeStore {
           identity TEXT NOT NULL, digest TEXT NOT NULL, metadata TEXT NOT NULL, PRIMARY KEY(identity,digest));
         CREATE TABLE IF NOT EXISTS "model_calls" (
           id TEXT PRIMARY KEY, host_id TEXT NOT NULL, domain_id TEXT NOT NULL, run_id TEXT NOT NULL,
-          record TEXT NOT NULL,
+          record TEXT NOT NULL, started_at TEXT,
           FOREIGN KEY(host_id,domain_id,run_id) REFERENCES "runs"(host_id,domain_id,id) ON DELETE CASCADE);
+        ALTER TABLE "model_calls" ADD COLUMN IF NOT EXISTS started_at TEXT;
+        CREATE INDEX IF NOT EXISTS model_calls_domain_started_idx ON "model_calls"(host_id,domain_id,started_at);
+        CREATE INDEX IF NOT EXISTS model_calls_run_idx ON "model_calls"(host_id,domain_id,run_id);
         CREATE TABLE IF NOT EXISTS "code_executions" (
           host_id TEXT NOT NULL, domain_id TEXT NOT NULL, id TEXT NOT NULL,
           fingerprint TEXT NOT NULL, execution TEXT NOT NULL, outputs TEXT NOT NULL DEFAULT '{}',
